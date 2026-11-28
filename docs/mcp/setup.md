@@ -154,7 +154,7 @@
 ```
 
 - originはパス・ポートなしのHTTPS。source_idとtokenは配信側で発行した組み合わせを使い、値をドキュメント・Gitへ保存しません。
-- 本人用リンクのホストを移す場合は、Worker の `MEDIA_DELIVERY_LINK_BASE` に `https://<OWNER_HOST>/admin/media/` のようなベースURLを設定します。末尾のパスは配信APIが返す `/media/` または `/admin/media/` に合わせます。APIの認証先は引き続き `MEDIA_DELIVERY.origin` です。
+- 本人用リンクのホストを移す場合は、Worker の `MEDIA_DELIVERY_LINK_BASE` に `https://<OWNER_HOST>/admin/media/` のようなベースURLを設定します。末尾のパスは配信APIが返す `/media/` または `/admin/media/` に合わせます。APIの認証先は既定で `MEDIA_DELIVERY.origin` です。APIも移転する場合は、同じサービスの新しいHTTPS originをWorkerの `MEDIA_DELIVERY_API_ORIGIN` に設定します。サービスのトークンはこの接続先に送信されるため、運営者が管理する配信サービスのホストを指定してください。
 - 24時間共有を使う場合は、同じ設定に `https://<SHARE_HOST>/s/` を指定します。取得時に共有用のコピーだけから埋め込みメタデータを除去します。応答の `url` と `share_expires_at` が共有先と有効期限です。期限内の再取得では同じリンクを返します。共有の準備に失敗した場合は理由を返します。
 - ローカルではgit管理外の `.dev.vars`、本番反映時は `worker/` で `npx wrangler secret put MEDIA_DELIVERY` の標準入力に登録します。トークンをコマンド引数に含めません。
 - 原本の配信用CPU `SPLIT_MEDIA_ORIGIN` を併用すると、保存済み作品の取得でComfyUIを起動せずに済みます。

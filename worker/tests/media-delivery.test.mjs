@@ -494,3 +494,16 @@ test('private chunk reads do not depend on an active share grant',async()=>{
   assert.deepEqual(Buffer.from(result._meta['split/3dPart'],'base64'),f.files[0].bytes);
   assert.equal(result.structuredContent.url,undefined);
 });
+
+test('an explicit API migration uses the new host for authenticated requests and returned links',async()=>{
+  const migrated='https://new-media.example.test', expires_at=new Date(Date.now()+86400000).toISOString();
+  const etag='"unchanged"', url=migrated+'/s/'+'a'.repeat(64);
+  const adapter=new MediaDelivery(config,async request=>{
+    assert.equal(request.url,migrated+'/v1/media/'+job+'/share');
+    assert.equal(request.headers.get('Authorization'),'Bearer '+token);
+    return Response.json({media_id:job,etag,url,expires_at});
+  },migrated+'/s/',migrated);
+  assert.deepEqual(await adapter.link(job,etag,true),{url,expires_at});
+  for(const invalid of ['http://insecure.test','https://invalid.test/path','https://user@invalid.test'])
+    assert.throws(()=>new MediaDelivery(config,undefined,undefined,invalid));
+});
