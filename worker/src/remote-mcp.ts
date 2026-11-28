@@ -1,7 +1,7 @@
 import {receiptLink} from "./job-review.ts";
 import {callSavedMedia, imageOutput, savedMediaTools, reviewPartInputs} from "./saved-media.ts";
 import {callSavedCatalog, savedCatalogRequest} from "./saved-catalog.ts";
-import {MediaDelivery, deliveryOutput, deliveryRefSchema, outputFileSchema} from "./media-delivery.ts";
+import {MediaDelivery, deliveryOutput, deliveryRefSchema} from "./media-delivery.ts";
 import {callDeliveredMedia, deliveredTools, deliveryOutputs} from "./delivered-media.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -260,9 +260,8 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
         if (page.isError) return page;
         const item=page.content[0];
         const row=item?.type==="text" && JSON.parse(item.text).items?.[0];
-        const selected=outputFileSchema.safeParse(row);
-        if (!selected.success || row.index!==output_index || row.kind!=="video") return failure("No video at that list_outputs index.");
-        file=selected.data;
+        if (row?.index!==output_index || row.kind!=="video") return failure("No video at that list_outputs index.");
+        file=row;
       }
       const result=await callSplit(send,"open_split_video_review",{prompt_id,index,file},browserOrigin,undefined,mediaSend);
       const info=result.structuredContent;

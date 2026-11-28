@@ -75,29 +75,40 @@ function safeSegment(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 255 &&
     value !== "." && value !== ".." && !/[/\\:\x00-\x1f\x7f]/.test(value);
 }
+// Match parts() and output_rows() in comfy_split/media_server.py, including Unicode length.
+const savedSegment = /^(?!\.)[^/\\:\x00-\x1f\x7f]{1,255}$/u;
+export const savedOutputFileSchema = z.object({filename:z.string().regex(savedSegment),subfolder:z.string().default("")})
+  .refine(({filename,subfolder}) => {
+    const path = subfolder ? subfolder + "/" + filename : filename;
+    return /^.{1,1280}$/su.test(path) && (!subfolder || subfolder.split("/").every(segment => savedSegment.test(segment)));
+  });
 export function outputsOfKind(outputs: unknown, kind: Kind, includeWebm = false): Output[] {
   const result: Output[] = [];
+  const extraReviewFiles: Output[] = [];
   if (!record(outputs)) return result;
   for (const node of Object.values(outputs)) {
     if (!record(node)) continue;
     for (const list of Object.values(node)) {
       if (!Array.isArray(list)) continue;
       for (const item of list) {
-        if (!record(item) || item.type !== "output" || !safeSegment(item.filename)) continue;
+        if (!record(item) || item.type !== "output" || typeof item.filename !== "string") continue;
         const extension = /\.([a-z0-9]+)$/i.exec(item.filename)?.[1].toLowerCase();
         const format = includeWebm && extension === "webm"
           ? {mime:"video/webm", min:4, matches:(bytes:Uint8Array) => mediaHeaderValid("video/webm",bytes)}
           : extension && formats[kind].get(extension);
         if (!format) continue;
         const subfolder = item.subfolder ?? "";
-        if (typeof subfolder !== "string" || subfolder.length > 1024 ||
-            (subfolder && !subfolder.split("/").every(safeSegment))) continue;
-        result.push({filename:item.filename, subfolder, format});
+        if (typeof subfolder !== "string") continue;
+        const file = {filename:item.filename, subfolder, format};
+        if (safeSegment(file.filename) && subfolder.length <= 1024 && (!subfolder || subfolder.split("/").every(safeSegment)))
+          result.push(file);
+        else if (includeWebm && savedOutputFileSchema.safeParse(file).success)
+          extraReviewFiles.push(file);
       }
     }
   }
-  // Preserve get_video's MP4 indexes. WebM can also be selected by its list_outputs row.
-  return includeWebm ? [...result.filter(f=>f.format.mime!=="video/webm"),...result.filter(f=>f.format.mime==="video/webm")] : result;
+  // Keep existing MP4 and WebM indexes stable when a saved path exceeds the player's limits.
+  return includeWebm ? [...result.filter(f=>f.format.mime!=="video/webm"),...result.filter(f=>f.format.mime==="video/webm"),...extraReviewFiles] : result;
 }
 
 export function base64(bytes: Uint8Array): string {

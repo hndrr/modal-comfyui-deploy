@@ -1,9 +1,9 @@
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {z} from "zod";
 import {readAtMost} from "./bounded-response.ts";
-import {AUDIO_PART_BYTES, audioPartInputs, audioSchema, base64, getMedia, mediaHeaderValid, VIDEO_PART_BYTES, videoPartInputs, videoSchema} from "./media.ts";
+import {AUDIO_PART_BYTES, audioPartInputs, audioSchema, base64, getMedia, mediaHeaderValid, savedOutputFileSchema, VIDEO_PART_BYTES, videoPartInputs, videoSchema} from "./media.ts";
 import {get3D} from "./three-media.ts";
-import {MediaDelivery, outputFileSchema} from "./media-delivery.ts";
+import type {MediaDelivery} from "./media-delivery.ts";
 import {deliveryOutputs} from "./delivered-media.ts";
 
 type Send = (path:string, init:RequestInit) => Promise<Response>;
@@ -78,12 +78,13 @@ export async function callSavedMedia(send:Send,name:string,args:Record<string,un
     if (name==="get_image") return await image(send,origin,args);
     if (name==="open_split_video_review" || name==="read_split_review_part") {
       const part=name==="read_split_review_part";
-      const selector=args.file ? outputFileSchema.parse(args.file) : undefined;
       if (part) {
         const {version,...values}=z.object(reviewPartInputs).parse(args);
         return await getMedia("video",send,origin,{...values,chunk_bytes:VIDEO_PART_BYTES},true,{version});
       }
-      return await getMedia("video",send,origin,videoSchema.parse(args),false,{file:selector});
+      const selector=savedOutputFileSchema.optional().safeParse(args.file);
+      if (!selector.success) return failure("Invalid saved video reference.");
+      return await getMedia("video",send,origin,videoSchema.parse(args),false,{file:selector.data});
     }
     if (name==="list_outputs") {
       const values=z.object({prompt_id:z.uuid(),offset:z.number().int().min(0).default(0),

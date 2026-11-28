@@ -484,9 +484,14 @@ test('GLB/SPZ reuse the current cleansed copy without transferring the original 
 });
 
 test('redline reads the original with or without sharing and opens a private draft only on request',async()=>{
-  const f=fixture(4), tokenPath='/review-session/'+'1'.repeat(64);
+  const f=fixture(6), tokenPath='/review-session/'+'1'.repeat(64);
   const webm=Buffer.from([0x1a,0x45,0xdf,0xa3,0x93,0x42,0x82,0x84]);
-  Object.assign(f.files[0],{filename:'first.webm',kind:'video',mime:'video/webm',bytes:webm});
+  const longFolder=Array(4).fill('a'.repeat(200)).join('/');
+  // The saved-media server counts Unicode code points and bounds the full relative path at 1280.
+  const boundaryFolder=Array(5).fill('b'.repeat(252)).join('/')+'/😀😀';
+  Object.assign(f.files[0],{filename:'first.webm',subfolder:longFolder,kind:'video',mime:'video/webm',bytes:webm});
+  Object.assign(f.files[4],{filename:'boundary.mp4',subfolder:boundaryFolder,kind:'video',mime:'video/mp4',bytes:mediaBytes('video/mp4',40)});
+  Object.assign(f.files[5],{...f.files[4],index:5,subfolder:boundaryFolder+'x'});
   Object.assign(f.files[2],{filename:'second.mp4',kind:'video',mime:'video/mp4',bytes:mediaBytes('video/mp4',48)});
   Object.assign(f.files[3],{filename:'third.mov',kind:'video'});
   let shareCalls=0,offline=false,sharedVersion=f.files[2].etag;
@@ -512,10 +517,11 @@ test('redline reads the original with or without sharing and opens a private dra
     assert.match(resource.contents[0].text,/read_split_review_part/);
     assert.deepEqual(resource.contents[0]._meta.ui.csp.connectDomains,delivery?[origin]:[]);
     assert.deepEqual(resource.contents[0]._meta.ui.csp.resourceDomains,[browser,"blob:","data:"]);
-    for(const [selector,expected,videoIndex] of [[{},f.files[2],0],[{output_index:2},f.files[2],0],[{output_index:0},f.files[0],1]]) {
+    for(const [selector,expected,videoIndex] of [[{},f.files[2],0],[{output_index:2},f.files[2],0],[{output_index:0},f.files[0],1],[{output_index:4},f.files[4],2]]) {
       const result=await call('open_split_video_review',selector,delivery);
       assert.equal(result.isError,undefined,JSON.stringify(result));
       assert.equal(result.structuredContent.filename,expected.filename);
+      assert.equal(new URL(result.structuredContent.url).searchParams.get('subfolder'),expected.subfolder);
       assert.equal(result.structuredContent.index,videoIndex);
       assert.equal(result._meta['split/review'].sharing,!!delivery);
       const chunk=await call('read_split_review_part',{index:videoIndex,byte_offset:0,version:expected.etag},delivery);
@@ -523,6 +529,7 @@ test('redline reads the original with or without sharing and opens a private dra
     }
     assert.equal((await call('open_split_video_review',{index:0,output_index:2},delivery)).isError,true);
     assert.equal((await call('open_split_video_review',{output_index:1},delivery)).isError,true);
+    assert.equal((await call('open_split_video_review',{output_index:5},delivery)).isError,true);
     const unsupported=await call('open_split_video_review',{output_index:3},delivery);
     assert.equal(unsupported.isError,true);
     assert.match(unsupported.content[0].text,/MP4 or WebM/);
