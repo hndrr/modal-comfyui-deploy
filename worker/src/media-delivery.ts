@@ -71,9 +71,9 @@ export class MediaDelivery {
   private token:string;
   private fetcher:Fetch;
   private deadline=Date.now()+50_000;
-  constructor(raw:string, fetcher:Fetch = request => fetch(request), linkBase?:string) {
+  constructor(raw:string, fetcher:Fetch = request => fetch(request), linkBase?:string, apiOrigin?:string) {
     const cfg=z.object({origin:z.url(),source_id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).refine(s=>s!=="local"),token:z.string().regex(/^[A-Za-z0-9._~-]{32,256}$/)}).strict().parse(JSON.parse(raw));
-    const u=new URL(cfg.origin);
+    const u=new URL(apiOrigin ?? cfg.origin);
     if(u.protocol!=="https:" || u.username || u.password || u.port || u.pathname!=="/" || u.search || u.hash || /[\x00-\x20\x7f]/.test(cfg.token))
       throw new Error("Invalid media delivery binding");
     this.origin=u.origin;this.source=cfg.source_id;this.token=cfg.token;this.fetcher=fetcher;
