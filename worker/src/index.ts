@@ -50,6 +50,9 @@ export interface Env {
   SPLIT_MEDIA_ORIGIN?: string;
   /** Optional external delivery service: {origin, source_id, token}. */
   MEDIA_DELIVERY?: string;
+  /** Operator-configured API origin to use with the existing service credential. */
+  MEDIA_DELIVERY_API_ORIGIN?: string;
+  MEDIA_DELIVERY_LINK_BASE?: string;
   /** Exact verified Azure storage hosts used by ChatGPT attachments, comma separated. */
   SPLIT_ATTACHMENT_BLOB_HOSTS?: string;
   /** 例: https://<team-name>.cloudflareaccess.com */
@@ -529,6 +532,7 @@ export default {
     const mcpPath = requestUrl.pathname === "/mcp" || requestUrl.pathname.startsWith("/mcp/");
     // Keep the shared split path closed even after its OAuth binding is removed.
     const splitUiHost = env.SPLIT_UI_ORIGIN && parseOrigins(env.SPLIT_UI_ORIGIN.trim()).has(requestUrl.hostname);
+    let remoteSplitHost = false;
     if (env.SPLIT_REMOTE_MCP) {
       let cfg;
       try { cfg = JSON.parse(env.SPLIT_REMOTE_MCP); }
@@ -536,7 +540,8 @@ export default {
         if (mcpPath || !resolveUpstreamOrigin(env, requestUrl.hostname)) return textResponse("Invalid MCP binding.", 500);
       }
       const url = requestUrl;
-      if (mcpPath && url.hostname === cfg?.split_hostname && url.hostname !== cfg.hostname)
+      remoteSplitHost = url.hostname === cfg?.split_hostname;
+      if (mcpPath && remoteSplitHost && url.hostname !== cfg.hostname)
         return textResponse("Not found.", 404);
       if (url.hostname === cfg?.hostname && (mcpPath || cfg.hostname !== cfg.split_hostname)) {
         if (url.pathname !== "/mcp" || url.search) return textResponse("Not found.", 404);
@@ -556,7 +561,7 @@ export default {
         try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,
           buildUpstreamHeaders(new Request(url),env,splitOrigin)); }
         catch {return textResponse("Invalid saved-media binding.",500);}
-        try {if(env.MEDIA_DELIVERY) delivery=new MediaDelivery(env.MEDIA_DELIVERY);}
+        try {if(env.MEDIA_DELIVERY) delivery=new MediaDelivery(env.MEDIA_DELIVERY,undefined,env.MEDIA_DELIVERY_LINK_BASE,env.MEDIA_DELIVERY_API_ORIGIN);}
         catch {console.warn("Invalid optional media delivery binding. Using Split originals.");}
         return remoteMcp(request, (path, init) => {
           // Build from zero: never forward a user JWT, cookie, or arbitrary header.
@@ -594,6 +599,24 @@ export default {
     }
     if (identity.kind==="split-mcp")
       return textResponse("Local MCP service access was retired. Use HTTPS /mcp with OAuth.",410);
+
+    // Access returns from a different site. Start a same-origin navigation to
+    // the UI so ComfyUI can retain its cross-site checks on every request.
+    if ((splitUiHost || remoteSplitHost) && identity.kind === "browser" && request.method === "GET" &&
+        (requestUrl.pathname === "/" || requestUrl.pathname === "/index.html") &&
+        request.headers.get("Sec-Fetch-Site") === "cross-site" &&
+        request.headers.get("Sec-Fetch-Mode") === "navigate" &&
+        request.headers.get("Sec-Fetch-Dest") === "document") {
+      const target = (requestUrl.pathname + requestUrl.search).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+      return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8">
+<title>ComfyUI</title><meta http-equiv="refresh" content="0;url=${target}">
+<a href="${target}">ComfyUI を開く</a></html>`, {headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "Vary": "Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest",
+        "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      }});
+    }
 
     let mediaHost=false;
     if(env.SPLIT_MEDIA_ORIGIN){
