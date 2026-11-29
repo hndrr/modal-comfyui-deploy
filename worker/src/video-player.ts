@@ -34,6 +34,7 @@ function clearVideo(){
   player.pause();player.removeAttribute("src");player.load();player.hidden=true;
   if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=undefined;
   retry.hidden=true;link.hidden=true;link.removeAttribute("href");
+  ${review ? 'document.getElementById("rl").inert=false;' : ""}
 }
 function setLink(info){
   link.hidden=true;link.removeAttribute("href");
@@ -52,7 +53,7 @@ function show(parts,info){
 }
 function play(){
   const info=current;if(!info)return;
-  version++;retry.hidden=true;
+  const run=++version;retry.hidden=true;
   if(info.delivery==="player" && info.size<=limit){void load();return;}
   if(info.delivery_ref){label.textContent="保存ページで開いてください。";return;}
   if(!link.hidden){
@@ -61,9 +62,10 @@ function play(){
     label.textContent="動画を読み込み中…";player.hidden=false;
     player.onloadeddata=()=>{label.textContent=info.filename;};
     player.onerror=()=>{
+      if(run!==version)return;
       player.onerror=null;
-      if(info.delivery==="link"){label.textContent="動画を再生できません。保存ページで開いてください。";return;}
-      void load();
+      ${review ? "return reviewPlaybackError(info,run);" : `if(info.delivery==="link"){label.textContent="動画を再生できません。保存ページで開いてください。";return;}
+      void load();`}
     };
     player.src=raw.href;
   }else if(info.delivery==="link")label.textContent="動画の再生URLを確認できません。";
@@ -113,8 +115,8 @@ function render(result){
   const info=result.structuredContent;
   if(result.isError){clearVideo();${review ? "reviewResult(null,{});" : ""}label.textContent=result.content?.find(x=>x.type==="text")?.text || "動画を取得できませんでした。";return;}
   if(!info?.prompt_id)return;
-  const nextKey=JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag,info.etag]);
-  ${review ? "reviewResult(info,result._meta || {});" : ""}
+  const nextKey=JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag,info.etag${review ? ",info.url" : ""}]);
+  ${review ? "if(nextKey===replacedReviewKey)return;reviewResult(info,result._meta || {});" : ""}
   if(key===nextKey){current=info;setLink(info);return;}
   clearVideo();key=nextKey;current=info;setLink(info);
   if(info.delivery==="chunk"){label.textContent="動画の一部を取得しました。";return;}
