@@ -508,6 +508,7 @@ test('redline reads the original with or without sharing and opens a private dra
     return (await (await remoteMcp(req,noGeneration,browser,undefined,f.send,adapter)).json()).result;
   };
   const call=(name,args,delivery)=>rpc('tools/call',{name,arguments:{prompt_id:job,...args}},delivery);
+  const reviewOpenIds=new Set();
   for(const delivery of [undefined,adapter]) {
     const {tools}=await rpc('tools/list',{},delivery);
     const tool=tools.find(t=>t.name==='open_split_video_review');
@@ -524,6 +525,10 @@ test('redline reads the original with or without sharing and opens a private dra
       assert.equal(new URL(result.structuredContent.url).searchParams.get('subfolder'),expected.subfolder);
       assert.equal(result.structuredContent.index,videoIndex);
       assert.equal(result._meta['split/review'].sharing,!!delivery);
+      const openId=result.structuredContent.review_open_id;
+      assert.equal(typeof openId,'string');
+      assert.ok(openId && !reviewOpenIds.has(openId));
+      reviewOpenIds.add(openId);
       const chunk=await call('read_split_review_part',{index:videoIndex,byte_offset:0,version:expected.etag},delivery);
       assert.deepEqual(Buffer.from(chunk._meta['split/videoPart'],'base64'),expected.bytes);
     }

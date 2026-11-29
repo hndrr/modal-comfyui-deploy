@@ -151,12 +151,26 @@ test("a direct playback error on the same version keeps the draft and gives play
   assert.doesNotMatch(widget.label.textContent,/版が変わりました/);
 });
 
-test("an unavailable version check closes the editor without claiming the video changed",async()=>{
+for (const savedId of [undefined, "first-open"])
+test(`a failed version check suppresses replay of a ${savedId ? "current" : "legacy"} result until a verified open`,async()=>{
   const widget=directReview(async()=>{throw Error("Split is unavailable");});
-  widget.render(originalReview);
+  const saved={...originalReview,review_open_id:savedId};
+  widget.render(saved);
   await widget.video.onerror();
+  widget.render({...saved});
   assert.equal(widget.editor.hidden,true);
+  assert.equal(widget.video.src,undefined);
   assert.match(widget.label.textContent,/版を確認できません。赤入れを開き直してください/);
+
+  const reopened={...originalReview,review_open_id:"fresh-open"};
+  widget.render(reopened);
+  assert.equal(widget.editor.hidden,false);
+  assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),saved.etag);
+  const handler=widget.video.onerror;
+  widget.render({...saved});
+  widget.render({...reopened});
+  assert.equal(widget.video.onerror,handler);
+  assert.equal(widget.editor.hidden,false);
 });
 
 test("an old playback check finishing after a video switch cannot close the new editor",async()=>{

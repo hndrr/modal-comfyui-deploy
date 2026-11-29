@@ -111,12 +111,15 @@ async function load(){
     show(parts,info);
   }catch(e){if(run===version){label.textContent=e.message;retry.hidden=false;}}
 }
+function videoKey(info){
+  return JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag,info.etag${review ? ",info.url" : ""}]);
+}
 function render(result){
   const info=result.structuredContent;
   if(result.isError){clearVideo();${review ? "reviewResult(null,{});" : ""}label.textContent=result.content?.find(x=>x.type==="text")?.text || "動画を取得できませんでした。";return;}
   if(!info?.prompt_id)return;
-  const nextKey=JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag,info.etag${review ? ",info.url" : ""}]);
-  ${review ? "if(nextKey===replacedReviewKey)return;reviewResult(info,result._meta || {});" : ""}
+  const nextKey=${review ? "reviewPlaybackKey(info)" : "videoKey(info)"};
+  ${review ? "if(!nextKey)return;reviewResult(info,result._meta || {});" : ""}
   if(key===nextKey){current=info;setLink(info);return;}
   clearVideo();key=nextKey;current=info;setLink(info);
   if(info.delivery==="chunk"){label.textContent="動画の一部を取得しました。";return;}

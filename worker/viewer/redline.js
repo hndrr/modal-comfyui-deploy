@@ -684,8 +684,21 @@ const reviewResult = (() => {
   };
 })();
 
-// The media element hides HTTP status codes. Recheck the selected original through Split's authenticated MCP route.
+const unverifiedReviewSources = new Set();
+const seenReviewOpens = new Set();
 let replacedReviewKey;
+
+function reviewPlaybackKey(info) {
+  const source = videoKey(info);
+  if (source === replacedReviewKey) return;
+  const id = info.review_open_id;
+  // After a failed check, only a new verified tool invocation can reopen this source.
+  if (unverifiedReviewSources.has(source) && (!id || (seenReviewOpens.has(id) && key !== id))) return;
+  if (id) seenReviewOpens.add(id);
+  return id || source;
+}
+
+// The media element hides HTTP status codes. Recheck the selected original through Split's authenticated MCP route.
 async function reviewPlaybackError(info, run) {
   const root = document.getElementById("rl");
   root.inert = true;
@@ -712,9 +725,10 @@ async function reviewPlaybackError(info, run) {
       return;
     }
     // Ignore host notifications that replay the obsolete tool result.
-    replacedReviewKey = key;
+    replacedReviewKey = videoKey(info);
     label.textContent = "動画の版が変わりました。赤入れを開き直してください。";
   } else {
+    unverifiedReviewSources.add(videoKey(info));
     label.textContent = "動画の版を確認できません。赤入れを開き直してください。";
   }
   clearVideo();
