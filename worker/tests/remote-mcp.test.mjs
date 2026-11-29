@@ -31,16 +31,24 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   }
   const jwt=await sign('mcp-aud','owner@example.com');
   const ownerBase='https://gallery.example.test/admin/media/';
-  for(const [setting,expected] of [[ownerBase,ownerBase],['  ','https://media.example.test/media/']]){
+  const shareBase='https://gallery.example.test/s/';
+  for(const [setting,expected] of [[ownerBase,ownerBase],[shareBase,shareBase],['  ','https://media.example.test/media/']]){
     cfg.MEDIA_DELIVERY_LINK_BASE=setting;
     const descriptor=await (await request(jwt,'tools/list')).json();
-    for(const name of ['get_image','get_audio','get_video','get_3d']){
+    for(const name of ['get_image','get_audio','get_video','get_3d','open_split_video_review']){
       const uri=descriptor.result.tools.find(tool=>tool.name===name)._meta.ui.resourceUri;
       const widget=await (await request(jwt,'resources/read',{uri})).json();
       assert.ok(widget.result.contents[0].text.includes(JSON.stringify(expected)),name);
+      if(name==='open_split_video_review')
+        assert.deepEqual(widget.result.contents[0]._meta.ui.csp.connectDomains,['https://media.example.test']);
     }
   }
   delete cfg.MEDIA_DELIVERY_LINK_BASE;
+  cfg.MEDIA_DELIVERY="broken optional setting";
+  const degraded=await (await request(jwt)).json();
+  assert.ok(degraded.result.tools.some(t=>t.name==="open_split_video_review"));
+  assert.ok(degraded.result.tools.some(t=>t.name==="enqueue_workflow"));
+  assert.ok(!degraded.result.tools.some(t=>t.name==="open_split_review_share"));
   delete cfg.MEDIA_DELIVERY;
   const init=await (await request(jwt,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}})).json();
   assert.equal(init.result.serverInfo.name,'comfyui-split');

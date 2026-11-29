@@ -1,10 +1,11 @@
 import {isDeliveryLink} from "./delivery-link.ts";
 // Use MCP authentication for bounded playback; large files retain the browser stream.
 import {VIDEO_PART_BYTES} from "./media.ts";
-export const PLAYER_URI = "ui://split/video-player-v13.html";
-export const PREVIOUS_PLAYER_URIS = ["ui://split/video-player-v12.html","ui://split/video-player-v11.html","ui://split/video-player-v10.html","ui://split/video-player-v9.html","ui://split/video-player-v8.html","ui://split/video-player-v7.html","ui://split/video-player-v6.html","ui://split/video-player-v5.html","ui://split/video-player-v4.html","ui://split/video-player-v3.html","ui://split/video-player-v2.html","ui://split/video-player-v1.html"];
+import {reviewMarkup, reviewScript} from "./generated/video-redline.ts";
+export const PLAYER_URI = "ui://split/video-player-v14.html";
+export const PREVIOUS_PLAYER_URIS = ["ui://split/video-player-v13.html","ui://split/video-player-v12.html","ui://split/video-player-v11.html","ui://split/video-player-v10.html","ui://split/video-player-v9.html","ui://split/video-player-v8.html","ui://split/video-player-v7.html","ui://split/video-player-v6.html","ui://split/video-player-v5.html","ui://split/video-player-v4.html","ui://split/video-player-v3.html","ui://split/video-player-v2.html","ui://split/video-player-v1.html"];
 export const PLAYER_MIME = "text/html;profile=mcp-app";
-export const playerHtml = (browserOrigin:string, linkBase?:string) => `<!doctype html>
+export const playerHtml = (browserOrigin:string, linkBase?:string, review = false) => `<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>生成した動画</title>
 <style>
@@ -13,6 +14,7 @@ footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-betw
 </style>
 <video controls playsinline hidden aria-label="生成した動画"></video>
 <footer><span role="status">動画を読み込み中…</span><button hidden>動画を再取得</button><a hidden target="_blank" rel="noopener noreferrer">保存ページを開く</a></footer>
+${review ? reviewMarkup : ""}
 <script>
 const linkBase=${JSON.stringify(linkBase ?? null).replaceAll("<","\\u003c")};
 const isDeliveryLink=${isDeliveryLink.toString()};
@@ -32,6 +34,7 @@ function clearVideo(){
   player.pause();player.removeAttribute("src");player.load();player.hidden=true;
   if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=undefined;
   retry.hidden=true;link.hidden=true;link.removeAttribute("href");
+  ${review ? 'document.getElementById("rl").inert=false;' : ""}
 }
 function setLink(info){
   link.hidden=true;link.removeAttribute("href");
@@ -50,17 +53,19 @@ function show(parts,info){
 }
 function play(){
   const info=current;if(!info)return;
-  version++;retry.hidden=true;
+  const run=++version;retry.hidden=true;
   if(info.delivery==="player" && info.size<=limit){void load();return;}
   if(info.delivery_ref){label.textContent="保存ページで開いてください。";return;}
   if(!link.hidden){
     const raw=new URL(link.href);raw.pathname="/api/view";
+    ${review ? 'if(!info.etag){reviewResult(null,{});label.textContent="動画の版を確認できません。赤入れを開き直してください。";return;}raw.searchParams.set("split_review_version",info.etag);' : ""}
     label.textContent="動画を読み込み中…";player.hidden=false;
     player.onloadeddata=()=>{label.textContent=info.filename;};
     player.onerror=()=>{
+      if(run!==version)return;
       player.onerror=null;
-      if(info.delivery==="link"){label.textContent="動画を再生できません。保存ページで開いてください。";return;}
-      void load();
+      ${review ? "return reviewPlaybackError(info,run);" : `if(info.delivery==="link"){label.textContent="動画を再生できません。保存ページで開いてください。";return;}
+      void load();`}
     };
     player.src=raw.href;
   }else if(info.delivery==="link")label.textContent="動画の再生URLを確認できません。";
@@ -77,7 +82,9 @@ async function load(){
       const args={prompt_id:info.prompt_id,index:info.index??0,byte_offset:offset};
       if(info.delivery_ref)args.delivery_ref=info.delivery_ref;
       if(info.delivery_route)args.delivery_route=info.delivery_route;
-      const result=await (serverTools || !window.openai?.callTool ? request("tools/call",{name:"read_video_part",arguments:args}) : window.openai.callTool("read_video_part",args));
+      ${review ? "if(info.etag)args.version=info.etag;" : ""}
+      const partTool=${JSON.stringify(review ? "read_split_review_part" : "read_video_part")};
+      const result=await (serverTools || !window.openai?.callTool ? request("tools/call",{name:partTool,arguments:args}) : window.openai.callTool(partTool,args));
       if(run!==version)return;
       if(result.isError){
         if(result._meta?.["split/starting"] && Date.now()<until){
@@ -104,11 +111,15 @@ async function load(){
     show(parts,info);
   }catch(e){if(run===version){label.textContent=e.message;retry.hidden=false;}}
 }
+function videoKey(info){
+  return JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag,info.etag${review ? ",info.url" : ""}]);
+}
 function render(result){
   const info=result.structuredContent;
-  if(result.isError){clearVideo();label.textContent=result.content?.find(x=>x.type==="text")?.text || "動画を取得できませんでした。";return;}
+  if(result.isError){clearVideo();${review ? "reviewResult(null,{});" : ""}label.textContent=result.content?.find(x=>x.type==="text")?.text || "動画を取得できませんでした。";return;}
   if(!info?.prompt_id)return;
-  const nextKey=JSON.stringify([info.prompt_id,info.index,info.filename,info.size,info.delivery_ref?.media_id,info.delivery_ref?.etag]);
+  const nextKey=${review ? "reviewPlaybackKey(info)" : "videoKey(info)"};
+  ${review ? "if(!nextKey)return;reviewResult(info,result._meta || {});" : ""}
   if(key===nextKey){current=info;setLink(info);return;}
   clearVideo();key=nextKey;current=info;setLink(info);
   if(info.delivery==="chunk"){label.textContent="動画の一部を取得しました。";return;}
@@ -142,6 +153,7 @@ addEventListener("message",e=>{
 });
 function resize(){const height=document.body.scrollHeight;if(initialized && height!==lastHeight){lastHeight=height;send({method:"ui/notifications/size-changed",params:{height}});}}
 new ResizeObserver(resize).observe(document.body);
+${review ? reviewScript : ""}
 send({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",appInfo:{name:"split-video",version:"8"},appCapabilities:{}}});
 legacy(window.openai);
 </script></html>`;

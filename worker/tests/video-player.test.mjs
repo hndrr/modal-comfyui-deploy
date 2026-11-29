@@ -100,3 +100,101 @@ test(`a range-ignoring upstream keeps a ${size}-byte video playable without priv
   assert.match(elements.span.textContent,/保存ページ/);assert.doesNotMatch(elements.span.textContent,/128 MiB/);
   assert.equal(elements.a.hidden,false);assert.deepEqual(calls,[]);
 });
+
+function directReview(callTool) {
+  const elements=new Map(), handlers={};
+  function element(id) {
+    if (!elements.has(id)) elements.set(id,{
+      hidden:true, addEventListener(){}, append(){}, before(){}, replaceChildren(){}, setAttribute(){},
+      classList:{toggle(){}}, getContext:()=>({setTransform(){},clearRect(){}}),
+      pause(){}, load(){}, removeAttribute(name){delete this[name];},
+    });
+    return elements.get(id);
+  }
+  const document={querySelector:element,getElementById:element,createElement:element,body:{scrollHeight:100}};
+  runInNewContext(playerHtml("https://split.example.com",undefined,true).split("<script>")[1].split("</script>")[0],{
+    window:{openai:{callTool}}, parent:{postMessage(){}}, document, URL, devicePixelRatio:1,
+    ResizeObserver:class{observe(){}}, addEventListener:(name,handler)=>handlers[name]=handler,
+  });
+  return {video:element("video"),editor:element("rl"),label:element("span"),
+    render:info=>handlers["openai:set_globals"]({detail:{globals:{toolOutput:info}}})};
+}
+const originalReview={prompt_id:"00000000-0000-4000-8000-000000000001",index:0,filename:"clip.mp4",
+  url:"https://split.example.com/view?filename=clip.mp4",etag:'"v1"',delivery:"link"};
+
+for(const delivery of ["link","player"])
+test(`a replaced ${delivery} video closes the old annotation editor until a fresh result arrives`,async()=>{
+  const info={...originalReview,delivery,...(delivery==="player"?{size:128*1024*1024+1,output_index:4}:{})};
+  const updated={...info,etag:'"v2"'}, calls=[];
+  const widget=directReview(async(name,args)=>{calls.push([name,{...args}]);return {structuredContent:updated};});
+  widget.render(info);
+  assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),info.etag);
+  assert.equal(widget.editor.hidden,false);
+  await widget.video.onerror();
+  assert.deepEqual(calls,[["open_split_video_review",{prompt_id:info.prompt_id,
+    ...(info.output_index===undefined?{index:0}:{output_index:4})}]]);
+  assert.match(widget.label.textContent,/版が変わりました。赤入れを開き直してください/);
+  assert.equal(widget.editor.hidden,true);
+  widget.render(info);
+  assert.equal(widget.editor.hidden,true);
+  widget.render(updated);
+  assert.equal(widget.editor.hidden,false);
+  assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),updated.etag);
+});
+
+for (const order of ["before", "after"])
+test(`a same-version host notification ${order} the recheck reply does not restart playback`,async()=>{
+  const reply=Promise.withResolvers();
+  let loads=0,checks=0;
+  const widget=directReview(()=>{checks++;return reply.promise;});
+  widget.video.load=()=>{loads++;};
+  const initial={...originalReview,review_open_id:"first-open"};
+  const verified={...initial,review_open_id:"internal-recheck"};
+  widget.render(initial);
+  const checking=widget.video.onerror();
+  if (order==="before") widget.render(verified);
+  reply.resolve({structuredContent:verified});
+  await checking;
+  if (order==="after") widget.render(verified);
+  await widget.video.onerror?.();
+  assert.equal(loads,1);
+  assert.equal(checks,1);
+  assert.equal(widget.editor.hidden,false);
+  assert.equal(widget.editor.inert,false);
+  assert.match(widget.label.textContent,/保存ページ/);
+});
+
+for (const savedId of [undefined, "first-open"])
+test(`a failed version check suppresses replay of a ${savedId ? "current" : "legacy"} result until a verified open`,async()=>{
+  const widget=directReview(async()=>{throw Error("Split is unavailable");});
+  const saved={...originalReview,review_open_id:savedId};
+  widget.render(saved);
+  await widget.video.onerror();
+  widget.render({...saved});
+  assert.equal(widget.editor.hidden,true);
+  assert.equal(widget.video.src,undefined);
+  assert.match(widget.label.textContent,/版を確認できません。赤入れを開き直してください/);
+
+  const reopened={...originalReview,review_open_id:"fresh-open"};
+  widget.render(reopened);
+  assert.equal(widget.editor.hidden,false);
+  assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),saved.etag);
+  const handler=widget.video.onerror;
+  widget.render({...saved});
+  widget.render({...reopened});
+  assert.equal(widget.video.onerror,handler);
+  assert.equal(widget.editor.hidden,false);
+});
+
+test("an old playback check finishing after a video switch cannot close the new editor",async()=>{
+  let finish;
+  const widget=directReview(()=>new Promise(resolve=>{finish=resolve;}));
+  widget.render(originalReview);
+  const pending=widget.video.onerror();
+  const updated={...originalReview,etag:'"v2"'};
+  widget.render(updated);
+  finish({structuredContent:updated});
+  await pending;
+  assert.equal(widget.editor.hidden,false);
+  assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),updated.etag);
+});
