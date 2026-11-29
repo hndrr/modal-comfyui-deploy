@@ -693,9 +693,10 @@ function reviewPlaybackKey(info) {
   if (source === replacedReviewKey) return;
   const id = info.review_open_id;
   // After a failed check, only a new verified tool invocation can reopen this source.
-  if (unverifiedReviewSources.has(source) && (!id || (seenReviewOpens.has(id) && key !== id))) return;
+  if (unverifiedReviewSources.has(source) && (!id || (seenReviewOpens.has(id) && current?.review_open_id !== id))) return;
   if (id) seenReviewOpens.add(id);
-  return id || source;
+  // A recheck can be delivered as another tool result for the video already playing.
+  return source;
 }
 
 // The media element hides HTTP status codes. Recheck the selected original through Split's authenticated MCP route.

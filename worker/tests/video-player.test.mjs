@@ -142,13 +142,26 @@ test(`a replaced ${delivery} video closes the old annotation editor until a fres
   assert.equal(new URL(widget.video.src).searchParams.get("split_review_version"),updated.etag);
 });
 
-test("a direct playback error on the same version keeps the draft and gives playback guidance",async()=>{
-  const widget=directReview(async()=>({structuredContent:originalReview}));
-  widget.render(originalReview);
-  await widget.video.onerror();
+for (const order of ["before", "after"])
+test(`a same-version host notification ${order} the recheck reply does not restart playback`,async()=>{
+  const reply=Promise.withResolvers();
+  let loads=0,checks=0;
+  const widget=directReview(()=>{checks++;return reply.promise;});
+  widget.video.load=()=>{loads++;};
+  const initial={...originalReview,review_open_id:"first-open"};
+  const verified={...initial,review_open_id:"internal-recheck"};
+  widget.render(initial);
+  const checking=widget.video.onerror();
+  if (order==="before") widget.render(verified);
+  reply.resolve({structuredContent:verified});
+  await checking;
+  if (order==="after") widget.render(verified);
+  await widget.video.onerror?.();
+  assert.equal(loads,1);
+  assert.equal(checks,1);
   assert.equal(widget.editor.hidden,false);
+  assert.equal(widget.editor.inert,false);
   assert.match(widget.label.textContent,/保存ページ/);
-  assert.doesNotMatch(widget.label.textContent,/版が変わりました/);
 });
 
 for (const savedId of [undefined, "first-open"])
