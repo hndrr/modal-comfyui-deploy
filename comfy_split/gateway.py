@@ -1037,7 +1037,7 @@ class Controller:
                         raise ValueError("Save the JSON into the workflow library to scan it before importing")
                 elif name.startswith("workflows/") and name.lower().endswith(".json"):
                     inspected_body = await request.read()
-                    types = workflow_scan.inspect_graph(json.loads(inspected_body), editor=True)
+                    types, subgraphs = workflow_scan.inspect_graph(json.loads(inspected_body), editor=True)
                     if types and self.journal.data["mode"] == "split":
                         query = {t: {"class_type": t} for t in types}
                         try:
@@ -1046,7 +1046,7 @@ class Controller:
                             return web.json_response({"error": "ノード定義を取得できません。保存を再試行してください。"},
                                                      status=503, headers={"Retry-After": "2"})
                         workflow_scan.check_declared_inputs(types, defs)
-                        missing = sorted(types - defs.keys())
+                        missing = sorted(types - defs.keys() - subgraphs - workflow_scan.EDITOR_NODES)
             if self.journal.data["mode"] == "legacy":
                 if request.headers.get("X-Modal-Execution-Mode") == "split":
                     return web.json_response({"error": "This client requires split mode."}, status=409)
@@ -1058,7 +1058,10 @@ class Controller:
                     return await self.extensions(session["url"], session["token"])
                 if path == "/prompt" and request.method == "POST":
                     inspected_body = await request.read()
-                    workflow_scan.inspect_graph(json.loads(inspected_body).get("prompt"))
+                    body = json.loads(inspected_body)
+                    if not isinstance(body, dict):
+                        raise ValueError("Prompt body must be an object")
+                    workflow_scan.inspect_graph(body.get("prompt"))
                 return await proxy(request, self.client, session["url"], session["token"], body=inspected_body)
             if path == "/ws":
                 return await self.websocket(request)

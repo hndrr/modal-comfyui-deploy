@@ -85,6 +85,17 @@ def scan_installed_node(path):
     return path
 
 
+def report_task_failure(task):
+    """Return a queue item error so Manager can process the next item."""
+    @wraps(task)
+    async def checked(params):
+        try:
+            return await task(params)
+        except Exception as error:
+            return f"Manager task failed: {error}"
+    return checked
+
+
 def checked_model_install(install):
     """Redirect the native downloader for this queue item and publish only on success."""
     @wraps(install)
@@ -107,30 +118,27 @@ def checked_model_install(install):
                 staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=holding))) / dest.name
                 return str(staged)
 
-            try:
-                result = await install(params, stage)
-                if result != OperationResult.success.value:
-                    return result
-                if staged is None:
-                    raise ValueError("Manager did not resolve a model destination")
-                if dest.suffix == ".zip" and not staged.exists():
-                    staged, dest = staged.with_suffix(""), dest.with_suffix("")
-                if staged.is_dir() and not staged.is_symlink():
-                    if dest.exists():
-                        raise ValueError("Model directory already exists")
-                    files = [p for p in staged.rglob("*") if not p.is_dir() or p.is_symlink()]
-                    if not files:
-                        raise ValueError("Empty model bundle")
-                    for file in files:
-                        require_clean(file)
-                else:
-                    require_clean(staged)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged, dest)
+            result = await install(params, stage)
+            if result != OperationResult.success.value:
                 return result
-            except (ValueError, OSError) as error:
-                return str(error)
-    return checked
+            if staged is None:
+                raise ValueError("Manager did not resolve a model destination")
+            if dest.suffix == ".zip" and not staged.exists():
+                staged, dest = staged.with_suffix(""), dest.with_suffix("")
+            if staged.is_dir() and not staged.is_symlink():
+                if dest.exists():
+                    raise ValueError("Model directory already exists")
+                files = [p for p in staged.rglob("*") if not p.is_dir() or p.is_symlink()]
+                if not files:
+                    raise ValueError("Empty model bundle")
+                for file in files:
+                    require_clean(file)
+            else:
+                require_clean(staged)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged, dest)
+            return result
+    return report_task_failure(checked)
 
 
 def patch_manager(root, *, startup=False, allow_unreviewed=False):
@@ -189,6 +197,8 @@ def patch_manager(root, *, startup=False, allow_unreviewed=False):
     ])
 
     edit("glob/manager_server.py", [
+        ("    async def do_enable(", "    from comfy_split.manager_scan import report_task_failure\n"
+         "    @report_task_failure\n    async def do_enable("),
         ("    async def do_install_model(params: ModelMetadata) -> str:",
          "    from comfy_split.manager_scan import checked_model_install\n"
          "    @checked_model_install\n    async def do_install_model(params: ModelMetadata, stage) -> str:"),

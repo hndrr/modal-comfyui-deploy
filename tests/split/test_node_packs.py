@@ -229,6 +229,13 @@ class ManagedRepositoryTests(unittest.TestCase):
         self.assertEqual((self.source / "venv/bin/pip").read_text(),
                          f"#!{self.source}/venv/bin/python\n")
 
+    def test_rejected_checkout_stops_before_environment_creation_and_pip(self):
+        self.node_scan.side_effect = ValueError("node scan rejected")
+        with self.assertRaisesRegex(ValueError, "node scan rejected"):
+            node_packs.prepare_environment("base")
+        self.assertEqual(list(self.environments.iterdir()), [self.source])
+        self.assertFalse(any("pip" in command for command, _ in self.calls))
+
     def test_manager_candidate_retains_node_pack_snapshot(self):
         version = node_packs.prepare_environment("base")
         candidate = runtime.create_environment(version)

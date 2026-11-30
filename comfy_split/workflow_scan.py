@@ -13,6 +13,7 @@ EDITOR_NODES = {"Note", "MarkdownNote", "PrimitiveNode", "Reroute"}
 
 
 def inspect_graph(graph, *, editor=False):
+    """Return all referenced types and the subgraph IDs defined by the workflow."""
     if not isinstance(graph, dict):
         raise ValueError("Expected a workflow JSON object")
     types, subgraphs = set(), set()
@@ -56,7 +57,7 @@ def inspect_graph(graph, *, editor=False):
             if INTERPRETER.search(re.sub(r"[^a-z0-9]", "", name.lower())) or CODE_INPUTS.intersection(keys):
                 raise ValueError(f"Workflow scan: {name} exposes a code or command execution input")
             types.add(name)
-    return types - subgraphs - (EDITOR_NODES if editor else set())
+    return types, subgraphs
 
 
 def check_declared_inputs(types, definitions):

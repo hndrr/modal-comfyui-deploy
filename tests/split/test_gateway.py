@@ -130,7 +130,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                     await socket.send_str(message.data)
                 return socket
             if request.path.startswith("/object_info"):
-                return web.json_response({"Test": {"input": {}}, "SaveImage": {"input": {}}})
+                definitions = {"Test": {"input": {}}, "SaveImage": {"input": {}},
+                               "CustomOptions": {"input": {"optional": {"python_code": ["STRING"]}}}}
+                if request.path.startswith("/object_info/"):
+                    name = request.path.removeprefix("/object_info/")
+                    return web.json_response({name: definitions[name]} if name in definitions else {})
+                return web.json_response(definitions)
             if request.path == "/extensions":
                 return web.json_response([])
             if request.path == "/_split/jobs":
@@ -320,20 +325,39 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_workflow_draft_and_queue_enforce_the_same_node_rules(self):
         url = "/api/userdata/workflows%2Fdraft.json"
-        draft = {"nodes": [{"type": "MissingTestNode"}]}
+        draft = {"nodes": [{"type": "MissingTestNode"}, {"type": "Group"}, {"type": "Note"}],
+                 "definitions": {"subgraphs": [{"id": "Group", "nodes": [{"type": "Test"}]}]}}
         res = await self.client.post(url, json=draft)
         self.assertEqual(res.status, 200)
         self.assertEqual(json.loads(res.headers["X-Split-Missing-Nodes"]), ["MissingTestNode"])
-        for kind in ("MissingTestNode", "Exec Python Code Script"):
+        with patch("comfy_split.gateway.proxy") as forward:
+            res = await self.client.post(url, json={
+                "nodes": [{"type": "CustomOptions"}],
+                "definitions": {"subgraphs": [{"id": "CustomOptions", "nodes": []}]},
+            })
+            self.assertEqual(res.status, 409)
+            self.assertIn("Workflow scan: CustomOptions", (await res.json())["error"])
+            forward.assert_not_awaited()
+        for kind in ("MissingTestNode", "Exec Python Code Script", "CustomOptions"):
             body = {"prompt": {"1": {"class_type": kind, "inputs": {}}}}
             res = await self.client.post("/prompt", json=body)
             self.assertEqual(res.status, 409)
+            if kind == "CustomOptions":
+                self.assertIn("Workflow scan: CustomOptions", (await res.json())["error"])
         for path in (url, "/api/userdata/workflows%2Fmove%2Fdraft.json",
                      "/api/userdata/notes%2Fdraft.txt/move/workflows%2Fdraft.json"):
             res = await self.client.post(path, json={"nodes": [{"type": "Exec Python Code Script"}]})
             self.assertEqual(res.status, 409, path)
         self.assertFalse(self.control.journal.data["jobs"])
         self.worker.spawn.aio.assert_not_awaited()
+
+    async def test_legacy_prompt_requires_a_json_object_before_forwarding(self):
+        self.control.journal.data.update(mode="legacy", session={"url": self.control.cpu.url, "token": "test"})
+        with patch("comfy_split.gateway.proxy") as forward:
+            for body in ("[]", "null"):
+                res = await self.client.post("/prompt", data=body, headers={"Content-Type": "application/json"})
+                self.assertEqual(res.status, 409)
+            forward.assert_not_awaited()
 
     async def test_parallel_tabs_serialize_durable_acceptance(self):
         responses = await asyncio.gather(*[

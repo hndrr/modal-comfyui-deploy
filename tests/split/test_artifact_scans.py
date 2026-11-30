@@ -22,12 +22,15 @@ class ArtifactScanTests(unittest.TestCase):
             @manager_scan.checked_model_install
             async def native_download(params, stage):
                 Path(stage(str(dest))).write_bytes(b"incomplete")
+                if params == "raise":
+                    raise RuntimeError("transfer interrupted")
                 return "native download failed"
 
             with (patch.dict(manager_scan.MOUNTS, models=directory),
                   patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
                   patch.object(manager_scan, "require_clean") as scanner):
                 self.assertEqual(asyncio.run(native_download(None)), "native download failed")
+                self.assertIn("transfer interrupted", asyncio.run(native_download("raise")))
             scanner.assert_not_called()
             self.assertEqual(dest.read_bytes(), b"previous")
             self.assertEqual(list((Path(directory) / ".split-mcp-downloads").iterdir()), [])
@@ -42,7 +45,8 @@ class ArtifactScanTests(unittest.TestCase):
         graph = {"nodes": [{"type": "MarkdownNote", "widgets_values": ["Python and shell"]},
                            {"type": "sub"}, {"type": "MissingNode"}],
                  "definitions": {"subgraphs": [{"id": "sub", "nodes": [{"type": "SaveImage"}]}]}}
-        self.assertEqual(workflow_scan.inspect_graph(graph, editor=True), {"SaveImage", "MissingNode"})
+        self.assertEqual(workflow_scan.inspect_graph(graph, editor=True),
+                         ({"MarkdownNote", "sub", "SaveImage", "MissingNode"}, {"sub"}))
         graph["definitions"]["subgraphs"][0]["nodes"] = [{"type": "Exec Python Code Script"}]
         with self.assertRaisesRegex(ValueError, "Exec Python Code Script"):
             workflow_scan.inspect_graph(graph, editor=True)
