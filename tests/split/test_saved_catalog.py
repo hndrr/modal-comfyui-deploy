@@ -83,6 +83,16 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.catalog.workflow({"action": "delete", "filename": "編集.json"})
 
+    def test_catalog_lists_through_modal_mount_symlinks(self):
+        data_mount, model_mount = self.root / "split-data", self.root / "model-mount"
+        data_mount.symlink_to(self.data, target_is_directory=True)
+        model_mount.symlink_to(self.models, target_is_directory=True)
+        catalog = SavedCatalog(data_mount, model_mount)
+        self.assertEqual(catalog.model_list({})["categories"], ["checkpoints"])
+        self.assertEqual(catalog.workflow({"action": "list"})["workflows"], ["日本語/API.json", "編集.json"])
+        with self.assertRaises(OSError):
+            catalog.model_list({"category": "linked"})
+
     def test_receipt_overrides_stale_running_controller_without_leaking_extra_data(self):
         self.result()
         r = self.catalog.history({"action": "list"})

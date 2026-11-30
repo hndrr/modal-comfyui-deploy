@@ -4,6 +4,26 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
+test('dashboard polling treats CPU startup as a status and still reports initialization failure', async () => {
+  const poll = (send) => callSplit(send, 'read_split_dashboard_jobs', {});
+  const starting = [
+    async () => Response.json({ready:false, failed:false}),
+    async () => { throw new DOMException('Readiness timed out', 'TimeoutError'); },
+  ];
+  for (const readiness of starting) {
+    const result = await poll(path => {
+      assert.equal(path, '/split/startup');
+      return readiness();
+    });
+    assert.ok(!result.isError);
+    assert.deepEqual(result.structuredContent, {status:'starting'});
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  }
+  const failed = await poll(() => Response.json({ready:false, failed:true}));
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /initialization failed/);
+});
+
 test('dashboard polling stays on the control plane and catalog indices match the selected player file', async () => {
   const job = '8cd85d09-711c-440b-8125-be85010ba54b';
   const files = [{filename:'first.mp4',type:'output'}, {filename:'skip.m4a',type:'output'},
@@ -100,9 +120,13 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
     assert.deepEqual(list.result.tools.find(t=>t.name===name)._meta.ui.visibility, ["app"]);
     assert.equal((await request("", "tools/call", {name, arguments:{}})).status, 403);
   }
-  for (const descriptor of list.result.tools.filter(t=>!t._meta?.ui?.visibility?.includes("app"))) {
-    assert.ok(descriptor._meta?.ui?.resourceUri, descriptor.name);
+  const views = ["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"].sort();
+  for (const uriOf of [tool=>tool._meta?.ui?.resourceUri, tool=>tool._meta?.["openai/outputTemplate"]]) {
+    assert.deepEqual(list.result.tools.filter(uriOf).map(tool=>tool.name).sort(), views);
   }
+  assert.equal(enqueue._meta["openai/widgetAccessible"], true);
+  const oldQueue = await (await request(jwt, "resources/read", {uri:"ui://split/dashboard-v1/queue.html"})).json();
+  assert.ok(oldQueue.result.contents[0].text.includes('"tool":"queue"'));
   const open = await (await request(jwt, "tools/call", {name:"open_split_dashboard",arguments:{section:"admin"}})).json();
   assert.deepEqual(open.result.structuredContent, {section:"admin"});
   const upload=list.result.tools.find(t=>t.name==='upload_media');

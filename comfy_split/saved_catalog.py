@@ -16,7 +16,8 @@ MAX_ENTRIES = 10000
 
 @contextmanager
 def directory(root, relative=""):
-    fd = os.dup(root) if isinstance(root, int) else os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Modal exposes the configured volume root as a symlink.
+    fd = os.dup(root) if isinstance(root, int) else os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in parts(relative) if relative else ():
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)

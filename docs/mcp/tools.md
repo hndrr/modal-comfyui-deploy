@@ -6,7 +6,9 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 
 `open_split_dashboard` は制作画面を開きます。任意の `section` は `jobs`（既定）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
 
-画面専用の `read_split_dashboard_jobs` は稼働中および追跡中のジョブの進捗を返します。完了しても出力の配信コピーは作成しません。`convert_split_workflow` は画面用JSONまたはAPIグラフと変換先の `format` を受け取り、変換した `workflow` と `warnings` を返します。保存や生成は各操作を選んだときに行います。
+履歴照会、検索、生成、管理操作の結果はチャットに返ります。画面で確認したいときは「制作画面を開いて」と依頼してください。画像・音声・動画・3Dのビューアと動画の赤入れは個別に開けます。
+
+画面専用の `read_split_dashboard_jobs` は稼働中および追跡中のジョブの進捗を返します。CPUの準備中は `{"status":"starting"}` を返し、画面は「CPU起動中…」を表示して再取得します。完了しても出力の配信コピーは作成しません。`convert_split_workflow` は画面用JSONまたはAPIグラフと変換先の `format` を受け取り、変換した `workflow` と `warnings` を返します。保存や生成は各操作を選んだときに行います。
 
 この一覧はリポジトリの実装を説明します。接続先で実際に使える名前・入力項目は MCP の `tools/list` が返すスキーマで確認してください。外部送信の承認は、Worker と split の対応版・設定を両方適用して使う機能です。OAuth 接続が成功しただけでは有効化を確認できません。[管理手順](setup.md)に適用条件があります。
 

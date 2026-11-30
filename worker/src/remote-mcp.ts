@@ -23,6 +23,7 @@ import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts"
 import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
 const graph = z.record(z.string(), z.unknown());
+const viewerTools = new Set(["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"]);
 const relative = z.string().max(512).refine(s => !s.includes("\\") && !s.startsWith("/") &&
   !s.split("/").includes("..") && !/[\x00-\x1f]/.test(s));
 const failure = (text:string): CallToolResult => ({isError:true,content:[{type:"text",text}]});
@@ -146,8 +147,12 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         }
         return await r.json<CallToolResult>();
       }
-      if ((name==="get_audio" || name==="get_video") && args.byte_offset===undefined && args.chunk_bytes===undefined) break;
+      if (name==="read_split_dashboard_jobs" || (name==="get_audio" || name==="get_video") && args.byte_offset===undefined && args.chunk_bytes===undefined) break;
       await new Promise(resolve=>setTimeout(resolve,Math.min(1500,Math.max(0,deadline-Date.now()))));
+    }
+    if (name==="read_split_dashboard_jobs") {
+      const result = {status:"starting"};
+      return {structuredContent:result,content:[{type:"text",text:JSON.stringify(result)}]};
     }
     if ((name==="get_audio" || name==="get_video") && args.byte_offset===undefined && args.chunk_bytes===undefined) {
       const {prompt_id,index=0}=audioSchema.parse(args);
@@ -205,10 +210,13 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   const deliveryFields: z.ZodRawShape=delivery ? deliveryOutput : {};
   const appOnly = {ui:{visibility:["app" as const]},"openai/visibility":"private","openai/widgetAccessible":true};
   function dashboard(tool: string, aliases: string[] = []) {
-    const uri = "ui://split/dashboard-v1/" + tool + ".html";
+    const opensView = viewerTools.has(tool);
+    const previous = "ui://split/dashboard-v1/" + tool + ".html";
+    const uri = "ui://split/dashboard-v2/" + tool + ".html";
     const connectDomains = ["blob:", "data:", ...(delivery ? [delivery.origin] : [])];
     const resourceDomains = [browserOrigin, "blob:", "data:"];
-    for (const address of [uri, ...aliases]) {
+    // Previously opened chats can still request their original resource.
+    for (const address of [...(opensView ? [uri] : []), previous, ...aliases]) {
       server.registerResource(address, address, {mimeType:PLAYER_MIME}, async () => ({
         contents: [{uri:address, mimeType:PLAYER_MIME, text:dashboardHtml(tool, browserOrigin, delivery?.viewerLinkBase), _meta:{
           ui:{csp:{connectDomains, resourceDomains}},
@@ -216,9 +224,10 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
         }}],
       }));
     }
-    return {ui:{resourceUri:uri}, "openai/outputTemplate":uri, "openai/widgetAccessible":true};
+    return opensView ? {ui:{resourceUri:uri}, "openai/outputTemplate":uri, "openai/widgetAccessible":true}
+      : {"openai/widgetAccessible":true};
   }
-  server.registerTool("open_split_dashboard", {title:"Open the Split dashboard", description:"Open the Split production workspace for jobs, workflows, media and environment management.",
+  server.registerTool("open_split_dashboard", {title:"Open the Split dashboard", description:"Open the Split workspace when the user asks to see the dashboard, jobs, workflow editor, assets or management screen. Open it once for the request. Use the regular tools for background work.",
     annotations:read, _meta:dashboard("open_split_dashboard"), inputSchema:{
       section:z.enum(["jobs","workflows","assets","admin"]).default("jobs"), prompt_id:z.uuid().optional(),
     }}, (args) => ({content:[{type:"text", text:JSON.stringify(args)}], structuredContent:args}));
