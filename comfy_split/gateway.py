@@ -23,6 +23,7 @@ from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
 from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files, workflow_scan
+from comfy_split.job_progress import waiting_for_gpu
 from comfy_split.state import ACTIVE, Journal, job_history, write_json
 
 log = logging.getLogger(__name__)
@@ -35,10 +36,6 @@ def api_path(path):
 def manager_path(path):
     path = path.removeprefix("/v2")
     return path.startswith(("/manager/", "/customnode/", "/snapshot/", "/comfyui_manager/"))
-
-
-def waiting_for_gpu(job):
-    return job["status"] == "running" and bool(job.get("allocation")) and not job.get("allocation_granted")
 
 
 class Controller:
@@ -438,12 +435,17 @@ class Controller:
 
     async def relay_event(self, record, event):
         """Relay worker progress while deferring output notifications until files are durable."""
+        if event["type"] == "worker_phase":
+            if event["phase"] == "saving" or (event["phase"] == "initializing" and not record.get("worker_phase")):
+                record["worker_phase"] = event["phase"]
+            return
         if event["type"] == "allocation_ready":
             token = event["allocation"]
             current = record.get("allocation") == token
             grant = current and record["status"] == "running"
             if grant:
                 record["allocation_granted"] = True
+                record.setdefault("worker_phase", "initializing")
                 await self.persist()
             elif (current and record["status"] == "unknown" and not record.get("call_id")
                   and record.get("allocation_granted") is False):

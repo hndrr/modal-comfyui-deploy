@@ -46,6 +46,7 @@ artokun版はCPU内で必要な操作に使うライブラリです。HTTPSで�
 | `list_models(source:runtime) / list_nodes` | ComfyUI CPU → モデル選択肢・ノード登録情報 | 読み取りだけ |
 | `list_inputs / inspect_media / upload_media / reuse_output` | ComfyUI CPU → 入出力Volume | `upload_media / reuse_output` は入力を保存 |
 | `queue / get_job_progress / cancel_job` | ComfyUI CPU → ジョブ台帳・実行中ジョブの制御 | 取消は指定した1件だけ |
+| `get_modal_job_diagnostics / get_modal_billing` | 本人専用MCP → ComfyUI CPU → Modal SDK。診断は台帳の現在の呼び出しID、課金はワークスペース当月分を照会 | 読み取りのみ。生成ワーカーの起動は不要 |
 | `enqueue_workflow` | ComfyUI CPUで受付 → 受付時に選んだCPU/GPUで実行 → Volumeへ保存 | 新しい生成。外部サービスは本人承認を挟む構成 |
 | モデル・ノードの管理 | ComfyUI CPU → 操作に応じて候補環境・モデル取得CPU・GPU | 下の管理経路を参照 |
 

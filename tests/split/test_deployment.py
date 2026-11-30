@@ -179,6 +179,7 @@ print(json.dumps({'standalone': True}))
 
         settings = {**Settings(node_packs=tuple(NODE_PACKS), integrations=tuple(INTEGRATIONS)).environment(),
                     REVISION_ENV: "",
+                    "SPLIT_MODAL_MONTHLY_CREDIT_USD": "25.50",
                     "GITHUB_SECRET_NAME": "private-repos",
                     "GEMINI_SECRET_NAME": "provider-a", "TYPESAFE_SECRET_NAME": "",
                     "OPENROUTER_SECRET_NAME": "provider-b", ADAPTER_SECRET: "adapter",
@@ -192,6 +193,8 @@ print(json.dumps({'standalone': True}))
         with patch.dict(os.environ, settings), patch.object(modal.Image, "env", capture), deploy_release(commits[0]):
             local = runpy.run_path(path)
         self.assertEqual(image_env[REVISION_ENV], commits[0])
+        self.assertEqual([v["SPLIT_MODAL_MONTHLY_CREDIT_USD"] for v in image_updates
+                          if v.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1"], ["25.50"])
         self.assertNotIn("must-not-be-baked", json.dumps(image_env))
         self.assertNotIn("also-private", json.dumps(image_env))
         for field, expected in (("SPLIT_GEMINI_BILLING_LABEL", "provider-a"),

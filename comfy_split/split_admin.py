@@ -337,6 +337,13 @@ async def mutate(c, name, a, row):
 
 async def handle(c, name, args):
     data = c.journal.data
+    if name in ("get_modal_billing", "get_modal_job_diagnostics"):
+        from comfy_split import modal_diagnostics
+        if name == "get_modal_billing":
+            if args:
+                raise web.HTTPBadRequest(text="Billing takes no arguments.")
+            return await modal_diagnostics.billing()
+        return await modal_diagnostics.job_diagnostics(data, args)
     if name == "list_nodes":
         nodes = json.loads((await c.objects("/object_info")).body)
         query = args.get("query", "").casefold()

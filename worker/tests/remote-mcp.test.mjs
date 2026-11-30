@@ -112,6 +112,19 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.equal(hits[1].headers.get('X-Split-Remote-Tool'),'1');
   assert.equal(buildUpstreamHeaders(new Request(origin,{headers:{'X-Split-Remote-Tool':'1'}}),cfg,origin).get('X-Split-Remote-Tool'),null);
 
+  const prompt_id='1d366d80-54c7-4bc1-a752-c471908c0653';
+  for (const [name,args] of [['get_modal_billing',{}],['get_modal_job_diagnostics',{prompt_id,source:'stderr',limit:1}]]) {
+    assert.equal(list.result.tools.find(t=>t.name===name).annotations.readOnlyHint,true);
+    hits.length=0;
+    assert.equal((await request('','tools/call',{name,arguments:args})).status,403);
+    assert.equal(hits.length,0);
+    const result=await (await request(jwt,'tools/call',{name,arguments:args})).json();
+    assert.equal(result.result.isError,false);
+    assert.deepEqual(hits.map(r=>new URL(r.url).pathname),['/split/startup','/_remote_mcp/operations']);
+    assert.equal(hits[1].headers.get('X-Split-Remote-Tool'),'1');
+    assert.deepEqual(await hits[1].json(),{name,arguments:args});
+  }
+
   // After a host rename the UI and MCP share a hostname, never their audiences.
   const shared={...cfg,SPLIT_UI_ORIGIN:JSON.stringify({[host]:origin}),
     SPLIT_REMOTE_MCP:JSON.stringify({...JSON.parse(cfg.SPLIT_REMOTE_MCP),split_hostname:host})};

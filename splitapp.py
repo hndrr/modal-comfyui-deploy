@@ -198,6 +198,7 @@ billing_config = {"SPLIT_COMFY_BILLING_SECRET": billing_secret, "SPLIT_COMFY_BIL
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({"SPLIT_CPU_MEMORY_SNAPSHOT": "1", "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
     **billing_config,
     "SPLIT_COMFY_BILLING_ENABLED": "1" if billing_secret else "0",
+    "SPLIT_MODAL_MONTHLY_CREDIT_USD": os.environ.get("SPLIT_MODAL_MONTHLY_CREDIT_USD", "").strip(),
     "SPLIT_IMAGE_NODE_NAMES": ",".join(repo.split("/")[-1] for repo in NODE_REVISIONS)})
 image = image.env({DEPLOYMENT_ENV: DEPLOYMENT_ID, "SPLIT_SESSION_GPU": session_gpu, **billing_config})
 if not modal.is_local() and os.environ.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1":

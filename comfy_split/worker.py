@@ -62,6 +62,13 @@ async def run_worker(spec, events, commands, volumes):
     async def control():
         return await commands.get_many.aio(20, block=False, partition=session_id)
 
+    async def report_phase(phase):
+        # Losing an observation must not interrupt initialization or publication.
+        try:
+            await emit({"type": "worker_phase", "phase": phase})
+        except (modal.exception.Error, OSError):
+            pass
+
     async def stop_after_error(message):
         try:
             await process.stop()
@@ -73,6 +80,8 @@ async def run_worker(spec, events, commands, volumes):
     before = None
     async with ClientSession(timeout=ClientTimeout(total=None), auto_decompress=False) as client:
         try:
+            if generating:
+                await report_phase("initializing")
             models_revision = spec.get("models_revision")
             if process.version is not None and (process.version != spec["environment"] or
                     (models_revision and models_revision != process.models_revision)):
@@ -134,6 +143,7 @@ async def run_worker(spec, events, commands, volumes):
             result = {"status": "failed", "error": await stop_after_error(str(error) or type(error).__name__)}
         if before is not None:
             # Earlier nodes may have saved files before a later node raised or timed out.
+            await report_phase("saving")
             try:
                 await asyncio.to_thread(process.publish_outputs, session_id, before, referenced)
             except Exception as publish_error:
