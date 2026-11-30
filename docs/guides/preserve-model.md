@@ -153,3 +153,38 @@ Modal 上の App は `preserve-model` の 1 つで、そこに Function が 2 �
 `http://127.0.0.1:7860`
 
 ![Gradio](../assets/2025-09-28-22-01-40.png)
+
+## 配布元と SHA-256 の照合
+
+Hugging Face の保存処理と Split の MCP `add_model` は、指定したブランチやタグをファイルのメタデータからコミットに固定して取得する。公開前にステージング中の実ファイルを読み、LFS ファイルは配布元の SHA-256、通常の Git ファイルは Git blob ID と照合する。どちらもファイル本体の SHA-256 を記録する。`expected_sha256`（MCP は `sha256`）を指定した場合はその値とも照合する。取得失敗や不一致があれば既存ファイルを置き換えない。[Hub のファイルメタデータ](https://huggingface.co/docs/huggingface_hub/package_reference/file_download)
+
+配布リポジトリ・コミット・配布元のパス・SHA-256 は保存結果とモデル Volume の `.model-provenance/` に残る。記録は保存先の相対パスと内容に紐付く。Split の Manager では、従来の取得・許可判定に続き、Hugging Face の単一ファイルの `/resolve/` URL から取得した重みを公開前に照合する。配布コミットが分からない手動アップロード、他サイトの URL、展開済みバンドルは、独立した配布情報が用意できるまで出所未確認として扱う。
+
+既存の重みは次のコマンドで再照合できる。ファイル本体は外部通信を遮断した Modal CPU が読み、別の CPU が Hub のコミット別メタデータと比較する。
+
+```sh
+scripts/modal.sh run scripts/audit_model_provenance.py --sources /tmp/model-sources.json --output /tmp/model-provenance.json
+```
+
+`--sources` には、信頼する配布元を保存先ごとに指定する。次は形式例で、コミットには実在する40桁の SHA を使う。
+
+```json
+{
+  "loras/example.safetensors": {
+    "repo_id": "publisher/repository",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "filename": "weights/example.safetensors"
+  }
+}
+```
+
+明示した参照先を優先し、省略したファイルには保存時の記録を使う。記録は同じ Volume にあるため、独立した改変検知には信頼するマニフェストを Volume の外で保管する。`--inventory` に前回の監査 JSON を渡すと、同じパスだけを調べる。出力には件数とファイル別の実測値を含む。名前や SHA-256 を含む明細は Git 管理外で扱う。
+
+| 判定 | 意味 |
+| --- | --- |
+| `matched` | 指定した配布コミットの LFS SHA-256 と実測値が一致 |
+| `mismatch` | 参照先は確定したが SHA-256 が異なる |
+| `unknown` | 参照先が未特定、または配布元がファイル本体の SHA-256 を公開していない |
+| `error` | ファイルを読めない、コミットを参照できない、指定ファイルが存在しないなどの検査エラー |
+
+`mismatch` または `error` があれば、明細を出力して異常終了する。非公開リポジトリを照合する場合は、メタデータ取得用の既存の `SPLIT_MODEL_HF_SECRET` を使用できる。一致が示すのは、その配布物と手元の重みが同じ内容であること。学習済みの振る舞いや配布者の信頼性を判定する検査は別途必要になる。

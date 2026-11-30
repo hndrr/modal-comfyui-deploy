@@ -39,6 +39,30 @@ class ArtifactScanTests(unittest.TestCase):
             self.assertEqual(dest.read_bytes(), b"previous")
             self.assertEqual(list((models / ".split-mcp-downloads").iterdir()), [])
 
+    def test_manager_checks_staged_hub_bytes_before_replacing_a_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "loras/model.gguf"
+            dest.parent.mkdir()
+            dest.write_bytes(b"previous")
+            params = SimpleNamespace(url="https://huggingface.co/example/model/resolve/main/dir/sample.gguf")
+            results = SimpleNamespace(OperationResult=SimpleNamespace(success=SimpleNamespace(value="ok")))
+
+            @manager_scan.checked_model_install
+            async def native_download(params, stage):
+                Path(stage(str(dest))).write_bytes(b"unexpected")
+                return "ok"
+
+            with (patch.dict(manager_scan.MOUNTS, models=directory),
+                  patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
+                  patch.object(manager_scan, "require_clean"),
+                  patch.object(manager_scan.model_provenance, "source_metadata",
+                               return_value={"etag": "0" * 64, "size_bytes": None}) as metadata):
+                self.assertIn("checksum mismatch", asyncio.run(native_download(params)))
+            metadata.assert_called_once_with("example/model", "dir/sample.gguf", "main")
+            self.assertEqual(dest.read_bytes(), b"previous")
+            self.assertFalse((root / ".model-provenance").exists())
+
     def test_compiled_only_node_is_rejected_before_running_source_rules(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "node.pyd").touch()
