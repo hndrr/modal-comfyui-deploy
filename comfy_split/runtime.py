@@ -321,7 +321,7 @@ class ComfyProcess:
                            PYTHONPATH="/opt/split:" + environment.get("PYTHONPATH", ""),
                            VIRTUAL_ENV=str(source / "venv"),
                            PATH=str(source / "venv/bin") + ":" + environment["PATH"])
-        if not cpu and "magi2" in Settings.read().node_packs:
+        if not cpu and "magi2" in Settings.read().node_packs and "PYTORCH_ALLOC_CONF" not in environment:
             environment.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         environment["PIP_CONSTRAINT"] = "/opt/split-constraints.txt"
         environment["COMFYUI_PATH"] = str(self.root)
