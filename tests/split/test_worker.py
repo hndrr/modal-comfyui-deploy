@@ -159,6 +159,9 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             sequence.append("output")
 
         def notify(event, **kwargs):
+            if event["type"] == "worker_phase":
+                sequence.append(event["phase"])
+                return
             self.assertEqual(event, {"type": "result_ready"})
             receipt = json.loads((self.root / "job.json").read_text())
             self.assertEqual(receipt["history"]["outputs"], {"1": expected})
@@ -175,7 +178,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
                 (source / item["filename"]).write_bytes(item["filename"].encode())
             with patch.object(runtime, "TEMP_ARCHIVE", self.root / "output/.split-temp"):
                 result = await self.run_job()
-        self.assertEqual(sequence, ["result", "output", "result", "result_ready"])
+        self.assertEqual(sequence, ["result", "initializing", "saving", "output", "result", "result_ready"])
         self.assertEqual(result["status"], "completed", result)
         self.assertEqual(output, original)
         for item in expected["3d"]:

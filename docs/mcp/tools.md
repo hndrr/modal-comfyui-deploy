@@ -2,7 +2,7 @@
 
 このページは、**Split app（`splitapp.py`）の MCP を開発する人・ツールを直接呼ぶ人向け**のリファレンスです。チャットでの使い方を知りたい場合は[利用ガイド](usage.md)を参照してください。
 
-ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使う **33ツール**と、音声・動画・3Dビューアー専用の内部ツール3件をまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
+ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使う **35ツール**と、音声・動画・3Dビューアー専用の内部ツール3件をまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
 
 この一覧はリポジトリの実装を説明します。接続先で実際に使える名前・入力項目は MCP の `tools/list` が返すスキーマで確認してください。外部送信の承認は、Worker と split の対応版・設定を両方適用して使う機能です。OAuth 接続が成功しただけでは有効化を確認できません。[管理手順](setup.md)に適用条件があります。
 
@@ -76,15 +76,23 @@ CLI の転送は、`upload_id + filename` で開始・再開位置を確認し�
 
 GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` も従来どおり画像・音声・動画だけを対象にします。
 
-## 生成する・状況を見る・止める（5ツール）
+## 生成する・状況を見る・止める（7ツール）
 
 | ツール | 主な引数・アクション | できること・返るもの | 実行先・保存への影響 |
 | --- | --- | --- | --- |
 | `enqueue_workflow` | `request_id`、API形式の `workflow`、任意の `gpu`（`auto`＝料金優先、`auto-speed`＝速度優先、または `L4`・`L40S`・`RTX-PRO-6000`、明示試行用の `CPU`） | 選択結果の `gpu` と優先設定を含む理由の `gpu_reason` を返す。`prompt_id`、または外部送信の `approval_required` と本人用確認リンク | ComfyUI CPUで受付。対応済みAPI・軽い入出力だけならCPU、それ以外はGPUを起動。明示的な `CPU` 指定ならCPU対応未登録でもCPUで試行する。CPU指定でもMCPの拒否・承認条件は維持。外部送信は対応版の承認機能を適用して利用する |
 | `queue` | `action: list / status`。個別確認は `prompt_id` | ジョブ一覧、または指定したジョブの現在の状態 | ComfyUI CPU。新規ジョブを作らない |
-| `get_job_progress` | `prompt_id` | 現在のノード、報告されたステップ、CPU/GPUと選択理由、エラー、各種時間。未報告の値は `null` | ComfyUI CPU。GPUを新規起動しない |
+| `get_job_progress` | `prompt_id` | 状態と実行段階、現在のノード、ステップ、CPU/GPUと選択理由、エラー、各種時間 | ComfyUI CPU。GPUを新規起動しない |
+| `get_modal_job_diagnostics` | `prompt_id`、任意で `source`・`limit` | 現在のワーカー呼び出しのModal側の状態と直近ログ。`source` は `system`・`stderr`・`stdout`、件数は既定30、最大100 | ComfyUI CPUから対象の呼び出しを照会 |
+| `get_modal_billing` | なし | Modalワークスペース全体の当月利用額、適用済みクレジット、調整内訳、調整後の請求額、設定した月額枠の推定残額（USD） | ComfyUI CPUから課金APIを照会 |
 | `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。ライブ進捗ではない |
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
+
+`get_job_progress.phase` は、キュー待ち `queued`、呼び出し送信中 `dispatching`、GPU割り当て確認待ち `waiting_for_gpu`、ワーカー初期化中 `initializing`、実行中 `executing`、結果保存中 `saving`、終了 `finished` を表します。段階を特定できない場合は `unknown` です。終了時の成否は `status` で確認します。
+
+Modal側の状態は反映が遅れる場合があります。割り当ての原因が不明なときは `allocation_wait_reason: "unknown"` を返します。`logs_status` は指定条件のログが未到着なら `no_logs_yet`、取得失敗なら `unavailable`、呼び出しIDが未発行または保存期間終了で欠けていれば `no_call` です。認証情報を検出したログ本文は `[REDACTED]` と表示し、各本文は最大2,048文字に制限します。
+
+`get_modal_billing` はUTCの対象月と取得時刻を返します。金額は小数の精度を保つ文字列です。`estimated_remaining_usd` は設定した月額枠から当月適用済みクレジットを引いた推定値で、取得不能時は `null` と `estimate_unavailable_reason` を返します。ストレージなどの控除も `adjustments_usd` で個別に確認できます。
 
 `cancel_requested` は「停止要求を受け付けた」という意味で、停止完了ではありません。同じ `prompt_id` を `queue` または `get_job_progress` で確認します。キュー全消去や全GPUへの割り込みツールはありません。
 

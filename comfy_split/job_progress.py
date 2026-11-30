@@ -68,9 +68,26 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def waiting_for_gpu(job):
+    return job["status"] == "running" and bool(job.get("allocation")) and not job.get("allocation_granted")
+
+
+def phase(job):
+    status = job["status"]
+    if status in TERMINAL_EVENTS:
+        return "finished"
+    if status != "running":
+        return status if status in ("queued", "dispatching") else "unknown"
+    if waiting_for_gpu(job):
+        return "waiting_for_gpu"
+    return job.get("worker_phase") or ("executing" if job.get("live_progress") else "unknown")
+
+
 def observe(job, kind, data):
     if not isinstance(data, dict) or data.get("prompt_id") not in (None, job["id"]):
         return
+    if kind == "execution_start" and job.get("worker_phase") != "saving":
+        job["worker_phase"] = "executing"
     if kind not in ("executing", "progress", "progress_state"):
         return
     if kind == "progress_state":
@@ -86,6 +103,8 @@ def observe(job, kind, data):
     if node is None or not isinstance(node, (str, int)):
         return
     node = str(node)[:256]
+    if job.get("worker_phase") != "saving":
+        job["worker_phase"] = "executing"
     if kind == "executing" or prev.get("node") != node:
         prev = {"node": node}
     if kind == "progress" and number(data.get("value")) and number(data.get("max")) and 0 <= data["value"] <= data["max"] and data["max"] > 0:
@@ -112,7 +131,7 @@ def snapshot(job, now=None):
     terminal = job["status"] in TERMINAL_EVENTS
     elapsed_end = job.get("finished_at") if terminal else now
     return {
-        "prompt_id": job["id"], "status": job["status"],
+        "prompt_id": job["id"], "status": job["status"], "phase": phase(job),
         "gpu": job.get("gpu"), "gpu_reason": job.get("gpu_reason"),
         "cancel_requested": bool(job.get("cancel_requested")),
         "progress": job.get("live_progress") if job["status"] == "running" else None,
