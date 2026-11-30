@@ -1,6 +1,6 @@
-# ComfyUI Split で MAGI-2 の音声付き動画を生成する
+# ComfyUI Split で MAGI-2-preview を使って音声付き動画を生成する
 
-[CPU/GPU 分離構成（Split）](comfyui-split.md)での MAGI-2 の動画生成は、外部の ComfyUI カスタムノード [Colnb83/comfyui-magi2-native](https://github.com/Colnb83/comfyui-magi2-native) に依存します。`SPLIT_NODE_PACKS` に `magi2` を追加すると、Split はこのリポジトリから[拡張カタログ](../../comfy_split/extension_catalog.toml)に固定したコミットを取得し、ノードを読み込みます。
+[CPU/GPU 分離構成（Split）](comfyui-split.md)で [MAGI-2-preview](https://huggingface.co/sand-ai/MAGI-2-preview) を動かすには、外部の ComfyUI カスタムノード [Colnb83/comfyui-magi2-native](https://github.com/Colnb83/comfyui-magi2-native) が必要です。`SPLIT_NODE_PACKS` に `magi2` を追加すると、Split はこのカスタムノードを[拡張カタログ](../../comfy_split/extension_catalog.toml)に固定したコミットから取得して読み込みます。
 
 最初の生成には RTX PRO 6000 を使います。モデルの保存容量は、メインモデルが約72 GB、テキストエンコーダー・音声モデル・VAE などの補助ファイルが合計約62 GBです。
 
@@ -8,7 +8,7 @@
 
 Modal に、ノード取得用の Secret（既定名 `github-secret`、キー `GITHUB_TOKEN`）と、モデル保存用の Secret（`huggingface-secret`、キー `HF_TOKEN`）を用意します。既に設定してあれば、そのまま使えます。
 
-リポジトリ直下の `.env` で `SPLIT_NODE_PACKS` に `magi2` を追加します。ほかのパックを使っている場合は、既存の値の末尾に `,magi2` を追加してください。MAGI-2 だけを使う場合の設定は次のとおりです。
+リポジトリ直下の `.env` で `SPLIT_NODE_PACKS` に `magi2` を追加します。ほかのパックを使っている場合は、既存の値の末尾に `,magi2` を追加してください。このノードパックだけを使う場合の設定は次のとおりです。
 
 ```dotenv
 SPLIT_NODE_PACKS=magi2
@@ -22,7 +22,7 @@ SPLIT_NODE_PACKS=magi2
 
 ## 2. モデルを保存する
 
-メインモデルを `diffusion_models` に保存します。既に同じモデルを MCP の `add_model` などで保存してある場合は、補助ファイルの取得に進んでください。
+メインモデルには [MAGI-2-preview の NVFP4 版](https://huggingface.co/colinb83/MAGI-2-preview-NVFP4)を使い、`diffusion_models` に保存します。既に同じモデルを MCP の `add_model` などで保存してある場合は、補助ファイルの取得に進んでください。
 
 ```bash
 ./scripts/modal.sh run preserve_model.py::preserve_model \
