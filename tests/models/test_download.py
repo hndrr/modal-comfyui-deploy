@@ -1,4 +1,5 @@
 import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import preserve_model
+from comfy_split import model_files
 
 
 class DownloadPersistenceTests(unittest.TestCase):
@@ -82,3 +84,87 @@ class DownloadPersistenceTests(unittest.TestCase):
                     result = download()
                     self.assertEqual(result["size_bytes"], source.stat().st_size)
                     self.assertEqual(phases[-1], "done")
+
+
+class Magi2AssetTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(preserve_model, "MODEL_DIR", self.root))
+        self.volume = self.enterContext(patch.object(preserve_model, "volume"))
+        self.scan = self.enterContext(patch.object(preserve_model, "require_clean"))
+        self.reserve = self.enterContext(patch.object(model_files, "reserve", wraps=model_files.reserve))
+        self.hub = Mock()
+        self.enterContext(patch.dict("sys.modules", {"huggingface_hub": self.hub}))
+
+    def asset(self, name, data, *, lfs):
+        relative = "magi2/" + name
+        self.enterContext(patch.object(preserve_model, "MAGI2_RELEASES", [
+            ("repo", "revision", [(name, relative)]),
+        ]))
+        info = SimpleNamespace(path=name, size=len(data), lfs=None, blob_id=None)
+        if lfs:
+            info.lfs = SimpleNamespace(sha256=hashlib.sha256(data).hexdigest())
+        else:
+            blob = f"blob {len(data)}\0".encode() + data
+            info.blob_id = hashlib.sha1(blob, usedforsecurity=False).hexdigest()
+        self.hub.HfApi.return_value.get_paths_info.return_value = [info]
+
+        def download(repo, source, *, revision, local_dir):
+            self.assertEqual((repo, source, revision), ("repo", name, "revision"))
+            path = Path(local_dir) / source
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return str(path)
+
+        self.hub.hf_hub_download.side_effect = download
+        return self.root / relative
+
+    def test_lfs_publishes_once_and_checks_existing_bytes_on_retry(self):
+        dest = self.asset("audio/model.safetensors", b"weights", lfs=True)
+        install = preserve_model.preserve_magi2_assets.local
+        self.assertEqual(install()["saved"], ["magi2/audio/model.safetensors"])
+        self.assertEqual(dest.read_bytes(), b"weights")
+        self.assertEqual(install()["saved"], [])
+        dest.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            install()
+        self.assertEqual(dest.read_bytes(), b"changed")
+        self.hub.hf_hub_download.assert_called_once()
+        self.assertEqual(self.scan.call_count, 2)
+        self.scan.assert_called_with(dest)
+        self.reserve.assert_called_once()
+        self.volume.commit.assert_called_once()
+
+    def test_git_blob_verification_precedes_json_validation_and_publish(self):
+        dest = self.asset("text_encoder/config.json", b"{}", lfs=False)
+        self.assertEqual(preserve_model.preserve_magi2_assets.local()["saved"], ["magi2/text_encoder/config.json"])
+        dest.write_bytes(b"[]")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            preserve_model.preserve_magi2_assets.local()
+        self.reserve.assert_called_once()
+        self.volume.commit.assert_called_once()
+
+    def test_rejected_scan_and_invalid_json_do_not_publish(self):
+        self.scan.side_effect = ValueError("scan rejected")
+        for name, error in (("vae.pth", ValueError), ("config.json", json.JSONDecodeError)):
+            with self.subTest(name=name):
+                dest = self.asset(name, b"invalid", lfs=name.endswith(".pth"))
+                with self.assertRaises(error):
+                    preserve_model.preserve_magi2_assets.local()
+                self.assertFalse(dest.exists())
+        self.scan.assert_called_once()
+        self.reserve.assert_not_called()
+        self.volume.commit.assert_not_called()
+
+    def test_rejects_symlinked_staging_and_destination_paths(self):
+        dest = self.asset("config.json", b"{}", lfs=False)
+        for link in (self.root / ".split-mcp-downloads", dest.parent, dest):
+            with self.subTest(link=link):
+                link.parent.mkdir(exist_ok=True)
+                link.symlink_to(self.root / "missing")
+                with self.assertRaisesRegex(ValueError, "staging|Symlink"):
+                    preserve_model.preserve_magi2_assets.local()
+                link.unlink()
+        self.hub.hf_hub_download.assert_not_called()
+        self.reserve.assert_not_called()
+        self.volume.commit.assert_not_called()

@@ -91,7 +91,7 @@ uv run --locked --extra split-test python scripts/test_standalone.py
 
 [comfyui-magi2-native](https://github.com/Colnb83/comfyui-magi2-native) を管理対象として導入するには、既存の `SPLIT_NODE_PACKS` の値に `magi2` を追加し、Splitを再デプロイします（未指定なら追加されません）。既存の候補環境・GuardDog・依存制約による検証を利用します。別途ManagerでGit URLから同じノードを導入する場合は、管理対象としての追加と併用しないでください。
 
-GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のローカル生成として同機種を選びます。既存のTorch 2.10.0 / CUDA 13環境での実推論、およびTransformers 5.5以上との互換性は未検証です。依存制約の緩和やGuardDogの除外は行いません。
+GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のローカル生成として同機種を選びます。Torch 2.10.0+cu130、Triton 3.6.0、Transformers 5.24.0 を使った Split の CPU イメージで、固定したノードの GuardDog 検査、依存関係の整合性、11種類のノードの読み込みを確認しています。
 
 ### モデルの準備
 

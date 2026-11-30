@@ -94,10 +94,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                              ADAPTER_TOKEN: "adapter-from-modal"}
             def local_path(value):
                 return root / value.lstrip("/") if value in {"/models", "/data/input", "/data/output"} else Path(value)
-            for mode in ("on", "off", "gemini"):
+            allocator = "PYTORCH_CUDA_ALLOC_CONF"
+            for mode, preset in (("on", None), ("off", None), ("gemini", None), ("on", "max_split_size_mb:128")):
                 packs = tuple(NODE_PACKS) if mode == "on" else (("gemini",) if mode == "gemini" else ())
                 selection = Settings(node_packs=packs).environment()
-                for role in ("cpu", "candidate", "gpu", "cpu_worker"):
+                for role in (("gpu",) if preset else ("cpu", "candidate", "gpu", "cpu_worker")):
                     process = runtime.ComfyProcess(role, 8187)
                     process.root = root / f"{mode}-{role}"
                     process.temp_root = process.root / "temporary"
@@ -112,8 +113,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                 **provider_keys}), \
                          patch.object(runtime.asyncio, "create_subprocess_exec", launch), \
                          self.assertRaisesRegex(RuntimeError, "captured launch"):
+                        if preset is None:
+                            os.environ.pop(allocator, None)
+                        else:
+                            os.environ[allocator] = preset
                         await process.start("env-snapshot", cpu=role != "gpu")
                     command = launch.call_args.args
+                    expected_allocator = preset or ("expandable_segments:True" if role == "gpu" and "magi2" in packs else None)
+                    self.assertEqual(launch.call_args.kwargs["env"].get(allocator), expected_allocator)
                     self.assertEqual("--cpu" in command, role != "gpu")
                     self.assertEqual(launch.call_args.kwargs["env"]["SPLIT_CPU"],
                                      "1" if role in {"cpu", "candidate"} else "0")

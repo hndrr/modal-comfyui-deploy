@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -299,7 +300,6 @@ def preserve_model(
         raise
 
 
-
 # Fixed upstream releases and paths for the native MAGI-2 model workflow.
 # This is a local operator command, not a new remote MCP import capability.
 MAGI2_RELEASES = (
@@ -338,9 +338,13 @@ def _magi2_verify(path, info):
             digest, expected = h.hexdigest(), info.blob_id
     if digest != expected:
         raise ValueError(f"MAGI-2 checksum mismatch: {path.name}")
+    if path.suffix in {".safetensors", ".pth"} or path.name == "tokenizer_config.json":
+        require_clean(path)
+    elif path.suffix == ".json":
+        json.loads(path.read_text())
 
 
-@download_app.function(
+@app.function(
     image=download_image,
     volumes={MODEL_DIR.as_posix(): volume},
     timeout=86400,
@@ -349,8 +353,6 @@ def _magi2_verify(path, info):
 )
 def preserve_magi2_assets():
     """Install missing auxiliary files without flattening directories or overwriting models."""
-    import json
-
     from huggingface_hub import HfApi, hf_hub_download
     from comfy_split.model_files import reserve
 
@@ -380,11 +382,6 @@ def preserve_magi2_assets():
             with tempfile.TemporaryDirectory(dir=stage) as temp:
                 path = Path(hf_hub_download(repo, source, revision=revision, local_dir=temp))
                 _magi2_verify(path, metadata[source])
-                if path.suffix in {".safetensors", ".pth"} or path.name == "tokenizer_config.json":
-                    require_clean(path)
-                elif path.suffix == ".json":
-                    json.loads(path.read_text())
-                # merges.txt and the remaining JSON files are pinned data, not code.
                 reserve(dest, path)
             volume.commit()
             saved.append(relative)
