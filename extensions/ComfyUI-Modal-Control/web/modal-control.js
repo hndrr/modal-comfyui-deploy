@@ -1,4 +1,4 @@
-import { app, showWorkflowWarnings, pauseConnection, registerGpuSidebar, registerGpuIndicator, saveWorkflow, restoreWorkflow } from "./comfy-adapter.mjs";
+import { app, pauseConnection, registerGpuSidebar, registerGpuIndicator, saveWorkflow, restoreWorkflow } from "./comfy-adapter.mjs";
 
 const restoreKey = "modal-split-workflow";
 const request = async (path, body) => {
@@ -21,7 +21,6 @@ app.registerExtension({
       console.info("Modal Control is unavailable:", e.message);
       return;
     }
-    showWorkflowWarnings();
     const panel = document.createElement("section");
     panel.className = "modal-control-panel";
     const stylesheet = document.createElement("link");

@@ -1,191 +1,181 @@
-"""Pre-install checks for the pinned ComfyUI-Manager distribution in the Split image."""
+"""Run artifact checks around the pinned Manager's own install operations."""
+from contextlib import ExitStack, contextmanager
+from functools import wraps
 import os
 from pathlib import Path
 import shutil
 import tempfile
-from zipfile import ZipFile
-from urllib.parse import urlsplit
 
 from comfy_split.artifact_scan import require_clean
 from comfy_split.node_scan import require_clean_node
+from comfy_split.storage import MOUNTS
 
 
-def check_archive(archive):
-    with ZipFile(archive) as z:
-        for member in z.infolist():
-            name = Path(member.filename)
-            if name.is_absolute() or {".git", ".."}.intersection(name.parts) or "\\" in member.filename:
-                raise ValueError("Unsafe archive member path")
-
-
-def extract_node(extract, archive, destination):
-    dest = Path(destination).resolve()
-    with tempfile.TemporaryDirectory(dir=dest.parent.parent) as temp:
+def checked_extract(extract):
+    """Manager uses the same extractor for new packages, switches and deferred updates."""
+    def checked(archive, destination):
+        dest = Path(destination).resolve()
         try:
-            check_archive(archive)
-            names = extract(archive, temp)
-        finally:
-            # Manager normally removes its downloaded archive after extraction.
-            # A rejection skips that cleanup in both install and update.
-            Path(archive).unlink(missing_ok=True)
-        if not names:
-            raise ValueError("Empty node archive")
-        if any(Path(name).parts[:1] == (".tracking",) for name in names):
-            raise ValueError("Registry archive includes Manager tracking data")
-        require_clean_node(temp)
-        if any((dest / name).resolve() != dest / name for name in names):
-            raise ValueError("Symlinked node destination")
-        shutil.copytree(temp, dest, dirs_exist_ok=True)
-    return names
+            with tempfile.TemporaryDirectory(dir=dest.parent.parent) as temp:
+                names = extract(archive, temp)
+                if names is None:
+                    return None  # let Manager handle its native archive error
+                for name in names:
+                    path = Path(name)
+                    if (path.is_absolute() or {"..", ".git", ".tracking"}.intersection(path.parts)
+                            or "\\" in name or (dest / name).resolve() != dest / name):
+                        raise ValueError("Unsafe registry archive member")
+                require_clean_node(temp)
+                shutil.copytree(temp, dest, dirs_exist_ok=True)
+                return names
+        except Exception:
+            # A rejected extraction skips Manager's normal post-extraction cleanup.
+            archive = Path(archive)
+            if archive.match("CNR_temp_*.zip"):
+                archive.unlink(missing_ok=True)
+            if dest.is_dir() and not any(dest.iterdir()):
+                dest.rmdir()
+            raise
+    return checked
 
 
-def clone_node(clone, url, path, **options):
+@contextmanager
+def checked_checkout(path):
+    """Give Manager a checkout it can modify without activating unchecked code."""
     dest = Path(path).resolve()
     with tempfile.TemporaryDirectory(dir=dest.parent.parent) as directory:
         source = Path(directory) / "checkout"
-        repo = clone(url, str(source), **options)
-        repo.clear_cache()
-        repo.close()
+        previous = Path(directory) / "previous"
+        if dest.exists():
+            shutil.copytree(dest, source, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
+        yield str(source)
         require_clean_node(source)
-        source.rename(dest)
-
-
-def update_node(pull, path):
-    dest = Path(path).resolve()
-    with tempfile.TemporaryDirectory(dir=dest.parent.parent) as directory:
-        source = Path(directory) / "checkout"
-        backup = Path(directory) / "previous"
-        shutil.copytree(dest, source, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
-        pull(str(source))
-        require_clean_node(source)
-        dest.rename(backup)
+        if dest.exists():
+            dest.rename(previous)
         try:
             source.rename(dest)
         except OSError:
-            backup.rename(dest)
+            if previous.exists():
+                previous.rename(dest)
             raise
 
 
 def scan_installed_node(path):
-    # ComfyUI may have imported this candidate before it was disabled or repaired.
     for cache in Path(path).rglob("__pycache__"):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
     require_clean_node(path)
 
 
-def switch_node_branch(path, open_repo, switch):
-    def checkout(staged):
-        with open_repo(staged) as repo:
-            if not switch(repo):
-                raise ValueError("Cannot switch node to its default branch")
-    update_node(checkout, path)
-    return True
+def checked_model_install(install):
+    """Redirect the native downloader for this queue item and publish only on success."""
+    @wraps(install)
+    async def checked(params):
+        from comfyui_manager.data_models import OperationResult
+
+        with ExitStack() as stack:
+            dest = staged = None
+
+            def stage(path):
+                nonlocal dest, staged
+                if path is None:
+                    return None
+                root = Path(MOUNTS["models"])
+                dest = Path(path).resolve()
+                holding = root / ".split-mcp-downloads"
+                if root not in dest.parents or holding in dest.parents or holding.is_symlink():
+                    raise ValueError("Invalid model destination")
+                holding.mkdir(exist_ok=True)
+                staged = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=holding))) / dest.name
+                return str(staged)
+
+            try:
+                result = await install(params, stage)
+                if result != OperationResult.success.value:
+                    return result
+                if staged is None:
+                    raise ValueError("Manager did not resolve a model destination")
+                if dest.suffix == ".zip" and not staged.exists():
+                    staged, dest = staged.with_suffix(""), dest.with_suffix("")
+                if staged.is_dir() and not staged.is_symlink():
+                    if dest.exists():
+                        raise ValueError("Model directory already exists")
+                    files = [p for p in staged.rglob("*") if not p.is_dir() or p.is_symlink()]
+                    if not files:
+                        raise ValueError("Empty model bundle")
+                    for file in files:
+                        require_clean(file)
+                else:
+                    require_clean(staged)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staged, dest)
+                return result
+            except (ValueError, OSError) as error:
+                return str(error)
+    return checked
 
 
-def install_model(data, model_path, download, unzip):
-    """Manager performs the security-level check and resolves the category first."""
-    dest = Path(model_path).resolve()
-    root = Path("/models").resolve()
-    if root not in dest.parents:
-        raise ValueError("Manager models must be installed under the model volume")
-    stage = root / ".split-mcp-downloads"
-    if stage.is_symlink():
-        raise ValueError("Invalid model staging directory")
-    stage.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=stage) as temp:
-        src = Path(temp) / dest.name
-        if data["filename"] == "<huggingface>":
-            from huggingface_hub import snapshot_download
-            snapshot_download(repo_id=data["url"], local_dir=src)
-            # Hub's download bookkeeping is not part of the repository.
-            shutil.rmtree(src / ".cache" / "huggingface", ignore_errors=True)
-        else:
-            if urlsplit(data["url"]).scheme not in {"https", "http"}:
-                raise ValueError("Expected an HTTP(S) model URL")
-            download(data["url"], temp, src.name)
-            if src.suffix.lower() == ".zip":
-                check_archive(src)
-                if not unzip(str(src)):
-                    raise ValueError("Model archive extraction failed")
-                src, dest = src.with_suffix(""), dest.with_suffix("")
-        if src.is_dir():
-            if dest.exists():
-                raise ValueError("Model directory already exists")
-            members = sorted(path for path in src.rglob("*") if not path.is_dir() or path.is_symlink())
-            if not members:
-                raise ValueError("Empty model bundle")
-            for member in members:
-                try:
-                    require_clean(member)
-                except ValueError as exc:
-                    raise ValueError(f"{member.relative_to(src)}: {exc}") from exc
-        else:
-            require_clean(src)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(src, dest)
-
-
-def patch_manager(root):
-    """Apply guarded hooks at build time. A changed upstream contract fails the build."""
+def patch_manager(root, *, startup=False):
+    """Fail the build if the pinned wheel changes any of these integration points."""
     from importlib.metadata import distributions
 
     dist, = (d for d in distributions(path=[str(root)]) if d.metadata["Name"].replace("-", "_") == "comfyui_manager")
     if dist.version != "4.2.2":
         raise RuntimeError(f"Review Split scan integration for Manager {dist.version}")
-    package = root / "comfyui_manager/glob"
-    file = package / "manager_core.py"
-    code = file.read_text()
+    package = root / "comfyui_manager"
 
-    def replace(old, new, count=1):
-        nonlocal code
-        if code.count(old) != count:
-            raise RuntimeError("Manager scan hook changed: " + old[:65])
-        code = code.replace(old, new)
+    def edit(relative, changes):
+        file = package / relative
+        code = file.read_text()
+        for old, new in changes:
+            if code.count(old) != 1:
+                raise RuntimeError(f"Manager scan hook changed in {relative}: {old[:65]}")
+            code = code.replace(old, new)
+        compile(code, str(file), "exec")
+        file.write_text(code)
 
-    # Patch only UnifiedManager. Standalone cli/legacy paths are not used by
-    # the v2 queue. Keep future imports and module-level declarations intact.
-    start = code.index("class UnifiedManager")
-    end = code.index("\ndef ", start)
-    before, code, after = code[:start], code[start:end], code[end:]
-    replace("os.makedirs(install_path, exist_ok=True)\n        extracted = ", "extracted = ")
-    replace("manager_util.extract_package_as_zip(download_path, install_path)\n        os.remove(download_path)",
-            "scan.extract_node(manager_util.extract_package_as_zip, download_path, install_path)", 2)
-    replace("return self.cnr_switch_version_lazy(node_id, version_spec, no_deps, return_postinstall)",
-            "return self.cnr_switch_version_instant(node_id, version_spec, False, no_deps, return_postinstall)")
-    replace("repo = clone_repo(clone_url, repo_path, progress=GitProgress())\n                repo.clear_cache()\n                repo.close()",
-            "scan.clone_node(clone_repo, clone_url, repo_path, progress=GitProgress())")
-    replace("git_pull(repo_path)", "scan.update_node(git_pull, repo_path)")
-    replace("if not switch_to_default_branch(repo):",
-            "if not scan.switch_node_branch(repo_path, open_repo, switch_to_default_branch):")
-    replace("shutil.move(from_path, to_path)", "scan.scan_installed_node(from_path)\n        shutil.move(from_path, to_path)")
-    replace("        self.execute_install_script(node_id, info[1],",
-            "        scan.scan_installed_node(info[1])\n        self.execute_install_script(node_id, info[1],")
-    code = before + "from comfy_split import manager_scan as scan\n\n" + code + after
-    compile(code, str(file), "exec")
-    file.write_text(code)
+    if startup:
+        # ComfyUI already resolved the running role's --base-directory and
+        # extra model paths. The wheel's own install directory is unrelated.
+        edit("common/security_check.py", [
+            ("    custom_nodes_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))\n"
+             "    comfyui_path = os.path.abspath(os.path.join(custom_nodes_path, '..'))",
+             "    import folder_paths\n    comfyui_path = folder_paths.base_path"),
+            ("if os.path.exists(os.path.join(custom_nodes_path, k)):",
+             'if any(os.path.exists(os.path.join(path, k)) for path in folder_paths.get_folder_paths("custom_nodes")):'),
+        ])
+        return
 
-    file = package / "manager_server.py"
-    code = file.read_text()
-    begin = code.index('        res = False', code.index("    async def do_install_model("))
-    end = code.index("    while True:", begin)
-    code = code[:begin] + '''        from comfy_split.manager_scan import install_model
-        try:
-            if model_path is None:
-                raise ValueError("Invalid model destination")
-            downloader = manager_downloader.basic_download_url if core.get_config()["model_download_by_agent"] else download_url
-            install_model(json_data, model_path, downloader, core.unzip)
-            return OperationResult.success.value
-        except (ValueError, OSError) as error:
-            return str(error)
+    edit("common/manager_util.py", [
+        ("def extract_package_as_zip(", "from comfy_split.manager_scan import checked_extract\n\n@checked_extract\ndef extract_package_as_zip("),
+    ])
+    # Keep the original Git calls (including their options), version resolution,
+    # activation and dependency handling. Only the mutable checkout is staged.
+    edit("glob/manager_core.py", [
+        ("class UnifiedManager", "from comfy_split import manager_scan as scan\n\nclass UnifiedManager"),
+        ("                repo = clone_repo(clone_url, repo_path, progress=GitProgress())\n                repo.clear_cache()\n                repo.close()",
+         "                with scan.checked_checkout(repo_path) as staged:\n                    repo = clone_repo(clone_url, staged, progress=GitProgress())\n                    repo.clear_cache()\n                    repo.close()"),
+        ("            if commit_hash != remote_commit_hash:\n                git_pull(repo_path)",
+         "            if commit_hash != remote_commit_hash:\n                with scan.checked_checkout(repo_path) as staged:\n                    git_pull(staged)"),
+        ('                if not switch_to_default_branch(repo):\n                    return result.fail(f"Failed to switch to default branch: {repo_path}")',
+         '                with scan.checked_checkout(repo_path) as staged, open_repo(staged) as checkout:\n                    if not switch_to_default_branch(checkout):\n                        raise ValueError("Failed to switch to default branch")'),
+        ("        shutil.move(from_path, to_path)\n\n        # update cache",
+         "        scan.scan_installed_node(from_path)\n        shutil.move(from_path, to_path)\n\n        # update cache"),
+        ("        self.execute_install_script(node_id, info[1],",
+         "        scan.scan_installed_node(info[1])\n        self.execute_install_script(node_id, info[1],"),
+    ])
 
-''' + code[end:]
-    replace('        except Exception:\n            traceback.print_exc()\n            return "Installation failed"',
-            '        except ValueError as error:\n            return str(error)\n        except Exception:\n            traceback.print_exc()\n            return "Installation failed"')
-    compile(code, str(file), "exec")
-    file.write_text(code)
+    edit("glob/manager_server.py", [
+        ("    async def do_install_model(params: ModelMetadata) -> str:",
+         "    from comfy_split.manager_scan import checked_model_install\n"
+         "    @checked_model_install\n    async def do_install_model(params: ModelMetadata, stage) -> str:"),
+        ("model_path = model_utils.get_model_path(json_data)", "model_path = stage(model_utils.get_model_path(json_data))"),
+        ("model_dir = model_utils.get_model_dir(json_data, True)", "model_dir = os.path.dirname(model_path)"),
+        ('        except Exception:\n            traceback.print_exc()\n            return "Installation failed"',
+         '        except ValueError as error:\n            return str(error)\n        except Exception:\n            traceback.print_exc()\n            return "Installation failed"'),
+    ])
 
 
 if __name__ == "__main__":
     import sys
-    patch_manager(Path(sys.argv[1]))
+    patch_manager(Path(sys.argv[1]), startup="--startup" in sys.argv[2:])

@@ -1,6 +1,8 @@
+import asyncio
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -10,6 +12,26 @@ from comfy_split.artifact_scan import scan_model
 
 
 class ArtifactScanTests(unittest.TestCase):
+    def test_native_model_queue_failure_keeps_partial_download_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "loras" / "model.gguf"
+            dest.parent.mkdir()
+            dest.write_bytes(b"previous")
+            results = SimpleNamespace(OperationResult=SimpleNamespace(success=SimpleNamespace(value="success")))
+
+            @manager_scan.checked_model_install
+            async def native_download(params, stage):
+                Path(stage(str(dest))).write_bytes(b"incomplete")
+                return "native download failed"
+
+            with (patch.dict(manager_scan.MOUNTS, models=directory),
+                  patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
+                  patch.object(manager_scan, "require_clean") as scanner):
+                self.assertEqual(asyncio.run(native_download(None)), "native download failed")
+            scanner.assert_not_called()
+            self.assertEqual(dest.read_bytes(), b"previous")
+            self.assertEqual(list((Path(directory) / ".split-mcp-downloads").iterdir()), [])
+
     def test_compiled_only_node_is_rejected_before_running_source_rules(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "node.pyd").touch()
@@ -67,7 +89,7 @@ class ArtifactScanTests(unittest.TestCase):
                     return z.namelist()
             with patch.object(manager_scan, "require_clean_node", side_effect=ValueError("review node")):
                 with self.assertRaisesRegex(ValueError, "review node"):
-                    manager_scan.extract_node(extract, archive, dest)
+                    manager_scan.checked_extract(extract)(archive, dest)
             self.assertEqual(old.read_text(), "VALUE = 1")
             self.assertFalse((dest / "install.py").exists())
 
@@ -80,5 +102,6 @@ class ArtifactScanTests(unittest.TestCase):
                 (Path(staged) / "__init__.py").write_text("VALUE = 2")
             with patch.object(manager_scan, "require_clean_node", side_effect=ValueError("review node")):
                 with self.assertRaisesRegex(ValueError, "review node"):
-                    manager_scan.update_node(pull, dest)
+                    with manager_scan.checked_checkout(dest) as staged:
+                        pull(staged)
             self.assertEqual((dest / "__init__.py").read_text(), "VALUE = 1")
