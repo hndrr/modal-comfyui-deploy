@@ -6,6 +6,36 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {invoke} from './remote-call.mjs';
 
+test('unsaved editor conversion uses live node definitions and preserves the source document',async t=>{
+  const requests=[];
+  const server=createServer((req,res)=>{
+    requests.push([req.method,req.url,req.headers['x-modal-execution-mode']]);
+    res.end(JSON.stringify({
+      EmptyImage:{name:'EmptyImage',input:{required:{width:['INT',{default:64}]}},output:['IMAGE'],output_name:['IMAGE']},
+      SaveImage:{name:'SaveImage',input:{required:{images:['IMAGE']}},output:[],output_name:[]},
+    }));
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(()=>new Promise(r=>server.close(r)));
+  const convert=async(workflow,format)=>invoke({name:'convert_split_workflow',arguments:{workflow,format}},tmpdir(),'http://127.0.0.1:'+server.address().port);
+  const api={'1':{class_type:'EmptyImage',inputs:{width:96}},'2':{class_type:'SaveImage',inputs:{images:['1',0]}}};
+  const canvas=JSON.parse((await convert(api,'ui')).content[0].text).workflow;
+  canvas.links=canvas.links.map(([id,origin_id,origin_slot,target_id,target_slot,type])=>
+    ({id,origin_id,origin_slot,target_id,target_slot,type}));
+  canvas.groups=[{title:'入力',bounding:[20,30,200,160]}];
+  canvas.nodes[0].properties.extension_marker='keep';
+  const saved=structuredClone(canvas);
+  const output=JSON.parse((await convert(canvas,'api')).content[0].text);
+  assert.equal(output.workflow['1'].inputs.width,96);
+  assert.deepEqual(output.workflow['2'].inputs.images,['1',0]);
+  assert.deepEqual(canvas,saved);
+  canvas.nodes[0].type='UnavailableCustomNode';
+  const skipped=await convert(canvas,'api');
+  assert.ok(skipped.isError);
+  assert.match(skipped.content[0].text,/UnavailableCustomNode/);
+  assert.deepEqual(requests,Array(3).fill(['GET','/object_info','split']));
+});
+
 test('CPU runs the pinned package against its loopback split gateway',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'split-remote-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

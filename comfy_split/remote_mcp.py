@@ -66,7 +66,37 @@ async def operations(control, request):
         if not isinstance(body, dict) or not isinstance(body.get("arguments"), dict) or not isinstance(body.get("name"), str):
             raise web.HTTPBadRequest(text="Expected operation and arguments")
         name, args = body["name"], body["arguments"]
-        if name in ("get_job_workflow", "list_outputs", "reuse_output", "list_inputs", "inspect_media"):
+        if name == "read_split_dashboard_jobs":
+            from uuid import UUID
+            from comfy_split.job_progress import snapshot
+            from comfy_split.state import ACTIVE
+
+            ids = args.get("prompt_ids", [])
+            if not isinstance(ids, list) or len(ids) > 64 or not all(isinstance(i, str) for i in ids):
+                raise ValueError("Invalid tracked job IDs")
+            tracked = list(dict.fromkeys(str(UUID(i)) for i in ids))
+            gpu = await control.gpu_status()
+            data = control.journal.data
+            jobs = [j for j in data["jobs"].values() if j["status"] in ACTIVE]
+            seen = {j["id"] for j in jobs}
+            rows = []
+            for job_id in tracked:
+                if job_id in seen:
+                    continue
+                job = data["jobs"].get(job_id) or data["retired_jobs"].get(job_id)
+                if job:
+                    jobs.append(job)
+                else:
+                    rows.append({"prompt_id": job_id, "status": "not_found", "phase": "unknown"})
+            for job in jobs:
+                row = snapshot(job)
+                progress = row["progress"]
+                if progress:
+                    node = job.get("body", {}).get("prompt", {}).get(progress.get("node"), {})
+                    row["progress"] = {**progress, "node_type": node.get("class_type")}
+                rows.append({**row, "number": job.get("number")})
+            result = {"jobs": rows, "gpu": gpu}
+        elif name in ("get_job_workflow", "list_outputs", "reuse_output", "list_inputs", "inspect_media"):
             result = await production.handle(control, name, args)
         else:
             result = await split_admin.handle(control, name, args)

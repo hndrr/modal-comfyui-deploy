@@ -1,3 +1,4 @@
+import {dashboardHtml} from "./dashboard.ts";
 import {receiptLink} from "./job-review.ts";
 import {callSavedMedia, imageOutput, savedMediaTools, reviewPartInputs} from "./saved-media.ts";
 import {callSavedCatalog, savedCatalogRequest} from "./saved-catalog.ts";
@@ -14,12 +15,12 @@ import {filename, workflowInputs, production} from "./production-tools.ts";
 import { readAtMost } from "./bounded-response.ts";
 import { listModels, modelInputs } from "./model-inventory.ts";
 import { uploadInputs, uploadMedia } from "./upload-media.ts";
-import { PLAYER_MIME, PLAYER_URI, PREVIOUS_PLAYER_URIS, playerHtml } from "./video-player.ts";
-import { IMAGE_VIEWER_URI, PREVIOUS_IMAGE_VIEWER_URIS, imageViewerFor } from "./image-viewer.ts";
-import {THREE_VIEWER_URI, PREVIOUS_THREE_VIEWER_URIS, threeViewerHtml} from "./three-viewer.ts";
+import { PLAYER_MIME, PLAYER_URI, PREVIOUS_PLAYER_URIS } from "./video-player.ts";
+import { IMAGE_VIEWER_URI, PREVIOUS_IMAGE_VIEWER_URIS } from "./image-viewer.ts";
+import {THREE_VIEWER_URI, PREVIOUS_THREE_VIEWER_URIS} from "./three-viewer.ts";
 import {threeInputs, threeOutput, threePartInputs} from "./three-media.ts";
-import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS, audioPlayerFor } from "./audio-player.ts";
-import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, getMedia, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
+import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts";
+import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
 const graph = z.record(z.string(), z.unknown());
 const relative = z.string().max(512).refine(s => !s.includes("\\") && !s.startsWith("/") &&
@@ -103,7 +104,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),content:[{type:"text",text:JSON.stringify(progress)}]};
         }
         if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
-        if (Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
+        if (name === "read_split_dashboard_jobs" || Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
           const r=await send("/_remote_mcp/operations",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
             body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(55_000)});
           const bytes=await readAtMost(r,8*1024*1024);
@@ -168,8 +169,33 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   // Stateless HTTP: no idle SSE or client pings are forwarded to Modal.
   if (request.method !== "POST") return new Response(null,{status:405,headers:{Allow:"POST"}});
   const server = new McpServer({name:"comfyui-split",version:"1.0.0"});
-  const call=(name:string,args:Record<string,unknown>,origin?:string,hosts?:string)=>
-    callSplit(send,name,args,origin || browserOrigin,hosts,mediaSend,delivery);
+  const call=async (name:string,args:Record<string,unknown>,origin?:string,hosts?:string)=> {
+    const result = await callSplit(send,name,args,origin || browserOrigin,hosts,mediaSend,delivery);
+    if (name !== "list_outputs" || result.isError) return result;
+    const first = result.content[0];
+    if (first?.type !== "text") return result;
+    const page = JSON.parse(first.text);
+    if (!Array.isArray(page.items) || !page.items.some((row:{kind:string}) => row.kind === "audio" || row.kind === "video")) return result;
+    // Players index their own formats in JS history order. The saved catalog
+    // indexes every durable file in storage order, including other formats.
+    const promptId = String(args.prompt_id).toLowerCase();
+    try {
+      const response = await (mediaSend || send)("/history/" + promptId, {method:"GET", signal:AbortSignal.timeout(50_000)});
+      const bytes = response.ok ? await readAtMost(response, 8*1024*1024) : null;
+      if (!response.ok) await response.body?.cancel();
+      const outputs = bytes ? JSON.parse(new TextDecoder().decode(bytes))?.[promptId]?.outputs : undefined;
+      const files = {audio:outputsOfKind(outputs,"audio"), video:outputsOfKind(outputs,"video")};
+      for (const row of page.items) {
+        if (row.kind !== "audio" && row.kind !== "video") continue;
+        const matches = row.kind === "audio" ? files.audio : files.video;
+        const index = matches.findIndex(file => file.filename === row.filename && file.subfolder === row.subfolder);
+        row.media_index = index < 0 ? null : index;
+      }
+    } catch {
+      for (const row of page.items) if (row.kind === "audio" || row.kind === "video") row.media_index = null;
+    }
+    return {...result, content:[{type:"text" as const, text:JSON.stringify(page)}, ...result.content.slice(1)]};
+  };
   const read = {readOnlyHint:true,destructiveHint:false,openWorldHint:false};
   const deliveryRead=delivery ? {...read,readOnlyHint:false,idempotentHint:true,openWorldHint:true} : read;
   const deliveryNote=delivery?.sharing ? " Returns an expiring share link to a separate metadata-cleaned copy. Anyone with the link can view it without a website login for up to 24 hours. Private MCP reads use the original copy. Forward delivery_ref on subsequent parts." : delivery ? " Prepares a private external delivery copy on demand. Forward delivery_ref unchanged when reading subsequent parts, or delivery_route: original when returned by a fallback. Never omit the returned route/reference on continuation; restart at byte_offset 0 if lost." : "";
@@ -177,82 +203,82 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   const deliveryInput: z.ZodRawShape=delivery ? {delivery_ref:deliveryRefSchema.optional(),delivery_route:deliveryOutput.delivery_route}
     : {delivery_ref:z.never().optional()};
   const deliveryFields: z.ZodRawShape=delivery ? deliveryOutput : {};
-  server.registerTool("calculate",{description:"Calculate dimensions, seeds or a batch of numeric expressions.",annotations:read,
+  const appOnly = {ui:{visibility:["app" as const]},"openai/visibility":"private","openai/widgetAccessible":true};
+  function dashboard(tool: string, aliases: string[] = []) {
+    const uri = "ui://split/dashboard-v1/" + tool + ".html";
+    const connectDomains = ["blob:", "data:", ...(delivery ? [delivery.origin] : [])];
+    const resourceDomains = [browserOrigin, "blob:", "data:"];
+    for (const address of [uri, ...aliases]) {
+      server.registerResource(address, address, {mimeType:PLAYER_MIME}, async () => ({
+        contents: [{uri:address, mimeType:PLAYER_MIME, text:dashboardHtml(tool, browserOrigin, delivery?.viewerLinkBase), _meta:{
+          ui:{csp:{connectDomains, resourceDomains}},
+          "openai/widgetCSP":{connect_domains:connectDomains, resource_domains:resourceDomains},
+        }}],
+      }));
+    }
+    return {ui:{resourceUri:uri}, "openai/outputTemplate":uri, "openai/widgetAccessible":true};
+  }
+  server.registerTool("open_split_dashboard", {title:"Open the Split dashboard", description:"Open the Split production workspace for jobs, workflows, media and environment management.",
+    annotations:read, _meta:dashboard("open_split_dashboard"), inputSchema:{
+      section:z.enum(["jobs","workflows","assets","admin"]).default("jobs"), prompt_id:z.uuid().optional(),
+    }}, (args) => ({content:[{type:"text", text:JSON.stringify(args)}], structuredContent:args}));
+  server.registerTool("read_split_dashboard_jobs", {description:"Read active and tracked job snapshots without preparing or transferring outputs.",
+    annotations:read, _meta:appOnly, inputSchema:{prompt_ids:z.array(z.uuid()).max(64).optional()}}, a=>call("read_split_dashboard_jobs",a));
+  server.registerTool("convert_split_workflow", {description:"Convert an unsaved editor document or API graph with current Split node definitions.",
+    annotations:read, _meta:appOnly, inputSchema:{workflow:graph, format:z.enum(["ui","api"])}}, a=>call("convert_split_workflow",a));
+  server.registerTool("calculate",{_meta:dashboard("calculate"),description:"Calculate dimensions, seeds or a batch of numeric expressions.",annotations:read,
     inputSchema:{spec:z.union([z.string().max(4096),z.array(z.string().max(1024)).max(64)]),variables:z.record(z.string(),z.number()).optional(),seed:z.number().int().optional()}},a=>call("calculate",a));
-  server.registerTool("search_custom_nodes",{description:"Find a node pack in the public Comfy Registry or read its release details. Does not install it.",annotations:{...read,openWorldHint:true},
+  server.registerTool("search_custom_nodes",{_meta:dashboard("search_custom_nodes"),description:"Find a node pack in the public Comfy Registry or read its release details. Does not install it.",annotations:{...read,openWorldHint:true},
     inputSchema:{action:z.enum(["search","details"]),query:z.string().max(150).optional(),id:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/).optional(),limit:z.number().int().min(1).max(50).optional(),page:z.number().int().positive().optional()}},a=>call("search_custom_nodes",a));
-  server.registerTool("get_workflow",{description:"List/get/analyze/query/strip/slice saved library workflows without generating. List and get(format:ui) read storage only. Default get returns API JSON; converting a UI graph starts ComfyUI for current node definitions. Analyze/query/strip/slice use ComfyUI.",annotations:read,inputSchema:workflowInputs},a=>call("get_workflow",a));
-  server.registerTool("save_workflow",{description:"Save a NEW named workflow in the ComfyUI library. Existing names are never overwritten. Converts API graphs for the editor when possible.",annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+  server.registerTool("get_workflow",{_meta:dashboard("get_workflow"),description:"List/get/analyze/query/strip/slice saved library workflows without generating. List and get(format:ui) read storage only. Default get returns API JSON; converting a UI graph starts ComfyUI for current node definitions. Analyze/query/strip/slice use ComfyUI.",annotations:read,inputSchema:workflowInputs},a=>call("get_workflow",a));
+  server.registerTool("save_workflow",{_meta:dashboard("save_workflow"),description:"Save a NEW named workflow in the ComfyUI library. Existing names are never overwritten. Converts API graphs for the editor when possible.",annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
     inputSchema:{filename,workflow:graph}},a=>call("save_workflow",{...a,action:"save"}));
-  server.registerTool("visualize_workflow",{description:"Use render to turn workflow JSON into Mermaid; mermaid parses flowchart text back to JSON. Also converts workflow DSL. Does not generate.",annotations:read,inputSchema:{action:z.enum(["render","render_hierarchical","mermaid","to_dsl","from_dsl"]),workflow:graph.optional(),mermaid:z.string().optional(),dsl:z.string().optional(),show_values:z.boolean().optional(),direction:z.enum(["LR","TB"]).optional(),view:z.enum(["overview","detail","list","summary"]).optional(),section:z.string().optional()}},a=>call("visualize_workflow",a));
+  server.registerTool("visualize_workflow",{_meta:dashboard("visualize_workflow"),description:"Use render to turn workflow JSON into Mermaid; mermaid parses flowchart text back to JSON. Also converts workflow DSL. Does not generate.",annotations:read,inputSchema:{action:z.enum(["render","render_hierarchical","mermaid","to_dsl","from_dsl"]),workflow:graph.optional(),mermaid:z.string().optional(),dsl:z.string().optional(),show_values:z.boolean().optional(),direction:z.enum(["LR","TB"]).optional(),view:z.enum(["overview","detail","list","summary"]).optional(),section:z.string().optional()}},a=>call("visualize_workflow",a));
   for(const [name,tool] of Object.entries({...production,...adminTools})) {
-    server.registerTool(name,{description:tool.description+(delivery && name==="list_outputs" ? " Adds existing delivery copies only, without transferring files. Pages are capped at 32 outputs; follow next_offset." : ""),annotations:{readOnlyHint:!tool.write,destructiveHint:tool.write && name!=="reuse_output",openWorldHint:name==="add_model" || name==="change_node" || !!delivery && name==="list_outputs"},
+    server.registerTool(name,{_meta:dashboard(name),description:tool.description+(delivery && name==="list_outputs" ? " Adds existing delivery copies only, without transferring files. Pages are capped at 32 outputs; follow next_offset." : ""),annotations:{readOnlyHint:!tool.write,destructiveHint:tool.write && name!=="reuse_output",openWorldHint:name==="add_model" || name==="change_node" || !!delivery && name==="list_outputs"},
       inputSchema:tool.inputs},(a:Record<string,unknown>)=>call(name,a));
   }
   server.registerTool("upload_media",{description:"Save an attached image, audio file or video (up to 256 MiB) to split inputs. Returns the loader filename. CLI clients use resumable parts; never pass local paths.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
-    _meta:{"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
-  server.registerTool("list_models",{description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
-  server.registerTool("get_job_progress",{description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : ""),annotations:deliveryRead,
+    _meta:{...dashboard("upload_media"),"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
+  server.registerTool("list_models",{_meta:dashboard("list_models"),description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
+  server.registerTool("get_job_progress",{_meta:dashboard("get_job_progress"),description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : ""),annotations:deliveryRead,
     inputSchema:{prompt_id:z.uuid(),...(delivery ? {outputs_offset:z.number().int().nonnegative().optional()} : {})}}, a=>call("get_job_progress",a));
-  server.registerTool("cancel_job",{description:"Cancel exactly one queued or running split prompt_id. cancel_requested means interruption is pending; check queue status. Finished outputs are retained.",
+  server.registerTool("cancel_job",{_meta:dashboard("cancel_job"),description:"Cancel exactly one queued or running split prompt_id. cancel_requested means interruption is pending; check queue status. Finished outputs are retained.",
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
     inputSchema:{prompt_id:z.uuid()}},a=>call("cancel_job",a));
-  server.registerTool("create_workflow",{description:"Inspect installed nodes, create, edit or validate an API workflow. Does not generate.",
+  server.registerTool("create_workflow",{_meta:dashboard("create_workflow"),description:"Inspect installed nodes, create, edit or validate an API workflow. Does not generate.",
     annotations:read,inputSchema:{action:z.enum(["node_info","create","modify","validate"]),node_type:z.string().optional(),
       template:z.string().optional(),params:graph.optional(),workflow:graph.optional(),operations:z.array(graph).optional(),
       health:z.boolean().optional(),verbose:z.boolean().optional(),refresh:z.boolean().optional(),raw:z.boolean().optional()}}, a=>call("create_workflow",a));
-  server.registerTool("enqueue_workflow",{description:"Generate once. Choose a unique request_id for each new render; preserve it, the CPU/GPU choice and the identical graph across retries, disconnects and agents. Local generation returns prompt_id immediately. External providers return an owner review URL; only the owner may approve sending the displayed data and incurring charges.",
+  server.registerTool("enqueue_workflow",{_meta:dashboard("enqueue_workflow"),description:"Generate once. Choose a unique request_id for each new render; preserve it, the CPU/GPU choice and the identical graph across retries, disconnects and agents. Local generation returns prompt_id immediately. External providers return an owner review URL; only the owner may approve sending the displayed data and incurring charges.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));
-  server.registerTool("queue",{description:"List jobs or check prompt_id status.",annotations:read,
+  server.registerTool("queue",{_meta:dashboard("queue"),description:"List jobs or check prompt_id status.",annotations:read,
     inputSchema:{action:z.enum(["list","status"]),prompt_id:z.string().optional()}},a=>call("queue",a));
-  server.registerTool("get_history",{description:"Read saved job history, output filenames, errors and timing without starting ComfyUI. diagnose prefers a failed job in the recent history window. Saved records are not live progress; use get_job_progress for that.",annotations:read,
+  server.registerTool("get_history",{_meta:dashboard("get_history"),description:"Read saved job history, output filenames, errors and timing without starting ComfyUI. diagnose prefers a failed job in the recent history window. Saved records are not live progress; use get_job_progress for that.",annotations:read,
     inputSchema:{action:z.enum(["list","diagnose"]),prompt_id:z.string().optional(),limit:z.number().int().min(1).max(100).optional()}},
     a=>call("get_history",a));
-  for(const [i,uri] of [IMAGE_VIEWER_URI,...PREVIOUS_IMAGE_VIEWER_URIS].entries())
-  server.registerResource("image-viewer-"+i,uri,{mimeType:PLAYER_MIME},async()=>({
-    contents:[{uri,mimeType:PLAYER_MIME,text:imageViewerFor(delivery?.viewerLinkBase)}],
-  }));
   server.registerTool("get_image",{title:"View a generated image",
     description:"View a saved PNG, JPEG or WebP using its history filename. Images up to 8 MiB display in chat using MCP authentication, without a separate website login. Prefer the inline viewer. Include the website link only if the viewer is unavailable, the image exceeds the limit, or the user asks to open or save it. Do not claim the image is displayed from tool success alone. Does not generate."+deliveryNote,annotations:deliveryRead,
-    _meta:{ui:{resourceUri:IMAGE_VIEWER_URI},"openai/outputTemplate":IMAGE_VIEWER_URI},
+    _meta:dashboard("get_image", [IMAGE_VIEWER_URI, ...PREVIOUS_IMAGE_VIEWER_URIS]),
     inputSchema:{filename:relative,subfolder:relative.optional()},outputSchema:{...imageOutput,...deliveryFields}},a=>call("get_image",a));
-  for(const [i,uri] of [THREE_VIEWER_URI,...PREVIOUS_THREE_VIEWER_URIS].entries())
-  server.registerResource("3d-viewer-"+i,uri,{mimeType:PLAYER_MIME},async()=>({
-    contents:[{uri,mimeType:PLAYER_MIME,text:threeViewerHtml(browserOrigin,undefined,delivery?.viewerLinkBase),_meta:{
-      ui:{csp:{connectDomains:["blob:","data:"],resourceDomains:["blob:","data:"]}},
-      "openai/widgetCSP":{connect_domains:["blob:","data:"],resource_domains:["blob:","data:"]},
-    }}],
-  }));
   server.registerTool("get_3d",{title:"View a saved 3D model",
     description:"View a saved GLB mesh or SPZ Gaussian splat by filename and optional subfolder from list_outputs. Models up to 128 MiB load through MCP authentication. Prefer the inline viewer; if the host blocks 3D rendering or opening/saving is requested, give the returned website link. Files over 128 MiB cannot be previewed in chat or browser; direct the user to sign in and save the original file from the browser page. Does not generate. Tool success alone does not confirm that the model is displayed."+deliveryNote,
     annotations:deliveryRead,inputSchema:threeInputs,outputSchema:{...threeOutput,...deliveryFields},
-    _meta:{ui:{resourceUri:THREE_VIEWER_URI},"openai/outputTemplate":THREE_VIEWER_URI,"openai/widgetAccessible":true}},
+    _meta:dashboard("get_3d", [THREE_VIEWER_URI, ...PREVIOUS_THREE_VIEWER_URIS])},
     a=>call("get_3d",a,browserOrigin));
   server.registerTool("read_3d_part",{description:"Read the next bounded private chunk for the 3D viewer.",
     annotations:read,inputSchema:{...threePartInputs,...deliveryInput},outputSchema:{...threeOutput,...deliveryFields,...(delivery?.sharing ? {url:threeOutput.url.optional()} : {})},
     _meta:{ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true}},
     a=>call("read_3d_part",a,browserOrigin));
-  const reviewUri="ui://split/video-redline-v9.html";
-  const shareOrigins=delivery ? [delivery.origin] : [];
-  const reviewResources=[browserOrigin,"blob:","data:"];
-  for (const uri of [reviewUri,"ui://split/video-redline-v8.html","ui://split/video-redline-v7.html","ui://split/video-redline-v6.html","ui://split/video-redline-v5.html","ui://split/video-redline-v4.html","ui://split/video-redline-v3.html","ui://split/video-redline-v2.html","ui://split/video-redline-v1.html"]) {
-    server.registerResource(uri.split("/").at(-1)!,uri,{mimeType:PLAYER_MIME},async()=>({
-      contents:[{uri,mimeType:PLAYER_MIME,text:playerHtml(browserOrigin,delivery?.viewerLinkBase,true),_meta:{
-        ui:{csp:{connectDomains:shareOrigins,resourceDomains:reviewResources}},
-        "openai/widgetCSP":{connect_domains:shareOrigins,resource_domains:reviewResources},
-      }}],
-    }));
-  }
   const index=z.number().int().nonnegative();
   const reviewInput={prompt_id:z.uuid(),index:index.optional(),output_index:index.optional()};
-  const appOnly={ui:{visibility:["app" as const]},"openai/visibility":"private","openai/widgetAccessible":true};
   server.registerTool("open_split_video_review",{title:"Annotate a video",
     description:"Annotate a saved Split video and send selected edit instructions to chat. Use the video index from get_video (default 0), or the global output_index from list_outputs. Works using Split alone.",
     annotations:read,inputSchema:reviewInput,
-    _meta:{ui:{resourceUri:reviewUri},"openai/outputTemplate":reviewUri,"openai/widgetAccessible":true}},async ({prompt_id,index,output_index})=>{
+    _meta:dashboard("open_split_video_review", Array.from({length:9}, (_, i) => "ui://split/video-redline-v" + (i+1) + ".html"))},async ({prompt_id,index,output_index})=>{
       if (index!==undefined && output_index!==undefined) return failure("Specify index or output_index, not both.");
       let file;
       if (output_index!==undefined) {
@@ -289,28 +315,17 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
         } catch {return failure("Admin draft sharing is unavailable. You can keep editing and send your notes to chat.");}
       });
   }
-  const videoCsp={ui:{csp:{connectDomains:[],resourceDomains:[browserOrigin,"blob:"]}},
-    "openai/widgetCSP":{connect_domains:[],resource_domains:[browserOrigin,"blob:"]}};
-  for (const [i,uri] of [PLAYER_URI,...PREVIOUS_PLAYER_URIS].entries())
-    server.registerResource(i===0?"video-player":"previous-video-player-"+i,uri,{mimeType:PLAYER_MIME},async()=>({
-      contents:[{uri,mimeType:PLAYER_MIME,text:playerHtml(browserOrigin,delivery?.viewerLinkBase),_meta:videoCsp}],
-    }));
   server.registerTool("get_video",{title:"Show the video player",
     description:"Show the inline player for a saved MP4. Call with only prompt_id and optional index for playback, without binary chunks. Up to 128 MiB, the player uses private MCP reads without a separate website login. Larger or range-unsupported files use the authenticated website stream. Prefer the player; opening the link is only a fallback. Do not claim playback is visible based only on tool success. For CLI binary download explicitly set byte_offset:0 and follow next_offset. Does not generate."+deliveryNote,
-    _meta:{ui:{resourceUri:PLAYER_URI}, "openai/outputTemplate":PLAYER_URI,"openai/widgetAccessible":true},
+    _meta:dashboard("get_video", [PLAYER_URI, ...PREVIOUS_PLAYER_URIS]),
     annotations:deliveryRead,inputSchema:{...videoInputs,...deliveryInput},outputSchema:{...videoOutput,...deliveryFields}}, a=>call("get_video",a,browserOrigin));
   server.registerTool("read_video_part",{description:"Read the next verified chunk for the video player.",
     _meta:{ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true},
     annotations:read,inputSchema:{...videoPartInputs,...deliveryInput},outputSchema:{...videoOutput,...deliveryFields}}, a=>call("read_video_part",a,browserOrigin));
   server.registerTool("get_audio",{title:"Retrieve generated audio",
     description:"Play saved audio in chat using private MCP reads, without a separate website login. Call with only prompt_id and optional index. Prefer the inline player; include the website link only if playback is unavailable or the user asks to open or save the file. Playback limits: 64 MiB source, 10 minutes, 128 MiB decoded audio; files over 4 MiB need the player's load button. For a binary download in a non-UI client, explicitly set byte_offset:0 and follow next_offset. Does not generate."+deliveryNote,
-    _meta:{ui:{resourceUri:AUDIO_PLAYER_URI}, "openai/outputTemplate":AUDIO_PLAYER_URI,"openai/widgetAccessible":true},
+    _meta:dashboard("get_audio", [AUDIO_PLAYER_URI, ...PREVIOUS_AUDIO_PLAYER_URIS]),
     annotations:deliveryRead,inputSchema:{...audioInputs,...deliveryInput},outputSchema:{...audioOutput,...deliveryFields}}, a=>call("get_audio",a,browserOrigin));
-  // Clients with cached descriptors can still read the current player at their old URI.
-  for (const [index,uri] of [AUDIO_PLAYER_URI,...PREVIOUS_AUDIO_PLAYER_URIS].entries())
-    server.registerResource(index===0?"audio-player":"previous-audio-player-"+index,uri,{mimeType:PLAYER_MIME},async()=>({
-      contents:[{uri,mimeType:PLAYER_MIME,text:audioPlayerFor(delivery?.viewerLinkBase)}],
-    }));
   server.registerTool("read_audio_part",{description:"Read the next verified chunk for the audio player.",
     _meta:{ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true},
     annotations:read,inputSchema:{...audioPartInputs,...deliveryInput},outputSchema:{...audioOutput,...deliveryFields}}, a=>call("read_audio_part",a,browserOrigin));

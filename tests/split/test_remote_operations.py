@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import threading
 import subprocess
@@ -34,6 +35,28 @@ class RemoteOperations(unittest.IsolatedAsyncioTestCase):
 
     async def run_op(self, name, **args):
         return await admin.handle(self.c, name, args)
+
+    async def test_dashboard_follows_active_and_finished_jobs_without_delivering_outputs(self):
+        from comfy_split.remote_mcp import operations
+
+        first, second = str(uuid4()), str(uuid4())
+        jobs = self.c.journal.data["jobs"]
+        jobs[first] = dict(id=first, number=1, status="running", created_at=10, allocation="requested")
+        jobs[second] = dict(id=second, number=2, status="running", created_at=10,
+                            body={"prompt":{"7":{"class_type":"KSampler", "inputs":{"text":"private prompt"}}}},
+                            live_progress={"node":"7","value":4,"max":24})
+        request = Mock(method="POST", headers={"X-Split-Remote-Tool":"1","X-Modal-Execution-Mode":"split"})
+        request.json = AsyncMock(return_value={"name":"read_split_dashboard_jobs","arguments":{"prompt_ids":[first]}})
+        response = await operations(self.c, request)
+        self.assertEqual(response.status, 200)
+        rows = json.loads(response.body)["jobs"]
+        self.assertEqual([r["phase"] for r in rows], ["waiting_for_gpu", "executing"])
+        self.assertEqual(rows[1]["progress"], {"node":"7", "node_type":"KSampler", "value":4,"max":24})
+        self.assertNotIn(b"private prompt", response.body)
+        jobs[first].update(status="completed", finished_at=11)
+        response = await operations(self.c, request)
+        self.assertEqual({r["prompt_id"]:r["status"] for r in json.loads(response.body)["jobs"]},
+                         {first:"completed", second:"running"})
 
     async def test_failed_candidate_discard_survives_unreachable_manager_and_archive_failure(self):
         """A failed candidate must remain discardable when both Manager and archiving fail."""

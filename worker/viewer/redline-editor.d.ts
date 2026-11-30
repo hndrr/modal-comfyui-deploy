@@ -1,0 +1,1 @@
+export function mountReview(player:HTMLVideoElement, find:(id:string)=>HTMLElement|null, request:(method:string,params:any)=>Promise<unknown>, initialized:()=>boolean, serverTools:()=>boolean, signal:AbortSignal, drafts:Map<string,unknown>): (info:unknown,meta:unknown)=>void;
