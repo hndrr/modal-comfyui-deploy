@@ -125,13 +125,13 @@ function Rows({ items }: { items: unknown[] }) {
   if (items.length === 0) return <p>該当なし</p>;
   return (
     <ul>
-      {items.map((it, i) => {
+      {items.map((it) => {
         const o = isObj(it) ? it : {};
         const name = typeof it === 'string' ? it : str(o.name) ?? str(o.id) ?? str(o.title) ?? show(it);
         const version = str(o.version) ?? str(o.latest_version);
         const desc = str(o.description);
         return (
-          <li key={i}>
+          <li key={str(o.id) ?? name}>
             <strong>{name}</strong>
             {version && <> <code>{version}</code></>}
             {desc && <div>{desc}</div>}
@@ -257,7 +257,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
     if (op.tool === 'remove_model') {
       setInspected((cur) => (cur && cur.path === op.args.path ? null : cur));
       const rid = field(r, 'removal_id');
-      if (rid) setRemovalId(rid);
+      if (rid) setRemovalId(current => current || rid);
     }
   }
 
@@ -317,8 +317,13 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
     }
   }
 
-  const ask = (title: string, t: string, a: Obj, body: ReactNode) =>
-    setConfirm({ title, tool: t, args: { ...a, request_id: crypto.randomUUID() }, body });
+  function ask(title: string, t: string, a: Obj, body: ReactNode) {
+    const previous = t === 'add_model' && ops.find(op => op.tool === t &&
+      ['repo', 'file', 'category', 'revision', 'sha256'].every(key => op.args[key] === a[key]));
+    const args = previous && (previous.phase === 'error' || previous.phase === 'unknown')
+      ? previous.args : { ...a, request_id: crypto.randomUUID() };
+    setConfirm({ title, tool: t, args, body });
+  }
 
   // 直接呼び出された書き込みの応答は再実行せず表示し、request_id があれば追跡する。
   useEffect(() => {
@@ -336,7 +341,11 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
         if (phase === 'running') void track(op);
         else finish(op, value, phase);
       } catch (e) {
-        upsert({ ...op, phase: 'error', accepted: true, result: data, error: errText(e) });
+        const original = str(args.request_id);
+        const hasWriteArgs = WRITES.has(tool) && !!original && /^[a-zA-Z0-9_-]{1,96}$/.test(original) &&
+          Object.keys(args).some(key => key !== 'request_id');
+        const hasReceipt = isObj(data) && data.request_id === id && typeof data.status === 'string';
+        upsert({ ...op, phase: 'error', accepted: !hasWriteArgs || hasReceipt, result: data, error: errText(e) });
       }
     }
     return () => {
@@ -361,7 +370,8 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   const mOffset = num(mArgs.offset) ?? 0;
   const mLimit = num(mArgs.limit) ?? 100;
   const mNext = num(mr.next_offset);
-  const isStorage = mArgs.source !== 'runtime';
+  const modelSource = str(mr.source) ?? str(mArgs.source) ?? 'storage';
+  const isStorage = modelSource === 'storage';
   const categories = Array.isArray(mr.categories)
     ? mr.categories.map((c) => (typeof c === 'string' ? c : isObj(c) ? str(c.name) ?? show(c) : show(c)))
     : [];
@@ -390,7 +400,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   };
   const nArgs = nres?.args ?? {};
   const nOffset = num(nArgs.offset) ?? 0;
-  const nLimit = num(nArgs.limit) ?? nq.limit;
+  const nLimit = num(nArgs.limit) ?? 50;
   const nNext = isObj(nres?.result) ? num(nres.result.next_offset) : undefined;
 
   const addValid =
@@ -457,10 +467,11 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
             {mres && (
               <>
                 <p>
-                  {show(mArgs.source)}
+                  {modelSource}
                   {str(mArgs.category) && ` / ${str(mArgs.category)}`}
                   {str(mArgs.query) && ` / 「${str(mArgs.query)}」`} ・ offset {mOffset}
                 </p>
+                {!isStorage && mArgs.source !== 'runtime' && <p>保存済みモデルの一覧を取得できなかったため、実行環境の一覧を表示しています。</p>}
 
                 {categories.length > 0 && (
                   <ul>
@@ -470,8 +481,8 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
                           type="button"
                           disabled={loading !== null}
                           onClick={() => {
-                            setMq({ ...mq, category: c });
-                            listModels({ ...modelFormArgs(), category: c }, 0);
+                            setMq({ source: modelSource, category: c, query: '', limit: mLimit });
+                            listModels({ source: modelSource, category: c, limit: mLimit }, 0);
                           }}
                         >
                           {c}
@@ -837,6 +848,8 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
               <li key={op.id}>
                 <strong>{op.tool}</strong> <span>{PHASE_LABEL[op.phase]}</span> <code>{op.id}</code>
                 {op.error && <div role="alert">{op.error}</div>}
+                {(op.phase === 'failed' || op.phase === 'unknown') && isObj(op.result) && op.result.error != null &&
+                  <div role="alert">{show(op.result.error)}</div>}
                 {op.phase === 'error' && op.id !== 'initial' && (
                   <button type="button" disabled={mutating} onClick={() => retry(op)}>
                     {op.accepted ? '状態確認を再試行' : '同じ request_id で再試行'}
@@ -860,7 +873,9 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
           onOk={() => {
             const c = confirm;
             setConfirm(null);
-            submit(c.tool, c.args);
+            const previous = ops.find(op => op.id === c.args.request_id);
+            if (previous) retry(previous);
+            else submit(c.tool, c.args);
           }}
         />
       )}

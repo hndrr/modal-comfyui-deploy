@@ -22,7 +22,7 @@ function Workspace(){
   const launch=useSyncExternalStore(subscribe,getLaunch);
   const initial=useMemo(()=>launch.result?payload(launch.result):undefined,[launch.result]), receipt=initial as Args|undefined;
   const first=entry(launch.args),[override,navigate]=useState<Section>(),section=override??first;
-  const initialId=String(launch.args.prompt_id??receipt?.prompt_id??"")||undefined;
+  const initialId=String(launch.args.prompt_id??receipt?.prompt_id??"").toLowerCase()||undefined;
   const [visited,visit]=useState<Section[]>([]);
   useEffect(()=>{visit(prev=>prev.includes(section)?prev:[...prev,section])},[section]);
   const [chosen,choose]=useState<string>(),[assetJob,out]=useState<string>(),[editJob,edit]=useState<string>();
@@ -30,6 +30,7 @@ function Workspace(){
   const [receivedAt,setReceivedAt]=useState(Date.now);
   const [generation,refresh]=useState(0),[err,setErr]=useState(""),[pending,spin]=useState(true);
   const [history,setHistory]=useState<Job[]>([]),[showHistory,openHistory]=useState(tool==="get_history");
+  const usedHistory=useRef(false);
   const jobId=chosen??initialId;
   useEffect(()=>{
     if(section!=="jobs"||!launch.ready||!launch.result)return;
@@ -54,11 +55,13 @@ function Workspace(){
     const observer=new IntersectionObserver(([entry])=>{if(visible!==entry.isIntersecting){visible=entry.isIntersecting;void poll()}});
     observer.observe(document.getElementById("root")!);document.addEventListener("visibilitychange",poll);return()=>{active=false;observer.disconnect();clearTimeout(timer);document.removeEventListener("visibilitychange",poll)};
   },[section,launch.ready,!!launch.result,jobId,generation]);
-  useEffect(()=>{if(!showHistory||!launch.ready||section!=="jobs")return;let active=true;
-    const existing=tool==="get_history"&&Array.isArray(receipt?.items)?Promise.resolve(receipt):call("get_history",{action:"list",limit:64});
+  useEffect(()=>{if(!showHistory||!launch.ready||!launch.result||section!=="jobs")return;let active=true;
+    const reuse=!usedHistory.current&&tool==="get_history"&&!launch.result.isError&&Array.isArray(receipt?.items);
+    usedHistory.current=true;
+    const existing=reuse?Promise.resolve(receipt):call("get_history",{action:"list",limit:64});
     void existing.then(r=>{if(active)setHistory(((r as {items:Job[]}).items??[]).map(j=>({...j,phase:"finished"})))}).catch(e=>{if(active)setErr(String(e))});
     return()=>{active=false};
-  },[showHistory,launch.ready,section,launch.revision]);
+  },[showHistory,launch.ready,section,launch.revision,generation]);
   const items=showHistory?{...jobs,jobs:[...jobs.jobs,...history.filter(j=>!jobs.jobs.some(row=>row.prompt_id===j.prompt_id))]}:jobs;
   const approval=typeof receipt?.approval_url==="string"&&URL.canParse(receipt.approval_url)?new URL(receipt.approval_url):undefined;
   const ownerUrl=approval?.origin===window.splitDashboardConfig.browserOrigin&&approval.pathname.startsWith("/mcp-approvals/")?approval.href:undefined;
@@ -73,7 +76,7 @@ function Workspace(){
       {section==="jobs"&&<><Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>
         <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{pending&&<span role="status">進捗を取得中…</span>}{err&&<span role="alert">{err}</span>}</div></>}
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined}/>}
-      {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(!launch.result.isError&&tool==="get_job_workflow"?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
+      {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
       {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} result={first==="admin"?launch.result:undefined}/></div>}
     </>}

@@ -52,7 +52,8 @@ export function Assets({tool,args,initial,promptId}:{tool:string;args:Args;initi
       return true;
     }catch(e){if(serial===sequence.current)err(String(e));return false}finally{if(serial===sequence.current)load(false)}
   }
-  useEffect(()=>{setRows([]);select(0);setNext(null);note("");err("");load(false);
+  useEffect(()=>{note("")},[identity,!!directTarget]);
+  useEffect(()=>{setRows([]);select(0);setNext(null);err("");load(false);
     if(mode==="inputs"||job&&!directTarget)void page();
     else if(mode==="outputs"&&!directTarget){let alive=true;void call("get_history",{action:"list",limit:100}).then(v=>{if(alive)setHistory((v as {items:typeof history}).items??[])}).catch(e=>{if(alive)err(String(e))});return()=>{alive=false}}
     return()=>{sequence.current++};
@@ -67,7 +68,7 @@ export function Assets({tool,args,initial,promptId}:{tool:string;args:Args;initi
       void page(next).then(ok=>{if(ok&&selectionVersion.current===version)choose(i)});
     }
   }
-  useEffect(()=>{function key(e:KeyboardEvent){if(directTarget||mode!=="outputs"||!selected||!show||e.altKey||e.ctrlKey||e.metaKey||(e.target as Element).closest("input,textarea,select,video,[contenteditable],#rl"))return;
+  useEffect(()=>{function key(e:KeyboardEvent){if(e.defaultPrevented||directTarget||mode!=="outputs"||!selected||!show||e.altKey||e.ctrlKey||e.metaKey||(e.target as Element).closest("input,textarea,select,video,[contenteditable],#rl"))return;
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();move(e.key==="ArrowLeft"?-1:1)}}
     window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key)},[selected,show,next,loading,directTarget,mode]);
   async function action(fn:()=>Promise<unknown>){if(busy)return;const from=selectedKey;act(true);

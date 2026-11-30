@@ -40,7 +40,8 @@ async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:
         : m.prompt_id!==info.prompt_id || m.index!==(info.index??0)) ||
         info.delivery_ref && (m.delivery_ref?.media_id!==info.delivery_ref.media_id || m.delivery_ref?.etag!==info.delivery_ref.etag))
       throw Error("選択した出力と取得したデータが一致しません。");
-    if(info.delivery==="starting")info={...m,delivery:"player"};
+    if(review&&(!m.etag||info.etag&&m.etag!==info.etag))throw Error("動画の版を確認できません。赤入れを開き直してください。");
+    if(info.delivery==="starting")info={...info,...m,delivery:"player"};
     if(!offset&&m.delivery_route==="original")info.delivery_route="original";
     const data=r._meta?.[key];
     if(!Number.isSafeInteger(info.size)||info.size<=0||info.size>limit||m.size!==info.size||m.filename!==info.filename||
@@ -50,7 +51,7 @@ async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:
     if(!bytes.length||m.byte_length!==bytes.length||offset>info.size||m.next_offset!==(offset<info.size?offset:null))throw Error("ファイルの一部を取得できませんでした。");
     parts.push(bytes);progress("読み込み中 "+Math.round(100*offset/info.size)+"%");
   }while(info.delivery==="starting"||offset<info.size);
-  return new Blob(parts,{type:info.mimeType||"application/octet-stream"});
+  return {blob:new Blob(parts,{type:info.mimeType||"application/octet-stream"}),info};
 }
 const reviewDrafts=new Map<string,unknown>();
 function AudioPlayer({blob}:{blob:Blob}) {
@@ -115,10 +116,16 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
       if(kind==="get_audio" && i.size>4*1024**2&&!manual){msg("再生するには音声を読み込んでください。");return}
       const inline=res.content?.find(x=>x.type==="audio"),oldVideo=res._meta?.["split/video"];
       const inlineData=kind==="get_audio"&&inline?.type==="audio"?inline.data:typeof oldVideo==="string"?oldVideo:undefined;
-      const data=i.delivery==="inline" && inlineData && i.size>0&&i.size<=(kind==="get_audio"?64:128)*1024**2&&inlineData.length===4*Math.ceil(i.size/3)
-        ? new Blob([Uint8Array.from(atob(inlineData),c=>c.charCodeAt(0))],{type:i.mimeType})
+      const loaded=i.delivery==="inline" && inlineData && i.size>0&&i.size<=(kind==="get_audio"?64:128)*1024**2&&inlineData.length===4*Math.ceil(i.size/3)
+        ? {blob:new Blob([Uint8Array.from(atob(inlineData),c=>c.charCodeAt(0))],{type:i.mimeType}),info:i}
         : await mediaBytes(kind,i,abort.signal,msg);
-      abort.signal.throwIfAborted();setBlob(data);url=URL.createObjectURL(data);setSrc(url);msg("");
+      abort.signal.throwIfAborted();
+      if(kind==="open_split_video_review"){
+        if(!loaded.info.etag)throw Error("動画の版を確認できません。赤入れを開き直してください。");
+        const review=res._meta?.["split/review"] as {sharing?:boolean}|undefined;
+        setR({...res,structuredContent:loaded.info,_meta:{...res._meta,"split/review":{...review,version:loaded.info.etag}}});
+      }else if(i.delivery==="starting")setR({...res,structuredContent:loaded.info});
+      setBlob(loaded.blob);url=URL.createObjectURL(loaded.blob);setSrc(url);msg("");
     }catch(e){if(!abort.signal.aborted){msg(e instanceof Error?e.message:String(e));fail(true)}}})();
     return()=>{abort.abort();if(url)URL.revokeObjectURL(url)};
   },[identity,kind,initial,attempt,manual]);

@@ -61,7 +61,7 @@ function setXY(n: UNode, x: number, y: number) {
 /** 外部から受け取ったワークフローの検証はここだけで行う。UI 形式でなければ null を返す。 */
 function asUi(w: unknown): Workflow | null {
   const o = obj(w)
-  if (!Array.isArray(o.nodes)) return null
+  if (!Array.isArray(o.nodes) || !o.nodes.every(n => n && typeof n.type === 'string' && (typeof n.id === 'number' || typeof n.id === 'string'))) return null
   const d = structuredClone(o) as unknown as Workflow
   d.links ??= []
   return d
@@ -440,7 +440,10 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
         const [dx, dy] = [x - gr.bounding[0], y - gr.bounding[1]]
         for (const n of g.nodes) {
           const [nx, ny] = xy(n)
-          if (!ids.has(String(n.id)) && inside(gr.bounding, nx, ny)) setXY(n, nx + dx, ny + dy)
+          if (!ids.has(String(n.id)) && inside(gr.bounding, nx, ny)) {
+            setXY(n, nx + dx, ny + dy)
+            ids.add(String(n.id))
+          }
         }
         gr.bounding[0] = x; gr.bounding[1] = y
       } else if (m.type === 'wfIo') {

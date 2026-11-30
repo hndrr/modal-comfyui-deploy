@@ -34,7 +34,8 @@ function acceptLegacy(host:LegacyHost | undefined) {
   const meta = host.toolResponseMetadata;
   const result = meta?.mcp_tool_result ?? meta?.call_tool_result ??
     (host.toolOutput ? {content:[],structuredContent:host.toolOutput,_meta:meta} : undefined);
-  update({args:host.toolInput ?? state.args,ready:!!legacy()?.callTool,fullscreen:!!legacy()?.requestDisplayMode,
+  const ready=!!host.callTool || !!legacy()?.callTool;
+  update({args:host.toolInput ?? state.args,ready,...(ready?{error:undefined}:{}),fullscreen:!!legacy()?.requestDisplayMode,
     ...(result ? {result,revision:state.revision+1} : {})});
 }
 export function connect(teardown:()=>void) {

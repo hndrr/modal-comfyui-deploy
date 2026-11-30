@@ -1,7 +1,7 @@
 import {isDeliveryLink} from "./delivery-link.ts";
 // The MCP view uses tool-result bytes only. Do not send browser credentials,
 // fetch /view from the iframe, or publish an output to an unprotected URL.
-import {audioBudgetScript} from "./audio-budget.ts";
+import {audioBudgetScript} from "./generated/audio-budget.ts";
 import {AUDIO_PART_BYTES} from "./media.ts";
 export const AUDIO_PLAYER_URI = "ui://split/audio-player-v9.html";
 export const PREVIOUS_AUDIO_PLAYER_URIS = ["ui://split/audio-player-v8.html","ui://split/audio-player-v7.html","ui://split/audio-player-v6.html","ui://split/audio-player-v5.html","ui://split/audio-player-v4.html","ui://split/audio-player-v3.html","ui://split/audio-player-v2.html","ui://split/audio-player-v1.html"];

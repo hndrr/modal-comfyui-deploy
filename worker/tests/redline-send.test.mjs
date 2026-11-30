@@ -11,6 +11,7 @@ const mark = {
   id: "11111111-1111-4111-8111-111111111111", frame: 0, start: 0, end: 0,
   note: "remove sign", shapes: [], image: "data:image/jpeg;base64,/9j/2Q==",
 };
+const mountedEditors = new WeakMap();
 
 function openWidget(host, fetch, request, sharedDrafts) {
   const element = () => ({
@@ -29,14 +30,17 @@ function openWidget(host, fetch, request, sharedDrafts) {
     return elements.get(id);
   }};
   const player = Object.assign(element(), {currentTime: 0});
-  const start = sharedDrafts
-    ? editor.replace("export function", "function") + "\nmountReview(player, id => document.getElementById(id), request, () => false, () => false, undefined, sharedDrafts)"
-    : script + "\nreviewResult";
-  const render = runInNewContext(start, {
+  const globals = {
     window: {openai: host}, document, player, initialized: !!request, serverTools: false, request,
     devicePixelRatio: 1, fetch, URL, AbortSignal, crypto, sharedDrafts,
     addEventListener() {}, ResizeObserver: class { observe() {} }, File, atob,
-  });
+  };
+  let render;
+  if (sharedDrafts) {
+    if (!mountedEditors.has(sharedDrafts))
+      mountedEditors.set(sharedDrafts, runInNewContext(editor.replace("export function", "function") + "\nmountReview", globals));
+    render = mountedEditors.get(sharedDrafts)(player, id => document.getElementById(id), request, () => false, () => false, undefined, sharedDrafts);
+  } else render = runInNewContext(script + "\nreviewResult", globals);
   render(video, {});
   return {render, player, elements, send: elements.get("rl-send"), openShare: elements.get("rl-open"),
     sync: elements.get("rl-sync"), status: elements.get("rl-status")};
@@ -67,6 +71,8 @@ test("a second pointer cannot replace or finish the active stroke", async () => 
   pointer("pointerup", 2, 90);
   pointer("lostpointercapture", 2, 90);
   pointer("pointermove", 1, 25);
+  elements.get("rl-draw").onclick();
+  pointer("pointermove", 1, 50);
   pointer("pointerup", 1, 25);
   elements.get("rl-note").value = "keep this stroke";
   player.hidden = true;
@@ -104,7 +110,8 @@ test("a save that finishes after reopening the editor preserves new marks and de
   const drafts = new Map();
   const host = sharingHost();
   const started = Promise.withResolvers(), receipt = Promise.withResolvers();
-  let remote = {revision: 0, marks: []};
+  const existing = Array.from({length: 59}, () => ({...mark, id: crypto.randomUUID()}));
+  let remote = {revision: 0, marks: existing};
   const fetchDraft = async (_url, init) => {
     if (init.method !== "POST") return Response.json(remote);
     remote = {revision: remote.revision + 1, marks: JSON.parse(init.body).marks};
@@ -122,17 +129,20 @@ test("a save that finishes after reopening the editor preserves new marks and de
   await started.promise;
   first.render(null, {});
   const reopened = await openEditor();
-  reopened.elements.get("rl-list").children[0].children[0].children[3].onclick();
   reopened.elements.get("rl-note").value = "new instruction";
+  await reopened.elements.get("rl-add").onclick();
+  assert.match(reopened.status.textContent, /60件/);
+  reopened.elements.get("rl-list").children[0].children[0].children[3].onclick();
   await reopened.elements.get("rl-add").onclick();
   receipt.resolve();
   await pending;
   const local = host.widgetState.privateContent.redline[key];
-  assert.deepEqual(local.marks.map(m => m.note), ["new instruction"]);
+  assert.equal(local.marks.length, 60);
+  assert.equal(local.marks.at(-1).note, "new instruction");
   assert.deepEqual(local.deleted, [mark.id]);
-  assert.deepEqual(local.known, [mark.id]);
+  assert.deepEqual(local.known, [...existing.map(m => m.id), mark.id]);
   await reopened.sync.onclick();
-  assert.deepEqual(remote.marks.map(m => m.note), ["new instruction"]);
+  assert.deepEqual(remote.marks.map(m => m.id), local.marks.map(m => m.id));
 });
 
 for (const previous of ["sent", "unknown"]) {

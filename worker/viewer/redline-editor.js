@@ -1,4 +1,5 @@
-const syncingDrafts = new WeakSet();
+// During a save, reserve room for remote marks the local editor has not displayed yet.
+const syncingDrafts = new WeakMap();
 export function mountReview(player, $, request, initialized, serverTools, signal, drafts = new Map()) {
   const ui = {
     root: $("rl"),
@@ -190,6 +191,7 @@ export function mountReview(player, $, request, initialized, serverTools, signal
       say("動画のフレームが表示されてから描画できます。");
       on = false;
     }
+    if (!on && drag) finish();
     drawing = on;
     cv.classList.toggle("on", on);
     ui.draw.setAttribute("aria-pressed", String(on));
@@ -288,7 +290,9 @@ export function mountReview(player, $, request, initialized, serverTools, signal
       ui.note.focus();
       return say("メモを入力してください。");
     }
-    if (dd.marks.length >= 60) return say("注釈は60件までです。不要な注釈を削除してください。");
+    const incoming = syncingDrafts.get(dd) ?? [];
+    const reserved = incoming.filter(id => !dd.deleted.includes(id) && !dd.marks.some(m => m.id === id));
+    if (dd.marks.length + reserved.length >= 60) return say("注釈は共有先の分を含めて60件までです。不要な注釈を削除してください。");
     if (!time(start) || !time(end) || !(start <= frame && frame <= end))
       return say(`開始 ≤ 描画位置（${fmt(frame)}）≤ 終了 になるよう時間を設定してください。`);
     const m = { id: crypto.randomUUID(), start, end, frame, note, shapes: pending.shapes, image: "" };
@@ -470,7 +474,7 @@ export function mountReview(player, $, request, initialized, serverTools, signal
       s = share,
       revision = sourceRevision;
     if (syncingDrafts.has(dd)) return say("この共有下書きは同期中です。");
-    syncingDrafts.add(dd);
+    syncingDrafts.set(dd, []);
     setBusy(true);
     try {
       const res = await fetch(s.base, {
@@ -507,6 +511,7 @@ export function mountReview(player, $, request, initialized, serverTools, signal
         // these local marks meaningful until the next confirmed snapshot.
         dd.attempted = [...new Set([...dd.attempted, ...local.map(m => m.id)])];
         save();
+        syncingDrafts.set(dd, marks.map(m => m.id));
         const post = await fetch(s.base, {
           method: "POST",
           credentials: "omit",
@@ -600,7 +605,7 @@ export function mountReview(player, $, request, initialized, serverTools, signal
           paint();
         };
         del.onclick = () => {
-          d.marks = d.marks.filter((x) => x !== m);
+          d.marks = d.marks.filter((x) => x.id !== m.id);
           if ((d.known.includes(m.id) || d.attempted.includes(m.id)) && !d.deleted.includes(m.id)) d.deleted.push(m.id);
           selected.delete(m.id);
           if (viewing === m.id) viewing = undefined;
