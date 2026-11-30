@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -38,6 +39,69 @@ class ArtifactScanTests(unittest.TestCase):
             scanner.assert_not_called()
             self.assertEqual(dest.read_bytes(), b"previous")
             self.assertEqual(list((models / ".split-mcp-downloads").iterdir()), [])
+
+    def test_manager_checks_staged_hub_bytes_before_replacing_a_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "loras/model.gguf"
+            dest.parent.mkdir()
+            dest.write_bytes(b"previous")
+            params = SimpleNamespace(url="https://huggingface.co/example/model/resolve/refs%2Ftest/dir/sample%20a.gguf")
+            results = SimpleNamespace(OperationResult=SimpleNamespace(success=SimpleNamespace(value="ok")))
+            data = b"downloaded"
+            digest = hashlib.sha256(data).hexdigest()
+            source = {"repo_id": "example/model", "filename": "dir/sample a.gguf", "revision": "a" * 40,
+                      "etag": digest, "size_bytes": len(data)}
+
+            @manager_scan.checked_model_install
+            async def native_download(params, stage):
+                Path(stage(str(dest))).write_bytes(data)
+                return "ok"
+
+            write_receipt = manager_scan.model_provenance.write_receipt
+
+            def record_before_publish(root, destination, record):
+                self.assertEqual(destination.read_bytes(), b"previous")
+                write_receipt(root, destination, record)
+
+            with (patch.dict(manager_scan.MOUNTS, models=directory),
+                  patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
+                  patch.object(manager_scan, "require_clean"),
+                  patch.object(manager_scan.model_provenance, "source_metadata") as metadata,
+                  patch.object(manager_scan.model_provenance, "write_receipt", side_effect=record_before_publish)):
+                metadata.return_value = {**source, "etag": "0" * 64}
+                self.assertIn("checksum mismatch", asyncio.run(native_download(params)))
+                self.assertEqual(dest.read_bytes(), b"previous")
+                self.assertFalse((root / ".model-provenance").exists())
+                metadata.reset_mock()
+                metadata.return_value = source
+                self.assertEqual(asyncio.run(native_download(params)), "ok")
+                metadata.assert_called_once_with("example/model", "dir/sample a.gguf", "refs/test")
+            self.assertEqual(dest.read_bytes(), data)
+            receipt = manager_scan.model_provenance.receipt_path(root, "loras/model.gguf", digest)
+            self.assertEqual(json.loads(receipt.read_text()), {**source, "sha256": digest})
+
+    def test_manager_publishes_non_hub_model_after_static_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dest = root / "model.gguf"
+            params = SimpleNamespace(url="https://example.org/model.gguf")
+            results = SimpleNamespace(OperationResult=SimpleNamespace(success=SimpleNamespace(value="ok")))
+
+            @manager_scan.checked_model_install
+            async def native_download(params, stage):
+                Path(stage(str(dest))).write_bytes(b"downloaded")
+                return "ok"
+
+            with (patch.dict(manager_scan.MOUNTS, models=directory),
+                  patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
+                  patch.object(manager_scan, "require_clean") as scanner,
+                  patch.object(manager_scan.model_provenance, "source_metadata") as metadata):
+                self.assertEqual(asyncio.run(native_download(params)), "ok")
+            scanner.assert_called_once()
+            metadata.assert_not_called()
+            self.assertEqual(dest.read_bytes(), b"downloaded")
+            self.assertFalse((root / ".model-provenance").exists())
 
     def test_compiled_only_node_is_rejected_before_running_source_rules(self):
         with tempfile.TemporaryDirectory() as directory:
