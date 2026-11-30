@@ -1,0 +1,80 @@
+import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
+import {createRoot} from "react-dom/client";
+import {Tabs,TabsList,TabsTab} from "@ui-sdk/react/tabs";
+import {call,connect,getLaunch,openLink,payload,subscribe,type Section,type Args} from "./host";
+import {Jobs,type JobsData,type Job} from "./jobs";
+import {Assets,isDirectMedia} from "./assets";
+import {Workflows} from "./workflows";
+import {Admin} from "./admin";
+import "./dashboard.css";
+
+const labels={jobs:"ジョブ",workflows:"ワークフロー",assets:"素材・出力",admin:"管理"};
+const tool=window.apertureConfig.tool;
+function entry(args:Args):Section{
+  if(tool==="open_split_dashboard")return Object.hasOwn(labels,String(args.section))?args.section as Section:"jobs";
+  if(isDirectMedia(tool)||["inspect_media","reuse_output","list_inputs","list_outputs","upload_media"].includes(tool))return "assets";
+  if(["get_workflow","save_workflow","get_job_workflow","create_workflow","visualize_workflow","calculate"].includes(tool))return "workflows";
+  if(["enqueue_workflow","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
+  return "admin";
+}
+const terminal=new Set(["completed","failed","cancelled","canceled","not_found"]);
+function Workspace(){
+  const launch=useSyncExternalStore(subscribe,getLaunch);
+  const initial=useMemo(()=>launch.result?payload(launch.result):undefined,[launch.result]), receipt=initial as Args|undefined;
+  const first=entry(launch.args),[override,navigate]=useState<Section>(),section=override??first;
+  const initialId=String(launch.args.prompt_id??receipt?.prompt_id??"")||undefined;
+  const [visited,visit]=useState<Section[]>([]);
+  useEffect(()=>{visit(prev=>prev.includes(section)?prev:[...prev,section])},[section]);
+  const [chosen,choose]=useState<string>(),[assetJob,out]=useState<string>(),[editJob,edit]=useState<string>();
+  const [jobs,setJobs]=useState<JobsData>({jobs:[],gpu:{containers:null}}),tracked=useRef<string[]>([]),closed=useRef(new Map<string,Job>());
+  const [generation,refresh]=useState(0),[err,setErr]=useState(""),[pending,spin]=useState(true);
+  const [history,setHistory]=useState<Job[]>([]),[showHistory,openHistory]=useState(tool==="get_history");
+  const jobId=chosen??initialId;
+  useEffect(()=>{
+    if(section!=="jobs"||!launch.ready||!launch.result)return;
+    let active=true,visible=false,epoch=0,timer:ReturnType<typeof setTimeout>;
+    async function poll(){
+      clearTimeout(timer);const run=++epoch;if(document.hidden||!visible)return;
+      const ids=[...new Set([...(jobId&&!closed.current.has(jobId)?[jobId]:[]),...tracked.current])].slice(0,64);
+      try{const data=await call("read_split_dashboard_jobs",{prompt_ids:ids}) as JobsData;
+        if(!active||run!==epoch)return;
+        if(!Array.isArray(data.jobs))throw Error("ジョブ一覧を読み取れません。");
+        const live=data.jobs.filter(j=>!terminal.has(j.status));
+        tracked.current=live.map(j=>j.prompt_id).slice(0,64);
+        for(const j of data.jobs){
+          if(terminal.has(j.status))closed.current.set(j.prompt_id,j);
+          else closed.current.delete(j.prompt_id);
+        }
+        setErr("");setJobs({...data,jobs:[...live,...closed.current.values()]});
+        if(live.length)timer=setTimeout(poll,5000);
+      }catch(e){if(active&&run===epoch){setErr(String(e));timer=setTimeout(poll,5000)}}finally{if(active&&run===epoch)spin(false)}
+    }
+    const observer=new IntersectionObserver(([entry])=>{if(visible!==entry.isIntersecting){visible=entry.isIntersecting;void poll()}});
+    observer.observe(document.getElementById("root")!);document.addEventListener("visibilitychange",poll);return()=>{active=false;observer.disconnect();clearTimeout(timer);document.removeEventListener("visibilitychange",poll)};
+  },[section,launch.ready,!!launch.result,jobId,generation]);
+  useEffect(()=>{if(!showHistory||!launch.ready||section!=="jobs")return;let active=true;
+    const existing=tool==="get_history"&&Array.isArray(receipt?.items)?Promise.resolve(receipt):call("get_history",{action:"list",limit:64});
+    void existing.then(r=>{if(active)setHistory(((r as {items:Job[]}).items??[]).map(j=>({...j,phase:"finished"})))}).catch(e=>{if(active)setErr(String(e))});
+    return()=>{active=false};
+  },[showHistory,launch.ready,section,launch.revision]);
+  const items=showHistory?{...jobs,jobs:[...jobs.jobs,...history.filter(j=>!jobs.jobs.some(row=>row.prompt_id===j.prompt_id))]}:jobs;
+  const approval=typeof receipt?.approval_url==="string"&&URL.canParse(receipt.approval_url)?new URL(receipt.approval_url):undefined;
+  const ownerUrl=approval?.origin===window.apertureConfig.browserOrigin&&approval.pathname.startsWith("/mcp-approvals/")?approval.href:undefined;
+  const directReceipt=first===section&&!launch.result?.isError&&["reuse_output","upload_media","inspect_media","cancel_job","get_modal_job_diagnostics","save_workflow","calculate","visualize_workflow","create_workflow"].includes(tool);
+  return <main className="app"><header className="app-header"><strong>Aperture Lab</strong><span>ComfyUI Split</span></header>
+    <Tabs value={section} onValueChange={v=>{if(v)navigate(v)}}><TabsList aria-label="制作・管理"><>{(Object.keys(labels) as Section[]).map(s=><TabsTab key={s} value={s}>{labels[s]}</TabsTab>)}</></TabsList></Tabs>
+    {launch.error&&<p role="alert">{launch.error}</p>}
+    {launch.result?.isError&&<p role="alert">{String(initial??"ツールの呼び出しが失敗しました。")}</p>}
+    {ownerUrl&&<div className="notice">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
+    {directReceipt&&initial!=null&&<details open><summary>操作結果</summary><pre>{typeof initial==="string"?initial:JSON.stringify(initial,null,2)}</pre></details>}
+    {!launch.ready||!launch.result?<p role="status">MCPに接続中…</p>:<>
+      {section==="jobs"&&<><Jobs data={items} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>
+        <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{pending&&<span role="status">進捗を取得中…</span>}{err&&<span role="alert">{err}</span>}</div></>}
+      {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined}/>}
+      {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(tool==="get_job_workflow"?initialId:undefined)} filename={typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
+        initial={first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
+      {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} initial={first==="admin"?initial:undefined}/></div>}
+    </>}
+  </main>
+}
+const root=createRoot(document.getElementById("root")!);root.render(<Workspace/>);connect(()=>root.unmount());

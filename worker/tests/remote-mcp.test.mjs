@@ -2,7 +2,45 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
-import {callSplit} from '../src/remote-mcp.ts';
+import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
+
+test('dashboard polling stays on the control plane and catalog indices match the selected player file', async () => {
+  const job = '8cd85d09-711c-440b-8125-be85010ba54b';
+  const files = [{filename:'first.mp4',type:'output'}, {filename:'skip.m4a',type:'output'},
+    {filename:'second.mp4',type:'output'}, {filename:'song.flac',type:'output'}];
+  const routes = [];
+  const send = async (path,init) => {
+    routes.push(path);
+    if (path === '/split/startup') return Response.json({ready:true});
+    if (path === '/_remote_mcp/operations') {
+      assert.deepEqual(JSON.parse(init.body),{name:'read_split_dashboard_jobs',arguments:{prompt_ids:[job]}});
+      return Response.json({jobs:[{prompt_id:job,status:'completed'}],gpu:{containers:0}});
+    }
+    throw new Error('unexpected control request '+path);
+  };
+  const media = async path => {
+    routes.push(path);
+    if (path === '/history/'+job) return Response.json({[job]:{outputs:{2:{files}}}});
+    if (path.startsWith('/outputs/')) return Response.json({items:[
+      {index:2,kind:'video',filename:'second.mp4',subfolder:''}, {index:3,kind:'audio',filename:'song.flac',subfolder:''}
+    ],total:4,next_offset:null});
+    throw new Error('unexpected media request '+path);
+  };
+  const rpc = async (name,args) => {
+    const request = new Request('https://test.example/mcp',{method:'POST',headers:{
+      'content-type':'application/json',accept:'application/json, text/event-stream'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});
+    const response = await remoteMcp(request,send,'https://test.example',undefined,media);
+    const {result} = await response.json();
+    assert.ok(!result.isError);
+    return JSON.parse(result.content[0].text);
+  };
+  assert.equal((await rpc('read_split_dashboard_jobs',{prompt_ids:[job]})).jobs[0].status,'completed');
+  assert.deepEqual(routes.splice(0),['/split/startup','/_remote_mcp/operations']);
+  const page = await rpc('list_outputs',{prompt_id:job,offset:2,limit:2});
+  assert.deepEqual(page.items.map(({index,media_index})=>[index,media_index]),[[2,1],[3,0]]);
+  assert.equal(routes.length,2);
+});
 
 test('OAuth audience and owner guard discovery; discovery and ping never contact Modal',async t=>{
   const team='https://remote-test.cloudflareaccess.com', host='mcp.example.com', split='split.example.com',origin='https://split.modal.run';
@@ -40,7 +78,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
       const widget=await (await request(jwt,'resources/read',{uri})).json();
       assert.ok(widget.result.contents[0].text.includes(JSON.stringify(expected)),name);
       if(name==='open_split_video_review')
-        assert.deepEqual(widget.result.contents[0]._meta.ui.csp.connectDomains,['https://media.example.test']);
+        assert.deepEqual(widget.result.contents[0]._meta.ui.csp.connectDomains,['blob:','data:','https://media.example.test']);
     }
   }
   delete cfg.MEDIA_DELIVERY_LINK_BASE;
@@ -57,20 +95,30 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
   for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation"])
     assert.ok(list.result.tools.some(t => t.name === name));
+  const appReads = ["read_split_dashboard_jobs", "convert_split_workflow"];
+  for (const name of appReads) {
+    assert.deepEqual(list.result.tools.find(t=>t.name===name)._meta.ui.visibility, ["app"]);
+    assert.equal((await request("", "tools/call", {name, arguments:{}})).status, 403);
+  }
+  for (const descriptor of list.result.tools.filter(t=>!t._meta?.ui?.visibility?.includes("app"))) {
+    assert.ok(descriptor._meta?.ui?.resourceUri, descriptor.name);
+  }
+  const open = await (await request(jwt, "tools/call", {name:"open_split_dashboard",arguments:{section:"admin"}})).json();
+  assert.deepEqual(open.result.structuredContent, {section:"admin"});
   const upload=list.result.tools.find(t=>t.name==='upload_media');
   const image=list.result.tools.find(t=>t.name==='get_image');
   assert.equal(image._meta['openai/outputTemplate'],image._meta.ui.resourceUri);
   assert.deepEqual(image.outputSchema.required.sort(),['delivery','filename','mimeType','url']);
   const viewer=await (await request(jwt,'resources/read',{uri:image._meta.ui.resourceUri})).json();
   assert.match(viewer.result.contents[0].mimeType,/profile=mcp-app/);
-  assert.match(viewer.result.contents[0].text,/<img hidden/);
+  assert.ok(viewer.result.contents[0].text.includes('"tool":"get_image"'));
   const video=list.result.tools.find(t=>t.name==="get_video");
   const three=list.result.tools.find(t=>t.name==="get_3d"),threePart=list.result.tools.find(t=>t.name==="read_3d_part");
   assert.deepEqual(three.inputSchema.required,["filename"]);
   assert.deepEqual(threePart._meta.ui.visibility,["app"]);
   assert.equal(threePart._meta["openai/visibility"],"private");
   const threeResource=await (await request(jwt,"resources/read",{uri:three._meta.ui.resourceUri})).json();
-  assert.match(threeResource.result.contents[0].text,/id="viewport"/);
+  assert.ok(threeResource.result.contents[0].text.includes('"tool":"get_3d"'));
   for(const v of [1,2]) {
     const old=await (await request(jwt,"resources/read",{uri:`ui://split/3d-viewer-v${v}.html`})).json();
     assert.equal(old.result.contents[0].text,threeResource.result.contents[0].text);
@@ -82,16 +130,16 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.deepEqual(videoPart._meta.ui.visibility,["app"]);
   assert.equal(videoPart._meta["openai/visibility"],"private");
   const playback=await (await request(jwt,"resources/read",{uri:video._meta.ui.resourceUri})).json();
-  assert.deepEqual(playback.result.contents[0]._meta.ui.csp,{connectDomains:[],resourceDomains:["https://"+split,"blob:"]});
+  assert.deepEqual(playback.result.contents[0]._meta.ui.csp,{connectDomains:["blob:","data:"],resourceDomains:["https://"+split,"blob:","data:"]});
   assert.deepEqual(playback.result.contents[0]._meta["openai/widgetCSP"],
-    {connect_domains:[],resource_domains:["https://"+split,"blob:"]});
+    {connect_domains:["blob:","data:"],resource_domains:["https://"+split,"blob:","data:"]});
   const audio=list.result.tools.find(t=>t.name==="get_audio"),
     part=list.result.tools.find(t=>t.name==="read_audio_part");
   assert.deepEqual(part._meta.ui.visibility,["app"]);
   assert.ok(audio.outputSchema.properties.delivery && part.outputSchema.properties.size);
   const resource=await (await request(jwt,"resources/read",{uri:audio._meta.ui.resourceUri})).json();
   assert.match(resource.result.contents[0].mimeType,/profile=mcp-app/);
-  assert.match(resource.result.contents[0].text,/aria-label="再生位置"/);
+  assert.ok(resource.result.contents[0].text.includes('"tool":"get_audio"'));
   for (const v of [1,2]) {
     const old=await (await request(jwt,"resources/read",{uri:"ui://split/audio-player-v"+v+".html"})).json();
     assert.equal(old.result.contents[0].text,resource.result.contents[0].text);

@@ -2,7 +2,11 @@
 
 このページは、**Split app（`splitapp.py`）の MCP を開発する人・ツールを直接呼ぶ人向け**のリファレンスです。チャットでの使い方を知りたい場合は[利用ガイド](usage.md)を参照してください。
 
-ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使う **35ツール**と、音声・動画・3Dビューアー専用の内部ツール3件をまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
+ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと、制作画面専用の内部ツールをまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
+
+`open_split_dashboard` はAperture Labを開きます。任意の `section` は `jobs`（既定）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
+
+画面専用の `read_split_dashboard_jobs` は稼働中および追跡中のジョブの進捗を返します。完了しても出力の配信コピーは作成しません。`convert_split_workflow` は画面用JSONまたはAPIグラフと変換先の `format` を受け取り、変換した `workflow` と `warnings` を返します。保存や生成は各操作を選んだときに行います。
 
 この一覧はリポジトリの実装を説明します。接続先で実際に使える名前・入力項目は MCP の `tools/list` が返すスキーマで確認してください。外部送信の承認は、Worker と split の対応版・設定を両方適用して使う機能です。OAuth 接続が成功しただけでは有効化を確認できません。[管理手順](setup.md)に適用条件があります。
 
@@ -118,7 +122,7 @@ Modal側の状態は反映が遅れる場合があります。割り当ての原
 
 `get_3d` には `list_outputs` のファイル名とサブフォルダを渡します。一時出力・`.split-temp` は対象外です。ビューアーはMCP認証で分割取得し、Accessのブラウザ用URLを直接fetchしません。ホストのCSP・WebGL制約やツール取得の非対応時は、ブラウザ認証付きの閲覧・保存リンクを案内します。ブラウザでも自動表示は128 MiBまでとし、超過時は取得を中止して元ファイルの保存リンクを残します。ツールの成功だけで表示成功とは判断しません。
 
-`get_audio` の `index` は音声だけ、`get_video` の `index` はMP4だけを数えた0始まりの番号です。`list_outputs` の `index` は全種類を通した番号で、`reuse_output` と `inspect_media` に渡します。複数種類の出力があるときは混同しないでください。
+`get_audio` の `index` は再生に対応した音声だけ、`get_video` の `index` はMP4だけを数えた0始まりの番号です。`list_outputs` が音声・動画の行に返す `media_index` をプレイヤーに渡します。`null` は、その出力をプレイヤー番号で特定できなかったことを示します。行の `index` は全種類を通した番号で、`reuse_output` と `inspect_media` に渡します。
 
 CLIで音声・動画の全バイトを取る場合は `byte_offset: 0` から開始し、返った `next_offset` を次の `byte_offset` に指定して、`null` まで続けます。`chunk_bytes` は最大4 MiBです。ダウンロード・再生失敗時は同じ出力の取得を再試行し、生成をやり直しません。ブラウザ用リンクにはログインが必要で、公開URLではありません。
 

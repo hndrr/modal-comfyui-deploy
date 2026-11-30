@@ -3,7 +3,8 @@ import {readFile} from "node:fs/promises";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
 
-const script = await readFile(new URL("../viewer/redline.js", import.meta.url), "utf8");
+const editor = await readFile(new URL("../viewer/redline-editor.js", import.meta.url), "utf8");
+const script = editor.replace("export function", "function") + await readFile(new URL("../viewer/redline.js", import.meta.url), "utf8");
 const video = {prompt_id: "job", index: 0, url: "/clip.mp4", filename: "clip.mp4", etag: '"v1"'};
 const key = JSON.stringify([video.prompt_id, video.index, video.url, video.etag]);
 const mark = {
