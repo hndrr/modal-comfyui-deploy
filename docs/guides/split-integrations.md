@@ -123,7 +123,7 @@ GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のロー
 
 ### 最初の生成
 
-RTX PRO 6000（`RTX-PRO-6000`）で、896×512・24ステップの設定から10秒の音声付き動画を生成できました。初回は[上流のモデル用ワークフロー](https://github.com/Colnb83/comfyui-magi2-native/blob/dc3b74587ba03c28463e80ae0ef18a70d7445ba6/workflows/magi2_model_api.json)を次の設定で実行します。
+RTX PRO 6000（`RTX-PRO-6000`）で、896×512・24ステップの設定から10秒の音声付き動画を生成できました。下表の設定はどちらのワークフローでも使えます。ComfyUI の画面で開く場合は [UI 形式](https://github.com/Colnb83/comfyui-magi2-native/blob/dc3b74587ba03c28463e80ae0ef18a70d7445ba6/workflows/magi2_model.json)、MCP から実行する場合は [API 形式](https://github.com/Colnb83/comfyui-magi2-native/blob/dc3b74587ba03c28463e80ae0ef18a70d7445ba6/workflows/magi2_model_api.json)を使います。
 
 | ノード | 設定 |
 | --- | --- |
