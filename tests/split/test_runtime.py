@@ -94,10 +94,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                              ADAPTER_TOKEN: "adapter-from-modal"}
             def local_path(value):
                 return root / value.lstrip("/") if value in {"/models", "/data/input", "/data/output"} else Path(value)
-            for mode in ("on", "off", "gemini"):
+            allocator = "PYTORCH_CUDA_ALLOC_CONF"
+            modern_allocator = "PYTORCH_ALLOC_CONF"
+            for mode, preset in (("on", {}), ("off", {}), ("gemini", {}),
+                                 ("on", {allocator: "max_split_size_mb:128"}),
+                                 ("on", {modern_allocator: "expandable_segments:False"})):
                 packs = tuple(NODE_PACKS) if mode == "on" else (("gemini",) if mode == "gemini" else ())
                 selection = Settings(node_packs=packs).environment()
-                for role in ("cpu", "candidate", "gpu", "cpu_worker"):
+                for role in (("gpu",) if preset else ("cpu", "candidate", "gpu", "cpu_worker")):
                     process = runtime.ComfyProcess(role, 8187)
                     process.root = root / f"{mode}-{role}"
                     process.temp_root = process.root / "temporary"
@@ -112,8 +116,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                 **provider_keys}), \
                          patch.object(runtime.asyncio, "create_subprocess_exec", launch), \
                          self.assertRaisesRegex(RuntimeError, "captured launch"):
+                        os.environ.pop(allocator, None)
+                        os.environ.pop(modern_allocator, None)
+                        os.environ.update(preset)
                         await process.start("env-snapshot", cpu=role != "gpu")
                     command = launch.call_args.args
+                    expected = preset
+                    if not preset and role == "gpu" and "magi2" in packs:
+                        expected = {allocator: "expandable_segments:True"}
+                    env = launch.call_args.kwargs["env"]
+                    self.assertEqual({key: env[key] for key in (allocator, modern_allocator) if key in env}, expected)
                     self.assertEqual("--cpu" in command, role != "gpu")
                     self.assertEqual(launch.call_args.kwargs["env"]["SPLIT_CPU"],
                                      "1" if role in {"cpu", "candidate"} else "0")

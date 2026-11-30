@@ -9,9 +9,10 @@ from tests.env_checks import IntegerEnvChecks
 class AppCompositionTests(unittest.TestCase):
     def test_download_and_web_functions_are_deployed_as_one_app(self) -> None:
         self.assertEqual(
-            {"preserve_model", "publish_model_uploads", "web"},
+            {"preserve_model", "preserve_magi2_assets", "publish_model_uploads", "web"},
             set(preserve_model.app.registered_functions),
         )
+        self.assertNotIn("preserve_magi2_assets", preserve_model.download_app.registered_functions)
 
 
 class ResolveIntEnvTests(IntegerEnvChecks, unittest.TestCase):

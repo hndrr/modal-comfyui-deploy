@@ -11,7 +11,7 @@ splitは任意拡張なしで動作します。ComfyUI標準のワークフロ�
 | 変数 | 既定 | 内容 |
 | --- | --- | --- |
 | `SPLIT_EXTENSIONS` | 空 | カタログの`extensions`からカンマ区切りで選択。登録名は`ambient` |
-| `SPLIT_NODE_PACKS` | 空 | `agent-bridge`、`agent-runtime`、`skills-loader`、`gemini`、`jev`からカンマ区切りで選択 |
+| `SPLIT_NODE_PACKS` | 空 | `agent-bridge`、`agent-runtime`、`skills-loader`、`gemini`、`jev`、`magi2`からカンマ区切りで選択 |
 | `SPLIT_AGENT_BRIDGE` | `off` | `on`でAgentBridge中継を有効化。`agent-bridge`ノードの選択とは独立 |
 | `SPLIT_URL` | なし | `scripts/verify_cpu_snapshot.py`の接続先。このスクリプトの実行時だけ必須 |
 
@@ -85,3 +85,42 @@ uv run --locked --extra split-test python scripts/test_standalone.py
 標準スイートは全登録拡張のimportを禁止し、通常生成・CPU復元・拡張フック・候補環境・Secretの分離を検証します。[テストの配置](../../tests/README.md)を参照してください。
 
 実パッケージとのAPI・通信・保存形式の契約は各拡張repoで管理します。検証対象のsplitチェックアウトを明示し、実際のController・Journal・workerに接続して検証します。splitのPython依存とCIは非公開repoの取得権限を必要としません。
+
+
+## MAGI-2 Native（任意）
+
+[comfyui-magi2-native](https://github.com/Colnb83/comfyui-magi2-native) を管理対象として導入するには、既存の `SPLIT_NODE_PACKS` の値に `magi2` を追加し、Splitを再デプロイします（未指定なら追加されません）。既存の候補環境・GuardDog・依存制約による検証を利用します。別途ManagerでGit URLから同じノードを導入する場合は、管理対象としての追加と併用しないでください。
+
+GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のローカル生成として同機種を選びます。Torch 2.10.0+cu130、Triton 3.6.0、Transformers 5.24.0 を使った Split の CPU イメージで、固定したノードの GuardDog 検査、依存関係の整合性、11種類のノードの読み込みを確認しています。
+
+### モデルの準備
+
+メインモデルは既存のMCP `add_model` で取得できます。未取得の場合は既存の管理者CLIでも取得できます。
+
+```bash
+./scripts/modal.sh run preserve_model.py::preserve_model \
+  --repo-id colinb83/MAGI-2-preview-NVFP4 \
+  --filename comfyui/diffusion_models/magi2_preview_nvfp4_comfy.safetensors \
+  --revision 484ae6050a15ccf6f48163762c0d6466a1c342bc \
+  --destination-subdir diffusion_models \
+  --expected-sha256 7ab1f8107d1a1bffd7b12cf01cf42c06f9f22eb4d61c24d4a621ef7ee06dfd68
+```
+
+メインモデルの取得処理が終了してから、不足する約62 GBの補助ファイルを追加します。
+
+```bash
+./scripts/modal.sh run preserve_model.py::preserve_magi2_assets
+```
+
+既存のモデル保存と同じ `huggingface-secret`、`comfy-model` Volume、スキャナーを使います。公開リポジトリの固定コミット・固定ファイル一覧に限定し、チェックサムを照合してから配置します。既存ファイルの上書きは行いません。1080p用Refinerは対象外です。
+
+保存先:
+
+- `/models/diffusion_models/magi2_preview_nvfp4_comfy.safetensors`
+- `/models/vae/wan2.2_vae.safetensors`（Comfy-Org 配布版）
+- `/models/magi2/text_encoder/`
+- `/models/magi2/stable-audio-open-1.0/`
+
+### 最初の生成
+
+上流の `workflows/magi2_model_api.json` を利用し、`VAELoader` で `wan2.2_vae.safetensors` を選びます。両方の `MAGI2TextEncode` の `text_encoder_device` を `gpu (low RAM)` に変更します。最初は480×272、8 steps、Euler、batch size 1で音声付き動画を検証します。GPU指定は `RTX-PRO-6000` とし、ノードの読み込みと動画出力の両方が成功するまで動作確認済みとはしません。GPU実行時は、既存の設定がなければPyTorchのexpandable segmentsを有効にします。
