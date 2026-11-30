@@ -80,8 +80,6 @@ async def run_worker(spec, events, commands, volumes):
     before = None
     async with ClientSession(timeout=ClientTimeout(total=None), auto_decompress=False) as client:
         try:
-            if generating:
-                await report_phase("initializing")
             models_revision = spec.get("models_revision")
             if process.version is not None and (process.version != spec["environment"] or
                     (models_revision and models_revision != process.models_revision)):
@@ -120,6 +118,8 @@ async def run_worker(spec, events, commands, volumes):
             write_json(started_path, {"id": session_id, "at": time.time(), "worker_id": WORKER_ID,
                                      "environment": spec["environment"], "operation": spec["operation"]})
             await volumes["data"].commit.aio()
+            if generating:
+                await report_phase("initializing")
             await process.start(spec["environment"], cpu=CPU_WORKER, isolated_output=generating)
             process.models_revision = models_revision
             print(json.dumps({"event": "cpu_worker_ready" if CPU_WORKER else "gpu_ready", "id": session_id,

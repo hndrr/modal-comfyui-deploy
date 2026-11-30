@@ -178,7 +178,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
                 (source / item["filename"]).write_bytes(item["filename"].encode())
             with patch.object(runtime, "TEMP_ARCHIVE", self.root / "output/.split-temp"):
                 result = await self.run_job()
-        self.assertEqual(sequence, ["initializing", "result", "saving", "output", "result", "result_ready"])
+        self.assertEqual(sequence, ["result", "initializing", "saving", "output", "result", "result_ready"])
         self.assertEqual(result["status"], "completed", result)
         self.assertEqual(output, original)
         for item in expected["3d"]:
