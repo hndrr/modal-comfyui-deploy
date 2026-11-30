@@ -10,11 +10,11 @@ MCP から workflow を投入すると、gateway はインストール済みノ�
 
 | 実装 | 制御する範囲 | この構成での使いどころと制約 |
 | --- | --- | --- |
-| ComfyUI-NetSan | Python の socket 接続を拡張名・宛先ごとに記録する。監視が既定で有効。遮断は任意で、宛先の許可リストを持てる。 | 検証環境で通信元を調べる用途に合う。対象は同じ Python プロセス内のフックで、ネイティブコードや別プロセスの通信を網羅しない。[上流の実装と制約](https://github.com/retrodiffuse/ComfyUI-NetSan/tree/6bbc4dc1b788386923d8c0450ab3185baafb4c0b) |
+| ComfyUI-NetSan | Python の socket 接続を拡張名・宛先ごとに記録する。監視が既定で有効。遮断は任意で、宛先の許可リストを持てる。 | 検証環境で通信元を調べる用途に合う。フックが有効になるのは NetSan のロード後。先に読み込まれたノードの import 中の通信、ネイティブコードや別プロセスの通信は観測範囲外で、ログが空でも通信の有無は判断できない。[上流の実装と制約](https://github.com/retrodiffuse/ComfyUI-NetSan/tree/6bbc4dc1b788386923d8c0450ab3185baafb4c0b) |
 | ComfyUI 標準の起動フラグ | `--offline` はブラウザの CSP を制限し、Partner Nodes を無効にする。`--disable-partner-nodes` はそのノードのロードを止める。 | UI からの外部読み込みや公式 API の利用を止めたい場合に使える。サーバーの Python プロセスには別途ネットワーク制御が必要。[公式の起動フラグ](https://github.com/Comfy-Org/docs/blob/main/development/comfyui-server/startup-flags.mdx) |
 | nodesafe / ComfyGuard | nodesafe は導入前のノードを検査する。ComfyGuard はインストール済み環境を読み取り、設定と指摘事項をレポートにする。 | 導入前の選別や設定監査に使える。実行時の通信を強制的に止める機能は提供していない。[nodesafe](https://github.com/neuregex/nodesafe)・[ComfyGuard](https://github.com/joosthel/ComfyGuard) |
 | Modal Function | `block_network=True` がコンテナ単位で外向き通信を遮断する。`restrict_modal_access=True` は Modal リソースへのアクセスを制限する別の設定。 | 現行の Function 構成で、ネットワークを必要としない生成を隔離する候補。外部 API や初回自動ダウンロードを伴うノードはそのままでは動かない。[Restricted Functions](https://modal.com/docs/guide/restricted-access) |
-| Modal Sandbox | CIDR による許可と、TLS/443 のドメイン許可リスト（Beta）を提供する。ドメイン判定は TLS の SNI を使い、URL パスや本文は検査しない。部分許可時の DNS にも制約がある。 | 現行で固定する Modal SDK 1.6.4 の `App.function` に Sandbox のドメイン許可リスト引数はない。限定的な外部接続を認める実行先を別途用意する場合の候補。[Sandbox のネットワーク仕様](https://modal.com/docs/guide/sandbox-networking)・[SDK の Function 定義](https://github.com/modal-labs/modal-client/blob/cf154c11126e5f184c5a1a11d8c3604887247674/py/modal/app.py) |
+| Modal Sandbox | CIDR による許可と、TLS/443 のドメイン許可リスト（Beta）を提供する。ドメイン判定は TLS の SNI を使い、HTTP の `Host` ヘッダー・URL パス・本文は検査しない。共有 TLS エンドポイントではドメインフロンティングの余地があるため、HTTP の宛先まで制限する場合は Sidecar プロキシで検証する。部分許可時の DNS にも制約がある。 | 現行で固定する Modal SDK 1.6.4 の `App.function` に Sandbox のドメイン許可リスト引数はない。限定的な外部接続を認める実行先を別途用意する場合の候補。[Sandbox のネットワーク仕様](https://modal.com/docs/guide/sandbox-networking)・[SDK の Function 定義](https://github.com/modal-labs/modal-client/blob/cf154c11126e5f184c5a1a11d8c3604887247674/py/modal/app.py) |
 | Stripe Smokescreen | 認証済みのクライアントごとに HTTPS CONNECT の宛先を許可するプロキシ。 | 通信先が複数サービスにまたがる場合の候補。強制にはコンテナから直接インターネットに出る経路も閉じる必要がある。HTTPS プロキシだけではジョブごとの送信内容の承認を代替できない。[Smokescreen](https://github.com/stripe/smokescreen) |
 
 ## 次に検証する構成

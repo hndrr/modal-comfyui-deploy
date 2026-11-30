@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 import modal
@@ -14,12 +15,13 @@ from comfy_split.model_provenance import receipt_path
 app = modal.App("comfy-model-provenance")
 volume = modal.Volume.from_name("comfy-model")
 image = modal.Image.debian_slim(python_version="3.12").add_local_python_source("comfy_split")
+MODEL_ROOT = Path("/models")
 
 
-@app.function(image=image, volumes={"/models": volume.read_only()}, block_network=True,
+@app.function(image=image, volumes={MODEL_ROOT: volume.read_only()}, block_network=True,
               cpu=2, max_containers=4, timeout=7200)
-def hash_one(relative: str):
-    root = Path("/models").resolve(strict=True)
+def hash_one(relative: str, use_receipt: bool = True):
+    root = MODEL_ROOT.resolve(strict=True)
     path = root / relative
     if (Path(relative).is_absolute() or root not in path.parents or path.resolve(strict=True) != path or not path.is_file()
             or any(part.startswith(".") for part in path.relative_to(root).parts)):
@@ -27,12 +29,17 @@ def hash_one(relative: str):
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     row = {"path": relative, "sha256": digest, "size_bytes": path.stat().st_size}
-    receipt = receipt_path(root, relative, digest)
-    if receipt.is_symlink():
-        raise ValueError("Invalid model provenance receipt")
-    if receipt.exists():
-        record = json.loads(receipt.read_text())
-        row["receipt"] = {key: record[key] for key in ("repo_id", "revision", "filename")}
+    if use_receipt:
+        try:
+            receipt = receipt_path(root, relative, digest)
+            if not stat.S_ISREG(receipt.lstat().st_mode):
+                raise ValueError("Expected a regular receipt file")
+            record = json.loads(receipt.read_text())
+            row["receipt"] = {key: record[key] for key in ("repo_id", "revision", "filename")}
+        except FileNotFoundError:
+            pass  # Models installed without a receipt can still be inventoried.
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            row["error"] = f"Invalid model provenance receipt: {type(error).__name__}"
     return row
 
 
@@ -50,12 +57,13 @@ def compare(rows, sources):
     groups = defaultdict(list)
     for row in rows:
         recorded = row.pop("receipt", None)
-        source = sources.get(row["path"], recorded)
+        in_manifest = row["path"] in sources
         row["status"] = "error" if "error" in row else "unknown"
-        if "error" in row or source is None:
+        if "error" in row or (not in_manifest and recorded is None):
             continue
+        source = sources[row["path"]] if in_manifest else recorded
         row["source"] = source
-        row["basis"] = "manifest" if row["path"] in sources else "receipt"
+        row["basis"] = "manifest" if in_manifest else "receipt"
         if not (isinstance(source, dict) and all(isinstance(source.get(k), str)
                 and source[k] for k in ("repo_id", "revision", "filename"))
                 and re.fullmatch("[0-9a-f]{40}", source["revision"])):
@@ -102,7 +110,8 @@ def audit(output: str, inventory: str = "", sources: str = ""):
     if not isinstance(references, dict) or set(references) - set(paths):
         raise ValueError("Source manifest contains paths outside the selected inventory")
     rows = []
-    for path, row in zip(paths, hash_one.map(paths, return_exceptions=True), strict=True):
+    use_receipts = [path not in references for path in paths]
+    for path, row in zip(paths, hash_one.map(paths, use_receipts, return_exceptions=True), strict=True):
         if isinstance(row, Exception):
             row = {"path": path, "error": str(row)[:400]}
         rows.append(row)
