@@ -19,7 +19,7 @@ ValueError: I/O operation on closed file       ← 終了後のログ書き込�
 
 **影響**: 保存と API 応答で結果が分かれます。
 
-- **ノードの保存は成功します**。`custom_nodes` Volume に残り、次のアクセスで起動する新しいコンテナでも読み込まれます（実測で 39 ノードの読み込みを確認）
+- **ノードの保存は成功します**。`custom_nodes` Volume に残り、次のアクセスで起動する新しいコンテナでも読み込まれます。
 - **再起動 API は失敗を返します**。画面には再起動が失敗したように表示され、この API を叩く自動化クライアントはエラーとして扱います
 
 **回避**: 再起動後にページを再読み込みしてください。
@@ -30,15 +30,13 @@ ValueError: I/O operation on closed file       ← 終了後のログ書き込�
 
 `custom_nodes` は Volume なのでノード本体は残りますが、`pip install` された依存は `site-packages`（コンテナ内）に入るため、コンテナが入れ替わると消えます。
 
-実測では、コンテナ入れ替え後も KJNodes が正常に読み込まれました。Manager が起動時に依存を入れ直しているためと見られますが、**挙動は確認していません**。恒久的に使うノードは `comfyapp.py` の `NODES` に足してイメージへ焼く方が確実です。
+コンテナの再作成後も必要なノードは、`comfyapp.py` の `NODES` に追加して依存パッケージと一緒にイメージに組み込みます。
 
 ### SageAttention がブランチ追従で再現性がない
 
 `SAGEATTENTION_REF = "abi3_stable"` はブランチ名なので、`git clone --branch` はその時点の HEAD を引きます。torch は wheel URL で固定されているのに対し、SageAttention だけが動きます。
 
-そのため**同じコードでもビルドする日によって結果が変わります**。実際に一度、ブランチが進んだ先の実装がビルドできず（`USE_CUDA` 未定義）、対処が必要になりました。
-
-恒久対処は、動作確認できた commit SHA への固定です。今は動いているので急ぎではありません。
+上流ブランチが更新されると、同じコードでもビルド結果が変わります。再現性が必要な場合は、動作確認済みのコミット SHA に固定してください。
 
 ## 未検証
 
@@ -46,14 +44,14 @@ ValueError: I/O operation on closed file       ← 終了後のログ書き込�
 
 この 2 つはコンテナ内の `_build_launch_command()` で `os.environ` から読んでいます。`.env` はコンテナに送られない（送られるのは `comfyapp.py` 1 ファイルだけ）ため、**`.env` に `COMFYUI_SAGE_ATTENTION=off` と書いても既定の `on` のまま動いている**可能性があります。`COMFYUI_CLI_ARGS` も常に空として扱われている可能性があります。
 
-既定値と一致している限り表面化しないため、今まで問題になっていません。決着させるには次を実行し、`--use-sage-attention` が消えるかを見ます。`<COMFYUI_MODAL_ORIGIN>` は、デプロイ出力に表示される `ui` の Web URL に置き換えてください（パス・末尾の `/` なし）。
+`COMFYUI_SAGE_ATTENTION=off` が反映されているかは、デプロイ後の起動引数で確認できます。`<COMFYUI_MODAL_ORIGIN>` は、デプロイ出力に表示される `ui` の Web URL に置き換えてください（パス・末尾の `/` なし）。
 
 ```bash
 COMFYUI_SAGE_ATTENTION=off ./scripts/modal.sh deploy comfyapp.py
 curl -s "<COMFYUI_MODAL_ORIGIN>/system_stats" | grep -o '"argv":[^]]*]'
 ```
 
-消えれば推測は誤り、残っていれば届いていません。修正すると**挙動が変わる**（`off` にしていた人は本当に無効になる）ため、確認してから直す方針です。
+設定が反映されると、`argv` から `--use-sage-attention` が消えます。
 
 ### `COMFYUI_CLI_ARGS` でディレクトリを差し替えると永続化が壊れる
 

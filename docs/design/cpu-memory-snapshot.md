@@ -1,7 +1,5 @@
 # ComfyUI CPU Memory Snapshotsの検証
 
-2026-09-20、運用サーバーとは別のModalアプリで検証した。**GeminiToolsを含むComfyUIの初期化済み状態を保存し、完全停止後の別コンテナへ復元できた。** 下記は独立した検証の記録。後続の本体実装は次節に記載する。
-
 ## 本体への組み込み
 
 `splitapp.py`のCPU専用イメージで`enable_memory_snapshot=True`を指定する。モジュールの読み込み時に`comfy_split.cpu_snapshot.prepare()`がComfyUIだけを起動し、従来の`ui()` ASGIファクトリーから復元後の処理を開始する。関数名・公開URL・Proxy認証・自動停止の設定を維持し、GPUワーカーのイメージでは事前起動しない。
@@ -24,43 +22,7 @@ MODAL_PROFILE="<MODAL_PROFILE>" .venv/bin/python scripts/verify_cpu_snapshot.py 
 
 本体への反映記録は Git 管理外の `docs/validation/<検証日>/cpu-memory-snapshot-deploy/` に保存する。
 
-### 本体での確認結果
-
-2026-09-20の実機確認では、Snapshotの新規作成を伴う起動は54.16〜104.30秒、保存済みSnapshotから準備完了までは**12.24秒**だった。共有Volumeの再読込・Gatewayの復旧まで含むため、前段の隔離試験の4〜5秒とは計測条件が異なる。全API確認が終わるまでの時間とは区別する。
-
-生成後に保存済みSnapshotを別コンテナへ復元し、最新の履歴と素材一覧を取得できました。ノード1352件・拡張161件、WebSocket、内部復元ルートが公開されないことも確認しています。
-
-## 結果
-
-リクエスト送信から、ComfyUIのAPI・WebSocketの確認結果が返るまでの実測値。
-
-| 条件 | 所要時間 |
-| --- | ---: |
-| Snapshotなし・1回目 | 187.48秒 |
-| Snapshotなし・2回目 | 47.32秒 |
-| Snapshotの新規作成を伴う起動 | 76.24秒、47.60秒、61.03秒 |
-| 保存済みSnapshotからの復元・1回目 | **5.39秒** |
-| 保存済みSnapshotからの復元・2回目 | **3.89秒** |
-
-通常起動のComfyUI初期化部分は181.78秒／40.80秒だった。Volumeのファイル読み込み等によるばらつきがあるため、この少数の測定から平均や保証値は示さない。
-
-各起動の間にrunners・backlogが0になるまで待ち、全7回が異なるコンテナであることを確認した。Snapshotの復元2回では、以前の初期化IDが新しいコンテナIDへ引き継がれ、復元後のIDだけが新しくなった。Modalのログにも新規作成を伴わない`Restoring Function from memory snapshot.`が記録された。稼働中コンテナの再利用による高速化ではない。
-
-Modalは実行先のワーカーの種類ごとにSnapshotを作成するため、初回の数回は新規作成が発生し得る。この試験でも3回の新規作成を観測した。コード・設定の再デプロイ時にも再作成が必要になる。[Modalの仕様](https://modal.com/docs/guide/memory-snapshots)
-
-## 動作確認
-
-全7回で、以下の確認が成功した。
-
-- `/object_info`の1352ノードが揃い、すべての入出力定義のSHA-256が一致した。
-- カスタムノードのimport失敗がなく、拡張JSは161件だった。
-- ComfyUIのHTMLとメタデータAPIが応答した。
-- 復元後に作った新しいクライアントIDでWebSocketへ接続し、そのIDに対応するstatusイベントを受信した。
-- CPUでの生成禁止ガードが有効で、実行キュー・待機キューは空だった。
-
-ブラウザの画面操作、H3の実GPU生成、外部プロバイダー呼び出し、外部エージェントの実行は対象外。これはCPU版ComfyUIの起動と復元の検証であり、GPUモデルの読み込み時間を測ったものではない。
-
-## 構成
+## 検証用アプリの構成
 
 検証コードは[scripts/probe_cpu_snapshot.py](../../scripts/probe_cpu_snapshot.py)。
 
@@ -70,11 +32,11 @@ Modalは実行先のワーカーの種類ごとにSnapshotを作成するため�
 - CPU 2、メモリ8192 MiB、GPUなし、min_containers 0、max_containers 1。
 - 既存の環境Volumeを読み取り専用でマウント。モデル・入力・出力・ジョブ状態の共有Volumeはマウントしていない。
 - user・DB・出力は一時コンテナ内。外向き通信は遮断、APIキー等のSecretは未指定、公開HTTPエンドポイントなし。
-- `ComfyProcess.start(..., cpu=True)`で、運用時と同じComfyUI子プロセス・venv・ノード群を起動した。
-- `@modal.enter(snap=True)`で起動完了を待ち、ComfyUIを稼働させたまま保存。`snap=False`で復元後の識別子を作成した。
+- `ComfyProcess.start(..., cpu=True)`で、運用時と同じComfyUI子プロセス・venv・ノード群を起動する。
+- `@modal.enter(snap=True)`で起動完了を待ち、ComfyUIを稼働させたまま保存。`snap=False`で復元後の識別子を作成する。
 - Gateway／Controller／ジョブdispatcherは起動していないため、保存された古いジョブを再実行する経路がない。
 
-通信遮断に伴うManager/OpenRouterのカタログ取得失敗は想定内。ノードの読み込みとメタデータ応答は成功した。ネットワーク接続・共有モデル一覧等の条件が運用と異なるため、運用画面が必ず同じ秒数で開くことを保証する結果ではない。
+検証用アプリは外向き通信を遮断するため、Manager や OpenRouter の外部カタログ取得は失敗することがある。
 
 ## 再現方法
 
