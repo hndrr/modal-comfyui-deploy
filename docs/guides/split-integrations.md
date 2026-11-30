@@ -106,7 +106,7 @@ GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のロー
   --expected-sha256 7ab1f8107d1a1bffd7b12cf01cf42c06f9f22eb4d61c24d4a621ef7ee06dfd68
 ```
 
-メインモデルの取得処理が終了してから、不足する約63 GBの補助ファイルを追加します。
+メインモデルの取得処理が終了してから、不足する約62 GBの補助ファイルを追加します。
 
 ```bash
 ./scripts/modal.sh run preserve_model.py::preserve_magi2_assets
@@ -117,10 +117,10 @@ GPUはRTX PRO 6000（96 GB）を指定します。自動選択も通常のロー
 保存先:
 
 - `/models/diffusion_models/magi2_preview_nvfp4_comfy.safetensors`
-- `/models/vae/Wan2.2_VAE.pth`
+- `/models/vae/wan2.2_vae.safetensors`（Comfy-Org 配布版）
 - `/models/magi2/text_encoder/`
 - `/models/magi2/stable-audio-open-1.0/`
 
 ### 最初の生成
 
-上流の `workflows/magi2_model_api.json` を利用し、両方の `MAGI2TextEncode` の `text_encoder_device` を `gpu (low RAM)` に変更します。最初は480×272、8 steps、Euler、batch size 1で音声付き動画を検証します。GPU指定は `RTX-PRO-6000` とし、ノードの読み込みと動画出力の両方が成功するまで動作確認済みとはしません。GPU実行時は、既存の設定がなければPyTorchのexpandable segmentsを有効にします。
+上流の `workflows/magi2_model_api.json` を利用し、`VAELoader` で `wan2.2_vae.safetensors` を選びます。両方の `MAGI2TextEncode` の `text_encoder_device` を `gpu (low RAM)` に変更します。最初は480×272、8 steps、Euler、batch size 1で音声付き動画を検証します。GPU指定は `RTX-PRO-6000` とし、ノードの読み込みと動画出力の両方が成功するまで動作確認済みとはしません。GPU実行時は、既存の設定がなければPyTorchのexpandable segmentsを有効にします。

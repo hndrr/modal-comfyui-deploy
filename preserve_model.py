@@ -316,8 +316,8 @@ MAGI2_RELEASES = (
         ("stable-audio-open-1.0/model.safetensors", "magi2/stable-audio-open-1.0/model.safetensors"),
         ("stable-audio-open-1.0/model_config.json", "magi2/stable-audio-open-1.0/model_config.json"),
     ]),
-    ("colinb83/MAGI-2-preview-NVFP4", "484ae6050a15ccf6f48163762c0d6466a1c342bc", [
-        ("comfyui/vae/Wan2.2_VAE.pth", "vae/Wan2.2_VAE.pth"),
+    ("Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "5df3a4a3ed0628002308022198249dbbbd045d09", [
+        ("split_files/vae/wan2.2_vae.safetensors", "vae/wan2.2_vae.safetensors"),
     ]),
 )
 
@@ -338,7 +338,7 @@ def _magi2_verify(path, info):
             digest, expected = h.hexdigest(), info.blob_id
     if digest != expected:
         raise ValueError(f"MAGI-2 checksum mismatch: {path.name}")
-    if path.suffix in {".safetensors", ".pth"} or path.name == "tokenizer_config.json":
+    if path.suffix == ".safetensors" or path.name == "tokenizer_config.json":
         require_clean(path)
     elif path.suffix == ".json":
         json.loads(path.read_text())

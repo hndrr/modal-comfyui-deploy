@@ -146,9 +146,9 @@ class Magi2AssetTests(unittest.TestCase):
 
     def test_rejected_scan_and_invalid_json_do_not_publish(self):
         self.scan.side_effect = ValueError("scan rejected")
-        for name, error in (("vae.pth", ValueError), ("config.json", json.JSONDecodeError)):
+        for name, error in (("vae.safetensors", ValueError), ("config.json", json.JSONDecodeError)):
             with self.subTest(name=name):
-                dest = self.asset(name, b"invalid", lfs=name.endswith(".pth"))
+                dest = self.asset(name, b"invalid", lfs=name.endswith(".safetensors"))
                 with self.assertRaises(error):
                     preserve_model.preserve_magi2_assets.local()
                 self.assertFalse(dest.exists())
