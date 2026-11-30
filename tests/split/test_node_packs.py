@@ -29,6 +29,7 @@ class ManagedRepositoryTests(unittest.TestCase):
         (self.source / "venv/bin/python").symlink_to(sys.executable)
         (self.source / "venv/bin/pip").write_text(f"#!{self.source}/venv/bin/python\n")
         write_json(self.source / "catalog.json", {"objects": {"GPUOnly": {}}})
+        self.node_scan = self.enterContext(patch.object(node_packs, "require_clean_node"))
         self.run = subprocess.run
         self.remotes = {}
         for repo in node_packs.REPOSITORIES:
@@ -227,6 +228,13 @@ class ManagedRepositoryTests(unittest.TestCase):
         self.assertFalse((self.source / node_packs.DIRECTORY).exists())
         self.assertEqual((self.source / "venv/bin/pip").read_text(),
                          f"#!{self.source}/venv/bin/python\n")
+
+    def test_rejected_checkout_stops_before_environment_creation_and_pip(self):
+        self.node_scan.side_effect = ValueError("node scan rejected")
+        with self.assertRaisesRegex(ValueError, "node scan rejected"):
+            node_packs.prepare_environment("base")
+        self.assertEqual(list(self.environments.iterdir()), [self.source])
+        self.assertFalse(any("pip" in command for command, _ in self.calls))
 
     def test_manager_candidate_retains_node_pack_snapshot(self):
         version = node_packs.prepare_environment("base")

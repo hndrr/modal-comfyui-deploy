@@ -6,6 +6,8 @@ import mimetypes
 import os
 import shutil
 import tempfile
+from contextlib import suppress
+from uuid import uuid4
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -318,6 +320,28 @@ class AssetManager:
             )
 
         target_volume = self._volume(volume)
+        if volume == MODEL_VOLUME:
+            # Only staged bytes cross the network. The CPU publishes that exact
+            # batch after every file passes, also for the locally running GUI.
+            from preserve_model import download_app, publish_model_uploads
+
+            upload_id = str(uuid4())
+            stage = f".split-model-uploads/{upload_id}"
+            with target_volume.batch_upload() as batch:
+                for local_file in local_files:
+                    batch.put_file(local_file, f"{stage}/{local_file.name}")
+            try:
+                if os.environ.get("COMFY_ASSET_MOUNT_ROOT"):
+                    modal.Function.from_name("comfy-split-guis", "publish_model_uploads").remote(
+                        upload_id, remote_paths, overwrite)
+                else:
+                    with download_app.run():
+                        publish_model_uploads.remote(upload_id, remote_paths, overwrite)
+            finally:
+                with suppress(FileNotFoundError):  # published files can leave an empty Volume directory
+                    target_volume.remove_file(stage, recursive=True)
+            return remote_paths
+
         with target_volume.batch_upload(force=overwrite) as batch:
             for local_file, remote_path in zip(local_files, remote_paths, strict=True):
                 batch.put_file(local_file, remote_path)
@@ -337,6 +361,8 @@ class AssetManager:
         destination = normalize_volume_path(destination_path, allow_root=False)
         if source_volume == destination_volume and source == destination:
             raise ValueError("Source and destination are the same.")
+        if source_volume == MODEL_VOLUME and source.split("/")[0].startswith("."):
+            raise ValueError("Cannot move private model staging or trash")
         if destination_volume == MODEL_VOLUME:
             validate_model_destination(destination)
         if source_volume != destination_volume and {

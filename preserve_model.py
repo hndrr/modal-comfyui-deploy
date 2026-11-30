@@ -7,11 +7,14 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import threading
 import time
 from typing import Any, Final, Optional
 
 import modal
+
+from comfy_split.artifact_scan import require_clean, scanner_image
 
 try:
     from dotenv import dotenv_values, load_dotenv
@@ -69,9 +72,10 @@ COMFY_MODEL_SUBDIRS = {
 
 # define dependencies for downloading model
 download_image = (
-    modal.Image.debian_slim()
-    .pip_install("huggingface_hub[hf_transfer]")  # install fast Rust download client
-    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})  # and enable it
+    scanner_image(modal.Image.debian_slim(python_version="3.12"))
+    .pip_install("huggingface_hub[hf_transfer]==0.35.1")  # install fast Rust download client
+    .env({"HF_HUB_ENABLE_HF_TRANSFER": "1"})
+    .add_local_python_source("comfy_split")
 )
 app = modal.App("preserve-model")
 # Share the download job with the split GUIs without deploying the standalone web route.
@@ -257,10 +261,20 @@ def preserve_model(
         if expected_sha256:
             report("verifying", destination=destination_path.as_posix())
             verify_sha256(downloaded_path, expected_sha256)
-        if downloaded_path.resolve() != destination_path.resolve():
+        # HF may return a cache blob or symlink with no file extension. Scan the
+        # exact named copy on the model mount before replacing a previous model.
+        stage = MODEL_DIR / ".split-mcp-downloads"
+        if stage.is_symlink():
+            raise ValueError("Invalid model staging directory")
+        stage.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=stage) as temp:
+            staged = Path(temp) / destination_path.name
             report("copying", destination=destination_path.as_posix())
-            shutil.copy2(downloaded_path, destination_path)
-            downloaded_path = destination_path
+            shutil.copy2(downloaded_path, staged)
+            report("scanning", destination=destination_path.as_posix())
+            scan = require_clean(staged)
+            os.replace(staged, destination_path)
+        downloaded_path = destination_path
         # modal run can stop the app as soon as this function returns. Wait for
         # the shared Volume to persist the complete file before reporting success.
         report("committing", destination=destination_path.as_posix())
@@ -276,12 +290,46 @@ def preserve_model(
         )
         return {
             "destination": destination_path.as_posix(),
+            "scan": scan,
             "size_bytes": file_stat.st_size,
             "completed_at": completed_at,
         }
     except Exception as exc:
         report("error", message=f"{type(exc).__name__}: {exc}")
         raise
+
+
+@download_app.function(image=download_image, volumes={"/models": volume}, timeout=86400, max_containers=1)
+def publish_model_uploads(upload_id: str, paths: list[str], overwrite: bool):
+    from uuid import UUID
+    from comfy_split.model_files import reserve
+
+    if str(UUID(upload_id)) != upload_id:
+        raise ValueError("Invalid model upload ID")
+    volume.reload()
+    root = MODEL_DIR.resolve()
+    stage = root / ".split-model-uploads" / upload_id
+    if stage.resolve(strict=True) != stage:
+        raise ValueError("Invalid upload staging directory")
+    pairs = []
+    for relative in paths:
+        target = root / relative
+        parts = Path(relative).parts
+        if (len(parts) < 2 or parts[0] not in COMFY_MODEL_SUBDIRS or ".." in parts
+                or target.resolve() != target):
+            raise ValueError("Invalid model destination")
+        if not overwrite and os.path.lexists(target):
+            raise FileExistsError(relative)
+        source = stage / target.name
+        require_clean(source)
+        pairs.append((source, target))
+    for source, target in pairs:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if overwrite:
+            os.replace(source, target)
+        else:
+            reserve(target, source)
+    volume.commit()
 
 
 app.include(download_app)
@@ -418,6 +466,7 @@ def gui_image(extra_env: dict[str, str] | None = None):
                 PRESERVE_WEB_FUNCTION_TIMEOUT_ENV: str(FUNCTION_TIMEOUT),
             }
         )
+        .add_local_python_source("comfy_split")
         .add_local_file(
             Path(__file__).as_posix(),
             f"{REMOTE_SOURCE_DIR}/preserve_model.py",

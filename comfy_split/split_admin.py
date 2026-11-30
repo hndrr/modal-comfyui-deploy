@@ -171,6 +171,9 @@ async def poll(c, row):
                 row["result"] = await download_result(row["_call"])
             except TimeoutError:
                 return receipt(row)
+            except ValueError as exc:
+                row.update(status="failed", error=str(exc)[:1000] if str(exc).startswith("Model scan ")
+                           else "Model import failed; check the repository, filename, checksum and destination.")
             except Exception:
                 row.update(
                     status="failed",

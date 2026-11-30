@@ -4,11 +4,31 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import preserve_model
 
 
 class DownloadPersistenceTests(unittest.TestCase):
+    def test_batch_rejection_leaves_every_previous_model_in_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upload_id = str(uuid4())
+            staged = root / ".split-model-uploads" / upload_id
+            staged.mkdir(parents=True)
+            (root / "loras").mkdir()
+            paths = ["loras/first.gguf", "loras/second.gguf"]
+            for path in paths:
+                (staged / Path(path).name).write_bytes(b"new")
+                (root / path).write_bytes(b"previous")
+            volume = Mock()
+            with (patch.object(preserve_model, "MODEL_DIR", root), patch.object(preserve_model, "volume", volume),
+                  patch.object(preserve_model, "require_clean", side_effect=[{}, ValueError("scan rejected")])):
+                with self.assertRaisesRegex(ValueError, "scan rejected"):
+                    preserve_model.publish_model_uploads.local(upload_id, paths, overwrite=True)
+            volume.commit.assert_not_called()
+            self.assertEqual([(root / path).read_bytes() for path in paths], [b"previous"] * 2)
+
     def test_success_is_reported_only_after_the_volume_commit(self):
         self.run_download(commit_error=None)
 
@@ -42,6 +62,7 @@ class DownloadPersistenceTests(unittest.TestCase):
                 patch.object(preserve_model, "MODEL_DIR", root / "models"),
                 patch.object(preserve_model, "volume", SimpleNamespace(commit=commit)),
                 patch.object(preserve_model, "_prune_progress"),
+                patch.object(preserve_model, "require_clean", return_value={"verdict": "CLEAN"}),
                 patch.object(preserve_model, "_remote_file_size", return_value=14),
                 patch.object(preserve_model, "_publish_progress", side_effect=publish),
             ):

@@ -7,6 +7,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from comfy_split.artifact_scan import require_clean
+
 CATEGORIES = frozenset(
     "checkpoints diffusion_models loras text_encoders audio_encoders clip clip_vision controlnet vae embeddings latent_upscale_models upscale_models detection".split()
 )
@@ -160,11 +162,13 @@ def download(root, repo, file, category, revision="main", sha256=None):
         with src.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
         checked(sha256 is None or digest == sha256, "Model checksum mismatch")
+        scan = require_clean(src)
         reserve(dest, src)
     return {
         "path": path,
         "size_bytes": dest.stat().st_size,
         "version": digest,
         "revision": commit,
+        "scan": scan,
         "sha256": digest,
     }

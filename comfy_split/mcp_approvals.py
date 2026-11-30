@@ -110,6 +110,8 @@ async def submit(c, body, key):
     prepared = c.prepare_prompt(copy.deepcopy(body))
     graph = prepared["prompt"]
     definitions = json.loads((await c.objects("/object_info", graph=graph)).body)
+    from comfy_split.workflow_scan import check_declared_inputs
+    check_declared_inputs({node["class_type"] for node in graph.values()}, definitions)
     graph = prepared["prompt"] = policy.executable_graph(graph, definitions)
     calls, loaders = policy.plan(graph, definitions)
     if not calls:
