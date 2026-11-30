@@ -1,6 +1,8 @@
 # ComfyUI Split で MAGI-2 の音声付き動画を生成する
 
-[CPU/GPU 分離構成（Split）](comfyui-split.md)で MAGI-2 Native を使う手順です。最初の生成には RTX PRO 6000 を使います。モデルの保存容量は、メインモデルが約72 GB、テキストエンコーダー・音声モデル・VAE などの補助ファイルが合計約62 GBです。
+[CPU/GPU 分離構成（Split）](comfyui-split.md)での MAGI-2 の動画生成は、外部の ComfyUI カスタムノード [Colnb83/comfyui-magi2-native](https://github.com/Colnb83/comfyui-magi2-native) に依存します。`SPLIT_NODE_PACKS` に `magi2` を追加すると、Split はこのリポジトリから[拡張カタログ](../../comfy_split/extension_catalog.toml)に固定したコミットを取得し、ノードを読み込みます。
+
+最初の生成には RTX PRO 6000 を使います。モデルの保存容量は、メインモデルが約72 GB、テキストエンコーダー・音声モデル・VAE などの補助ファイルが合計約62 GBです。
 
 ## 1. ノードを有効にする
 
