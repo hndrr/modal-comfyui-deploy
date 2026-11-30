@@ -10,8 +10,10 @@ from comfy_split.artifact_scan import require_clean
 from comfy_split.node_scan import require_clean_node
 from comfy_split.storage import MOUNTS
 
+REVIEWED_MANAGERS = ("4.2.2", "4.3", "4.4", "4.4.1", "4.4.2", "4.4.3")
 
-def checked_extract(extract):
+
+def checked_extract(extract, *, native_cleanup=False):
     """Manager uses the same extractor for new packages, switches and deferred updates."""
     def checked(archive, destination):
         dest = Path(destination).resolve()
@@ -29,6 +31,8 @@ def checked_extract(extract):
                 shutil.copytree(temp, dest, dirs_exist_ok=True)
                 return names
         except Exception:
+            if native_cleanup:
+                raise
             # A rejected extraction skips Manager's normal post-extraction cleanup.
             archive = Path(archive)
             if archive.match("CNR_temp_*.zip"):
@@ -40,7 +44,7 @@ def checked_extract(extract):
 
 
 @contextmanager
-def checked_checkout(path):
+def checked_checkout(path, *, scanned_by_extractor=False):
     """Give Manager a checkout it can modify without activating unchecked code."""
     dest = Path(path).resolve()
     with tempfile.TemporaryDirectory(dir=dest.parent.parent) as directory:
@@ -49,7 +53,8 @@ def checked_checkout(path):
         if dest.exists():
             shutil.copytree(dest, source, symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
         yield str(source)
-        require_clean_node(source)
+        if not scanned_by_extractor:
+            require_clean_node(source)
         if dest.exists():
             dest.rename(previous)
         try:
@@ -60,11 +65,24 @@ def checked_checkout(path):
             raise
 
 
+def checked_switch(switch):
+    """Newer Managers remove obsolete files before calling the checked extractor."""
+    @wraps(switch)
+    def checked(archive, destination):
+        with checked_checkout(destination, scanned_by_extractor=True) as staged:
+            names = switch(archive, staged)
+            if names is None:
+                raise ValueError("Manager could not extract registry update")
+        return names
+    return checked
+
+
 def scan_installed_node(path):
     for cache in Path(path).rglob("__pycache__"):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
     require_clean_node(path)
+    return path
 
 
 def checked_model_install(install):
@@ -115,13 +133,15 @@ def checked_model_install(install):
     return checked
 
 
-def patch_manager(root, *, startup=False):
+def patch_manager(root, *, startup=False, allow_unreviewed=False):
     """Fail the build if the pinned wheel changes any of these integration points."""
     from importlib.metadata import distributions
 
     dist, = (d for d in distributions(path=[str(root)]) if d.metadata["Name"].replace("-", "_") == "comfyui_manager")
-    if dist.version != "4.2.2":
-        raise RuntimeError(f"Review Split scan integration for Manager {dist.version}")
+    # Manager's install queue is private. Review new releases for alternate
+    # install routes even when all existing hook locations still match.
+    if dist.version not in REVIEWED_MANAGERS and not allow_unreviewed:
+        raise RuntimeError(f"Unreviewed ComfyUI-Manager {dist.version}. See docs/design/split-malware-checks.md")
     package = root / "comfyui_manager"
 
     def edit(relative, changes):
@@ -129,7 +149,7 @@ def patch_manager(root, *, startup=False):
         code = file.read_text()
         for old, new in changes:
             if code.count(old) != 1:
-                raise RuntimeError(f"Manager scan hook changed in {relative}: {old[:65]}")
+                raise RuntimeError(f"Manager {dist.version}: scan hook changed in {relative}: {old[:65]}")
             code = code.replace(old, new)
         compile(code, str(file), "exec")
         file.write_text(code)
@@ -146,9 +166,13 @@ def patch_manager(root, *, startup=False):
         ])
         return
 
-    edit("common/manager_util.py", [
-        ("def extract_package_as_zip(", "from comfy_split.manager_scan import checked_extract\n\n@checked_extract\ndef extract_package_as_zip("),
-    ])
+    has_switch = "\ndef switch_package_files(" in (package / "common/manager_util.py").read_text()
+    changes = [("def extract_package_as_zip(", "from functools import partial\n"
+                "from comfy_split import manager_scan as scan\n\n"
+                f"@partial(scan.checked_extract, native_cleanup={has_switch})\ndef extract_package_as_zip(")]
+    if has_switch:
+        changes.append(("def switch_package_files(", "@scan.checked_switch\ndef switch_package_files("))
+    edit("common/manager_util.py", changes)
     # Keep the original Git calls (including their options), version resolution,
     # activation and dependency handling. Only the mutable checkout is staged.
     edit("glob/manager_core.py", [
@@ -159,10 +183,9 @@ def patch_manager(root, *, startup=False):
          "            if commit_hash != remote_commit_hash:\n                with scan.checked_checkout(repo_path) as staged:\n                    git_pull(staged)"),
         ('                if not switch_to_default_branch(repo):\n                    return result.fail(f"Failed to switch to default branch: {repo_path}")',
          '                with scan.checked_checkout(repo_path) as staged, open_repo(staged) as checkout:\n                    if not switch_to_default_branch(checkout):\n                        raise ValueError("Failed to switch to default branch")'),
-        ("        shutil.move(from_path, to_path)\n\n        # update cache",
-         "        scan.scan_installed_node(from_path)\n        shutil.move(from_path, to_path)\n\n        # update cache"),
-        ("        self.execute_install_script(node_id, info[1],",
-         "        scan.scan_installed_node(info[1])\n        self.execute_install_script(node_id, info[1],"),
+        ("shutil.move(from_path, to_path)", "shutil.move(scan.scan_installed_node(from_path), to_path)"),
+        ("self.execute_install_script(node_id, info[1],",
+         "self.execute_install_script(node_id, scan.scan_installed_node(info[1]),"),
     ])
 
     edit("glob/manager_server.py", [
@@ -171,6 +194,7 @@ def patch_manager(root, *, startup=False):
          "    @checked_model_install\n    async def do_install_model(params: ModelMetadata, stage) -> str:"),
         ("model_path = model_utils.get_model_path(json_data)", "model_path = stage(model_utils.get_model_path(json_data))"),
         ("model_dir = model_utils.get_model_dir(json_data, True)", "model_dir = os.path.dirname(model_path)"),
+        # The node-install queue normally hides scan errors behind a generic failure.
         ('        except Exception:\n            traceback.print_exc()\n            return "Installation failed"',
          '        except ValueError as error:\n            return str(error)\n        except Exception:\n            traceback.print_exc()\n            return "Installation failed"'),
     ])
