@@ -359,6 +359,14 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(res.status, 409)
             forward.assert_not_awaited()
 
+    async def test_invalid_node_types_are_rejected_before_schema_lookup(self):
+        with patch.object(self.control, "objects") as lookup:
+            for name in (".", ".."):
+                draft = await self.client.post("/api/userdata/workflows%2Ftest.json", json={"nodes": [{"type": name}]})
+                prompt = await self.client.post("/prompt", json={"prompt": {"1": {"class_type": name, "inputs": {}}}})
+                self.assertEqual((draft.status, prompt.status), (409, 409))
+            lookup.assert_not_awaited()
+
     async def test_parallel_tabs_serialize_durable_acceptance(self):
         responses = await asyncio.gather(*[
             self.client.post("/prompt", json={"prompt": {"1": {"class_type": "Test", "inputs": {}}}})

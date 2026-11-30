@@ -45,8 +45,8 @@ def inspect_graph(graph, *, editor=False):
             if not isinstance(node, dict):
                 raise ValueError("Invalid workflow node")
             name = node.get("type" if ui else "class_type")
-            if not isinstance(name, str) or not name or len(name) > 256:
-                raise ValueError("Missing workflow node type")
+            if not isinstance(name, str) or name in {"", ".", ".."} or len(name) > 256:
+                raise ValueError("Invalid workflow node type")
             inputs = node.get("inputs", [] if ui else {})
             if ui and isinstance(inputs, list):
                 keys = [v.get("name") for v in inputs if isinstance(v, dict)]

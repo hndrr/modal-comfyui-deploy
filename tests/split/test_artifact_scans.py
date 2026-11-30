@@ -14,7 +14,11 @@ from comfy_split.artifact_scan import scan_model
 class ArtifactScanTests(unittest.TestCase):
     def test_native_model_queue_failure_keeps_partial_download_private(self):
         with tempfile.TemporaryDirectory() as directory:
-            dest = Path(directory) / "loras" / "model.gguf"
+            mount = Path(directory) / "mounted-models"
+            models = Path(directory) / "models"
+            models.mkdir()
+            mount.symlink_to(models, target_is_directory=True)
+            dest = mount / "loras" / "model.gguf"
             dest.parent.mkdir()
             dest.write_bytes(b"previous")
             results = SimpleNamespace(OperationResult=SimpleNamespace(success=SimpleNamespace(value="success")))
@@ -26,14 +30,14 @@ class ArtifactScanTests(unittest.TestCase):
                     raise RuntimeError("transfer interrupted")
                 return "native download failed"
 
-            with (patch.dict(manager_scan.MOUNTS, models=directory),
+            with (patch.dict(manager_scan.MOUNTS, models=str(mount)),
                   patch.dict("sys.modules", {"comfyui_manager.data_models": results}),
                   patch.object(manager_scan, "require_clean") as scanner):
                 self.assertEqual(asyncio.run(native_download(None)), "native download failed")
                 self.assertIn("transfer interrupted", asyncio.run(native_download("raise")))
             scanner.assert_not_called()
             self.assertEqual(dest.read_bytes(), b"previous")
-            self.assertEqual(list((Path(directory) / ".split-mcp-downloads").iterdir()), [])
+            self.assertEqual(list((models / ".split-mcp-downloads").iterdir()), [])
 
     def test_compiled_only_node_is_rejected_before_running_source_rules(self):
         with tempfile.TemporaryDirectory() as directory:

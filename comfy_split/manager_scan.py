@@ -109,7 +109,7 @@ def checked_model_install(install):
                 nonlocal dest, staged
                 if path is None:
                     return None
-                root = Path(MOUNTS["models"])
+                root = Path(MOUNTS["models"]).resolve()
                 dest = Path(path).resolve()
                 holding = root / ".split-mcp-downloads"
                 if root not in dest.parents or holding in dest.parents or holding.is_symlink():
