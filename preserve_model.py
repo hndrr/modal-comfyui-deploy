@@ -299,6 +299,98 @@ def preserve_model(
         raise
 
 
+
+# Fixed upstream releases and paths for the native MAGI-2 model workflow.
+# This is a local operator command, not a new remote MCP import capability.
+MAGI2_RELEASES = (
+    ("sand-ai/MAGI-2-preview", "2dea51b64db47ee5b4402d36fd90829a0c58913b", [
+        *[(f"text_encoder/model.safetensors-{i:05d}-of-00011.safetensors",
+           f"magi2/text_encoder/model.safetensors-{i:05d}-of-00011.safetensors")
+          for i in range(1, 12)],
+        *[(f"text_encoder/{name}", f"magi2/text_encoder/{name}") for name in (
+            "config.json", "generation_config.json", "merges.txt",
+            "model.safetensors.index.json", "preprocessor_config.json",
+            "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json",
+            "vocab.json",
+        )],
+        ("stable-audio-open-1.0/model.safetensors", "magi2/stable-audio-open-1.0/model.safetensors"),
+        ("stable-audio-open-1.0/model_config.json", "magi2/stable-audio-open-1.0/model_config.json"),
+    ]),
+    ("colinb83/MAGI-2-preview-NVFP4", "484ae6050a15ccf6f48163762c0d6466a1c342bc", [
+        ("comfyui/vae/Wan2.2_VAE.pth", "vae/Wan2.2_VAE.pth"),
+    ]),
+)
+
+
+def _magi2_verify(path, info):
+    # LFS stores the file SHA-256; small configuration files use Git blob SHA-1.
+    if path.is_symlink() or not path.is_file() or path.stat().st_size != info.size:
+        raise ValueError(f"Invalid MAGI-2 artifact: {path.name}")
+    with path.open("rb") as stream:
+        if info.lfs:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            expected = info.lfs.sha256
+        else:
+            h = hashlib.sha1(usedforsecurity=False)
+            h.update(f"blob {info.size}\0".encode())
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(chunk)
+            digest, expected = h.hexdigest(), info.blob_id
+    if digest != expected:
+        raise ValueError(f"MAGI-2 checksum mismatch: {path.name}")
+
+
+@download_app.function(
+    image=download_image,
+    volumes={MODEL_DIR.as_posix(): volume},
+    timeout=86400,
+    max_containers=1,
+    secrets=[modal.Secret.from_name("huggingface-secret")],
+)
+def preserve_magi2_assets():
+    """Install missing auxiliary files without flattening directories or overwriting models."""
+    import json
+
+    from huggingface_hub import HfApi, hf_hub_download
+    from comfy_split.model_files import reserve
+
+    volume.reload()
+    stage = MODEL_DIR / ".split-mcp-downloads"
+    if stage.is_symlink():
+        raise ValueError("Invalid model staging directory")
+    stage.mkdir(exist_ok=True)
+    saved = []
+    for repo, revision, files in MAGI2_RELEASES:
+        metadata = {item.path: item for item in HfApi().get_paths_info(
+            repo, [source for source, _ in files], revision=revision, expand=True)}
+        if set(metadata) != {source for source, _ in files}:
+            raise ValueError(f"Missing pinned files from {repo}")
+        for source, relative in files:
+            dest = MODEL_DIR
+            for part in Path(relative).parts:
+                dest = dest / part
+                if dest.is_symlink():
+                    raise ValueError(f"Symlink in MAGI-2 destination: {relative}")
+            if dest.exists():
+                _magi2_verify(dest, metadata[source])
+                print(f"Already present: {relative}", flush=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            print(f"Downloading: {source}", flush=True)
+            with tempfile.TemporaryDirectory(dir=stage) as temp:
+                path = Path(hf_hub_download(repo, source, revision=revision, local_dir=temp))
+                _magi2_verify(path, metadata[source])
+                if path.suffix in {".safetensors", ".pth"} or path.name == "tokenizer_config.json":
+                    require_clean(path)
+                elif path.suffix == ".json":
+                    json.loads(path.read_text())
+                # merges.txt and the remaining JSON files are pinned data, not code.
+                reserve(dest, path)
+            volume.commit()
+            saved.append(relative)
+    return {"saved": saved}
+
+
 @download_app.function(image=download_image, volumes={"/models": volume}, timeout=86400, max_containers=1)
 def publish_model_uploads(upload_id: str, paths: list[str], overwrite: bool):
     from uuid import UUID

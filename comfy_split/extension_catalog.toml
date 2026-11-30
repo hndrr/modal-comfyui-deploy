@@ -50,6 +50,10 @@ secrets = [["GEMINI_SECRET_NAME", "GEMINI_API_KEY"]]
 repository = "hndrr/ComfyUI-Jev"
 secrets = [["TYPESAFE_SECRET_NAME", "TYPESAFE_API_KEY"], ["OPENROUTER_SECRET_NAME", "OPENROUTER_API_KEY"]]
 
+[node_packs.magi2]
+repository = "Colnb83/comfyui-magi2-native"
+revision = "dc3b74587ba03c28463e80ae0ef18a70d7445ba6"
+
 # Detect incompatible installed files before importing or publishing a candidate.
 [[node_conflicts]]
 markers = ["comfyui_agent_bridge/bridge/nodes.py", "comfyui_agent_runtime/bridge/nodes.py"]

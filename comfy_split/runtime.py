@@ -16,6 +16,7 @@ from pathlib import Path
 from aiohttp import ClientError, ClientSession
 
 from comfy_split import node_packs
+from comfy_split.config import Settings
 from comfy_split.gateway_access import ENV as GATEWAY_TOKEN_ENV
 from comfy_split.state import write_json
 from comfy_split.storage import ENVIRONMENTS, MOUNTS, TEMP_ARCHIVE, USER
@@ -320,6 +321,8 @@ class ComfyProcess:
                            PYTHONPATH="/opt/split:" + environment.get("PYTHONPATH", ""),
                            VIRTUAL_ENV=str(source / "venv"),
                            PATH=str(source / "venv/bin") + ":" + environment["PATH"])
+        if not cpu and "magi2" in Settings.read().node_packs:
+            environment.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         environment["PIP_CONSTRAINT"] = "/opt/split-constraints.txt"
         environment["COMFYUI_PATH"] = str(self.root)
         environment["COMFYUI_FOLDERS_BASE_PATH"] = str(self.root)
