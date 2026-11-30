@@ -218,6 +218,8 @@ def _format_progress(entry: Optional[dict], elapsed: float) -> str:
             f"ダウンロード中: {_format_bytes(downloaded)} / {_format_bytes(total)}"
             f"{ratio}（経過 {clock}）"
         )
+    if phase == "scanning":
+        return "モデルファイルを検査しています"
     if phase == "copying":
         return f"Volume へコピーしています（経過 {clock}）"
     if phase == "done":

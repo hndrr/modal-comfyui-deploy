@@ -72,16 +72,13 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(failed["containers"])
         self.assertIsNone(failed["checked_at"])
 
-    async def test_definition_failure_preserves_manual_gpu_and_auto_is_retryable(self):
+    async def test_definition_failure_is_retryable_before_either_gpu_mode(self):
         body = {"prompt": {"1": {"class_type": "Test", "inputs": {}}}}
         for error in (ClientConnectionError("restarting"),
                       ClientResponseError(None, (), status=503), asyncio.TimeoutError()):
             with patch.object(self.control, "objects", AsyncMock(side_effect=error)):
                 response = await self.client.post("/api/prompt", json={**body, "gpu": "L40S"})
-                self.assertEqual(response.status, 200)
-                receipt = await response.json()
-                self.assertEqual(receipt["gpu"], "L40S")
-                self.assertIn("ノード定義・入力を確認できません", receipt["gpu_reason"])
+                self.assertEqual(response.status, 503)
                 count = len(self.control.journal.data["jobs"])
                 response = await self.client.post("/api/prompt", json=body)
                 self.assertEqual(response.status, 503)
@@ -133,7 +130,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                     await socket.send_str(message.data)
                 return socket
             if request.path.startswith("/object_info"):
-                return web.json_response({"Test": {"input": {}}})
+                return web.json_response({"Test": {"input": {}}, "SaveImage": {"input": {}}})
             if request.path == "/extensions":
                 return web.json_response([])
             if request.path == "/_split/jobs":
@@ -321,9 +318,26 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.worker.spawn.aio.assert_not_awaited()
         self.volumes["input"].commit.aio.assert_awaited()
 
+    async def test_workflow_draft_and_queue_enforce_the_same_node_rules(self):
+        url = "/api/userdata/workflows%2Fdraft.json"
+        draft = {"nodes": [{"type": "MissingTestNode"}]}
+        res = await self.client.post(url, json=draft)
+        self.assertEqual(res.status, 200)
+        self.assertEqual(json.loads(res.headers["X-Split-Missing-Nodes"]), ["MissingTestNode"])
+        for kind in ("MissingTestNode", "Exec Python Code Script"):
+            body = {"prompt": {"1": {"class_type": kind, "inputs": {}}}}
+            res = await self.client.post("/prompt", json=body)
+            self.assertEqual(res.status, 409)
+        for path in (url, "/api/userdata/workflows%2Fmove%2Fdraft.json",
+                     "/api/userdata/notes%2Fdraft.txt/move/workflows%2Fdraft.json"):
+            res = await self.client.post(path, json={"nodes": [{"type": "Exec Python Code Script"}]})
+            self.assertEqual(res.status, 409, path)
+        self.assertFalse(self.control.journal.data["jobs"])
+        self.worker.spawn.aio.assert_not_awaited()
+
     async def test_parallel_tabs_serialize_durable_acceptance(self):
         responses = await asyncio.gather(*[
-            self.client.post("/prompt", json={"prompt": {"1": {"class_type": "Test"}}})
+            self.client.post("/prompt", json={"prompt": {"1": {"class_type": "Test", "inputs": {}}}})
             for _ in range(3)])
         ids = {(await response.json())["prompt_id"] for response in responses}
         self.assertEqual(len(ids), 3)

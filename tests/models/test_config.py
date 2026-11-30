@@ -9,7 +9,7 @@ from tests.env_checks import IntegerEnvChecks
 class AppCompositionTests(unittest.TestCase):
     def test_download_and_web_functions_are_deployed_as_one_app(self) -> None:
         self.assertEqual(
-            {"preserve_model", "web"},
+            {"preserve_model", "publish_model_uploads", "web"},
             set(preserve_model.app.registered_functions),
         )
 

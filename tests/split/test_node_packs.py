@@ -29,6 +29,7 @@ class ManagedRepositoryTests(unittest.TestCase):
         (self.source / "venv/bin/python").symlink_to(sys.executable)
         (self.source / "venv/bin/pip").write_text(f"#!{self.source}/venv/bin/python\n")
         write_json(self.source / "catalog.json", {"objects": {"GPUOnly": {}}})
+        self.node_scan = self.enterContext(patch.object(node_packs, "require_clean_node"))
         self.run = subprocess.run
         self.remotes = {}
         for repo in node_packs.REPOSITORIES:

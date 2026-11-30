@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 
 import policy from "./surface.json" with {type:"json"};
 import {libraryName, libraryRequest} from './library.mjs';
@@ -31,6 +32,11 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
   try {
     await client.connect(transport);
     const r = await client.callTool({name,arguments:args});
+    const missing = join(dir, 'missing-nodes.json');
+    if (name === 'save_workflow' && !r.isError && existsSync(missing)) {
+      const names = JSON.parse(readFileSync(missing, 'utf8'));
+      return {content:[...r.content, {type:'text', text:'下書き保存。必要なノード: '+names.join(', ')}]};
+    }
     return {content:r.content, isError:r.isError};
   } finally { await client.close(); }
 }

@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from comfy_split.state import write_json
+from comfy_split.node_scan import require_clean_node
 from comfy_split.extension_sources import LEGACY, NODE_CONFLICTS, node_revision
 
 from comfy_split.config import Settings, NODE_PACKS, DEPLOYMENT_ENV
@@ -146,6 +147,7 @@ def prepare_environment(source):
                 ["git", "-C", str(destination), "checkout", "--quiet", "--detach", "FETCH_HEAD"],
                 env=git_env, check=True, timeout=10,
             )
+            require_clean_node(destination)
         # Validate the selected combination before creating or publishing it.
         selected = [staging / name if name in changed else node_path(origin, name)
                     for name in revisions]

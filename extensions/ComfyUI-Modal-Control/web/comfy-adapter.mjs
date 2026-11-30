@@ -4,6 +4,19 @@ import { ComfyButton } from "../../scripts/ui/components/button.js";
 import { api } from "../../scripts/api.js";
 export { app };
 
+export function showWorkflowWarnings() {
+  const fetchApi = api.fetchApi;
+  api.fetchApi = async function (route, options) {
+    const response = await fetchApi.call(this, route, options);
+    const missing = response.headers?.get("X-Split-Missing-Nodes");
+    if (response.ok && missing) {
+      app.extensionManager?.toast?.add({severity: "warn", summary: "下書きとして保存しました",
+        detail: "不足ノード: " + JSON.parse(missing).join(", "), life: 8000});
+    }
+    return response;
+  };
+}
+
 // Detach before closing, as in ComfyUI's replaceSocket. Its close handler
 // only reconnects the socket that still owns api.socket.
 export function pauseConnection() {

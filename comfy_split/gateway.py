@@ -10,7 +10,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import modal
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
@@ -22,7 +22,7 @@ from comfy_split.extensions import load_extensions, check_requirements, reserved
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files
+from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files, workflow_scan
 from comfy_split.state import ACTIVE, Journal, job_history, write_json
 
 log = logging.getLogger(__name__)
@@ -807,6 +807,8 @@ class Controller:
     async def manager(self, request, path):
         """Proxy Manager requests, staging edits and rejecting restarts during preparation."""
         body = await request.read() if request.can_read_body else None
+        if path.endswith("/snapshot/restore"):
+            return web.json_response({"error": "Snapshot restore installs nodes outside the scanned Manager queue. Install the required nodes from the registry."}, status=409)
         if path.endswith("/queue/task") and body:
             task = json.loads(body)
             if task.get("kind") in {"update-comfyui", "update_comfyui"}:
@@ -859,6 +861,7 @@ class Controller:
         for extension in self.plugins:
             body = extension.prepare(body)
         check_requirements(body)
+        workflow_scan.inspect_graph(body.get("prompt"))
         return body
 
     async def select_gpu(self, requested, graph, definitions):
@@ -1020,6 +1023,30 @@ class Controller:
                             await self.persist()
                         return web.json_response({"prompt_id": job_id, "status": "cancel_requested"})
                     return web.json_response({"prompt_id": job_id, "status": job["status"]})
+            inspected_body = None
+            missing = []
+            if request.method == "POST" and path.startswith("/userdata/"):
+                name = path.removeprefix("/userdata/")
+                if any(part in {"", ".", ".."} for part in name.split("/")):
+                    raise ValueError("Invalid user data path")
+                raw_name = api_path(request.rel_url.raw_path).removeprefix("/userdata/")
+                if "/move/" in raw_name:
+                    source, dest = map(unquote, raw_name.split("/move/", 1))
+                    if (dest.startswith("workflows/") and dest.lower().endswith(".json")
+                            and not (source.startswith("workflows/") and source.lower().endswith(".json"))):
+                        raise ValueError("Save the JSON into the workflow library to scan it before importing")
+                elif name.startswith("workflows/") and name.lower().endswith(".json"):
+                    inspected_body = await request.read()
+                    types = workflow_scan.inspect_graph(json.loads(inspected_body), editor=True)
+                    if types and self.journal.data["mode"] == "split":
+                        query = {t: {"class_type": t} for t in types}
+                        try:
+                            defs = json.loads((await self.objects("/object_info", graph=query)).body)
+                        except (ClientError, asyncio.TimeoutError):
+                            return web.json_response({"error": "ノード定義を取得できません。保存を再試行してください。"},
+                                                     status=503, headers={"Retry-After": "2"})
+                        workflow_scan.check_declared_inputs(types, defs)
+                        missing = sorted(types - defs.keys())
             if self.journal.data["mode"] == "legacy":
                 if request.headers.get("X-Modal-Execution-Mode") == "split":
                     return web.json_response({"error": "This client requires split mode."}, status=409)
@@ -1029,7 +1056,10 @@ class Controller:
                                              headers={"Retry-After": "2"})
                 if path == "/extensions":
                     return await self.extensions(session["url"], session["token"])
-                return await proxy(request, self.client, session["url"], session["token"])
+                if path == "/prompt" and request.method == "POST":
+                    inspected_body = await request.read()
+                    workflow_scan.inspect_graph(json.loads(inspected_body).get("prompt"))
+                return await proxy(request, self.client, session["url"], session["token"], body=inspected_body)
             if path == "/ws":
                 return await self.websocket(request)
             if path == "/extensions":
@@ -1072,18 +1102,17 @@ class Controller:
                     graph = body.get("prompt")
                     if not isinstance(graph, dict) or not graph:
                         raise ValueError("prompt must be a non-empty object")
-                    definitions = {}
                     try:
                         definitions = json.loads((await self.objects("/object_info", graph=graph)).body)
                     except (ClientError, asyncio.TimeoutError):
-                        if requested not in gpu.WORKERS:
-                            return web.json_response({"error": "ノード定義を取得できません。CPUの準備完了後に再試行してください。"},
-                                                     status=503, headers={"Retry-After": "2"})
-                    try:
-                        graph = mcp_policy.executable_graph(graph, definitions, body.get("partial_execution_targets"))
-                    except (TypeError, ValueError):
-                        # Native prompt validation handles incomplete UI graphs on the worker.
-                        definitions = {}
+                        return web.json_response({"error": "ノード定義を取得できません。CPUの準備完了後に再試行してください。"},
+                                                 status=503, headers={"Retry-After": "2"})
+                    node_types = {node["class_type"] for node in graph.values()}
+                    workflow_scan.check_declared_inputs(node_types, definitions)
+                    missing = sorted(node_types - definitions.keys())
+                    if missing:
+                        raise ValueError("不足ノード: " + ", ".join(missing))
+                    graph = mcp_policy.executable_graph(graph, definitions, body.get("partial_execution_targets"))
                     if requested != "auto":
                         body["gpu"] = requested
                     selection = await self.select_gpu(requested, graph, definitions)
@@ -1155,9 +1184,10 @@ class Controller:
                 await asyncio.to_thread(self.cpu.archive_temp, legacy_paths=True)
                 for name in ("input", "data", "output"):
                     await self.volumes[name].commit.aio()
-            return await proxy(request, self.client, self.cpu.url,
+            return await proxy(request, self.client, self.cpu.url, body=inspected_body,
+                response_headers={"X-Split-Missing-Nodes": json.dumps([t[:64] for t in missing[:8]])} if missing else None,
                 before_response=commit_files if request.method in {"POST", "PUT", "DELETE"} else None)
-        except (ValueError, TypeError) as error:
+        except (ValueError, TypeError, RecursionError) as error:
             return web.json_response({"error": str(error)}, status=409)
 
     async def objects(self, path, *, graph=None):

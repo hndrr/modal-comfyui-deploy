@@ -239,7 +239,11 @@ class AssetManagerOperationTests(unittest.TestCase):
             model.write_bytes(b"model")
             with self.assertRaises(ValueError):
                 self.manager.upload_assets(MODEL_VOLUME, "misc", [model])
-            uploaded = self.manager.upload_assets(MODEL_VOLUME, "loras", [model])
+            with patch.dict(os.environ, {"COMFY_ASSET_MOUNT_ROOT": temp_dir}), patch("modal.Function.from_name") as cpu:
+                uploaded = self.manager.upload_assets(MODEL_VOLUME, "loras", [model])
+            stage = self.model.removals[0][0]
+            cpu.return_value.remote.assert_called_once_with(stage.split("/")[1], uploaded, False)
+            self.assertEqual(self.model.uploads[0][1], stage + "/model.safetensors")
         self.assertEqual(uploaded, ["loras/model.safetensors"])
 
     def test_same_volume_move_copies_before_deleting_source(self) -> None:

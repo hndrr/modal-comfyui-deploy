@@ -72,6 +72,7 @@ asset_image = asset_image.run_commands("npm run build", "npm prune --omit=dev --
 })
 for filename in ("asset_rpc.py", "asset_manager.py", "preserve_model.py"):
     asset_image = asset_image.add_local_file(filename, "/opt/gui/" + filename)
+asset_image = asset_image.add_local_dir("comfy_split", "/opt/gui/comfy_split", ignore=["__pycache__"])
 asset_volumes = {"/volumes/" + name: modal.Volume.from_name(name)
                  for name in ("comfy-inputs", "comfy-outputs", "comfy-model")}
 

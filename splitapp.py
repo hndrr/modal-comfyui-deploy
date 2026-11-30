@@ -12,6 +12,7 @@ import uuid
 import modal
 
 from comfy_split import gpu, node_packs
+from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
 from comfy_split.extension_sources import enabled_sources
@@ -173,6 +174,7 @@ app = modal.App(APP_NAME)
 def remote_mcp_image(base):
     archive = "node-v24.22.2-linux-x64.tar.xz"
     cpu = base.run_commands(
+        "python -m comfy_split.manager_scan /opt/split-core",
         f"curl -fsSL --retry 3 https://nodejs.org/dist/v24.22.2/{archive} -o /tmp/{archive}",
         f"echo '48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75  /tmp/{archive}' | sha256sum -c -",
         f"tar -xJf /tmp/{archive} --strip-components=1 -C /usr/local && rm /tmp/{archive}",
@@ -192,7 +194,7 @@ billing_config = {"SPLIT_COMFY_BILLING_SECRET": billing_secret, "SPLIT_COMFY_BIL
     "SPLIT_GEMINI_BILLING_LABEL": os.environ.get("SPLIT_GEMINI_BILLING_LABEL", "").strip() or secret_names.get("GEMINI_SECRET_NAME", ""),
     "SPLIT_OPENROUTER_BILLING_LABEL": os.environ.get("SPLIT_OPENROUTER_BILLING_LABEL", "").strip() or secret_names.get("OPENROUTER_SECRET_NAME", "")}
 
-cpu_image = remote_mcp_image(image).env({"SPLIT_CPU_MEMORY_SNAPSHOT": "1", "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
+cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({"SPLIT_CPU_MEMORY_SNAPSHOT": "1", "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
     **billing_config,
     "SPLIT_COMFY_BILLING_ENABLED": "1" if billing_secret else "0",
     "SPLIT_IMAGE_NODE_NAMES": ",".join(repo.split("/")[-1] for repo in NODE_REVISIONS)})
@@ -204,7 +206,7 @@ if not modal.is_local() and os.environ.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1":
 
 
 # Model downloads have no GPU, web endpoint or access to the node environment.
-model_image = (modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub==0.35.1")
+model_image = (scanner_image(modal.Image.debian_slim(python_version="3.12")).pip_install("huggingface_hub==0.35.1")
                .add_local_python_source("comfy_split"))
 model_secret = os.environ.get("SPLIT_MODEL_HF_SECRET")
 

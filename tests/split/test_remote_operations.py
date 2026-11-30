@@ -408,7 +408,12 @@ class RemoteOperations(unittest.IsolatedAsyncioTestCase):
                 models.download(root, *args, sha256="0" * 64)
             self.assertFalse((root / "checkpoints/sample.safetensors").exists())
             digest = hashlib.sha256(payload).hexdigest()
-            result = models.download(root, *args, sha256=digest)
+            with patch.object(models, "require_clean", side_effect=ValueError("Model scan SUSPICIOUS")):
+                with self.assertRaisesRegex(ValueError, "SUSPICIOUS"):
+                    models.download(root, *args, sha256=digest)
+            self.assertFalse((root / "checkpoints/sample.safetensors").exists())
+            with patch.object(models, "require_clean", return_value={"verdict": "CLEAN"}):
+                result = models.download(root, *args, sha256=digest)
             self.assertEqual(result["revision"], commit)
             self.assertEqual(result["sha256"], digest)
             with self.assertRaisesRegex(ValueError, "already in use"):

@@ -11,7 +11,7 @@ HOP = {"host", "connection", "upgrade", "transfer-encoding", "content-length",
 
 
 async def proxy(request, client, origin, token=None, body=None, before_response=None,
-                *, path=None, sockets=None):
+                *, path=None, sockets=None, response_headers=None):
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -47,8 +47,8 @@ async def proxy(request, client, origin, token=None, body=None, before_response=
     async with client.request(request.method, url, headers=headers,
                               data=body if body is not None else request.content if request.can_read_body else None,
                               allow_redirects=False) as upstream:
-        response_headers = {k: v for k, v in upstream.headers.items()
-                            if k.lower() not in HOP}
+        response_headers = {**{k: v for k, v in upstream.headers.items() if k.lower() not in HOP},
+                            **(response_headers or {})}
         location = response_headers.get("Location", "")
         if location.startswith(origin):
             response_headers["Location"] = location[len(origin):] or "/"
