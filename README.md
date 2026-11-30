@@ -102,7 +102,7 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 | [split のストレージ](docs/design/split-storage.md) | 保存先の役割と当時の一度限りの移行方針 |
 | [split の実行環境とストレージ](docs/design/runtime-and-storage.md) | Volume とイメージの使い分け |
 | [Access と Worker](docs/design/cloudflare-access.md) | 認証・WebSocket 中継・迂回経路の遮断 |
-| [CPU Memory Snapshots](docs/design/cpu-memory-snapshot.md) | split への組み込みと独立検証の記録 |
+| [CPU Memory Snapshots](docs/design/cpu-memory-snapshot.md) | split への組み込みと検証手順 |
 | [アイドル停止計画](docs/design/modal-idle-scale-to-zero.md) | アイドル時の縮退を導入する際の計画 |
 | [Sleep/Wake 構成案](docs/design/modal-power-control.md) | 手動・自動の GPU 操作と分離構成の検討 |
 | [PyTorch / CUDA の検討](docs/design/pytorch-cu130-upgrade.md) | アップグレードの調査と検証案 |

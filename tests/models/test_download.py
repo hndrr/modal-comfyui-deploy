@@ -58,14 +58,17 @@ class DownloadPersistenceTests(unittest.TestCase):
                 if payload["phase"] == "done":
                     self.assertTrue(committed)
 
-            hub = SimpleNamespace(hf_hub_download=Mock(return_value=str(source)))
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            hub = SimpleNamespace(hf_hub_download=Mock(return_value=str(source)),
+                                  hf_hub_url=Mock(return_value="metadata-url"),
+                                  get_hf_file_metadata=Mock(return_value=SimpleNamespace(
+                                      commit_hash="a" * 40, etag=digest, size=source.stat().st_size)))
             with (
                 patch.dict("sys.modules", {"huggingface_hub": hub}),
                 patch.object(preserve_model, "MODEL_DIR", root / "models"),
                 patch.object(preserve_model, "volume", SimpleNamespace(commit=commit)),
                 patch.object(preserve_model, "_prune_progress"),
                 patch.object(preserve_model, "require_clean", return_value={"verdict": "CLEAN"}),
-                patch.object(preserve_model, "_remote_file_size", return_value=14),
                 patch.object(preserve_model, "_publish_progress", side_effect=publish),
             ):
                 def download():
@@ -83,6 +86,10 @@ class DownloadPersistenceTests(unittest.TestCase):
                 else:
                     result = download()
                     self.assertEqual(result["size_bytes"], source.stat().st_size)
+                    self.assertEqual(hub.hf_hub_download.call_args.kwargs["revision"], "a" * 40)
+                    receipt, = (root / "models/.model-provenance").glob("*.json")
+                    self.assertEqual(json.loads(receipt.read_text()), result["provenance"])
+                    self.assertEqual(result["provenance"]["sha256"], digest)
                     self.assertEqual(phases[-1], "done")
 
 

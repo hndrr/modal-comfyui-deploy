@@ -398,7 +398,9 @@ class RemoteOperations(unittest.IsolatedAsyncioTestCase):
             return str(src)
 
         hub = SimpleNamespace(
-            HfApi=lambda: SimpleNamespace(model_info=lambda repo, revision: SimpleNamespace(sha=commit)),
+            hf_hub_url=lambda repo, file, revision: file,
+            get_hf_file_metadata=lambda url: SimpleNamespace(commit_hash=commit,
+                size=len(payload), etag=hashlib.sha256(payload).hexdigest()),
             hf_hub_download=fetch,
         )
         root = self.dirs["models"]

@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from urllib.parse import unquote, urlsplit
+
+from comfy_split import model_provenance
 
 from comfy_split.artifact_scan import require_clean
 from comfy_split.node_scan import require_clean_node
@@ -135,6 +138,18 @@ def checked_model_install(install):
                     require_clean(file)
             else:
                 require_clean(staged)
+                # Manager has already authorized this catalog entry. Verify the
+                # single Hub object its native downloader actually staged.
+                url = urlsplit(str(params.url))
+                parts = url.path.lstrip("/").split("/", 4)
+                if (url.scheme, url.netloc) == ("https", "huggingface.co") and (
+                    len(parts) == 5 and parts[2] == "resolve"
+                ):
+                    repo = "/".join(parts[:2])
+                    source = model_provenance.source_metadata(repo, unquote(parts[4]), unquote(parts[3]))
+                    record = model_provenance.verify_file(staged, source)
+                    root = Path(MOUNTS["models"]).resolve()
+                    model_provenance.write_receipt(root, dest, record)
             dest.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staged, dest)
             return result

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any, Final, Optional
 
 import modal
 
+from comfy_split import model_provenance
 from comfy_split.artifact_scan import require_clean, scanner_image
 
 try:
@@ -98,19 +98,6 @@ def _publish_progress(call_id: str, payload: dict[str, Any]) -> None:
         print(f"[progress] 書き込みに失敗しました: {exc}", flush=True)
 
 
-def _remote_file_size(
-    repo_id: str, filename: str, revision: Optional[str]
-) -> Optional[int]:
-    """ダウンロード前に総バイト数を引く。取れなくても進捗表示を諦めるだけ。"""
-    try:
-        from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-        url = hf_hub_url(repo_id=repo_id, filename=filename, revision=revision)
-        return get_hf_file_metadata(url).size
-    except Exception:  # pragma: no cover - メタデータ取得はベストエフォート
-        return None
-
-
 def _incomplete_download_bytes() -> Optional[int]:
     """HF キャッシュに出る `*.incomplete` のサイズ（= ダウンロード済み量）。"""
     cache_root = Path(
@@ -143,14 +130,6 @@ def _prune_progress(now: float) -> None:
             pass
         except Exception:  # pragma: no cover - 掃除できなくても実害はない
             return
-
-
-def verify_sha256(path: Path, expected: str) -> None:
-    """Check pinned artifacts before replacing a shared model file."""
-    with path.open("rb") as source:
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
-    if actual != expected:
-        raise ValueError(f"SHA-256 mismatch for {path.name}: expected {expected}, got {actual}")
 
 
 @download_app.function(
@@ -226,7 +205,8 @@ def preserve_model(
         destination_path = _resolve_destination(filename, destination_subdir)
         report("preparing", destination=destination_path.as_posix())
 
-        total_bytes = _remote_file_size(repo_id, filename_path.as_posix(), revision)
+        source = model_provenance.source_metadata(repo_id, filename_path.as_posix(), revision)
+        total_bytes = source["size_bytes"]
         report("downloading", downloaded_bytes=0, total_bytes=total_bytes)
 
         # hf_hub_download は進捗コールバックを持たないので、キャッシュに現れる
@@ -250,7 +230,7 @@ def preserve_model(
                 hf_hub_download(
                     repo_id=repo_id,
                     filename=filename_path.as_posix(),
-                    revision=revision,
+                    revision=source["revision"],
                     local_dir_use_symlinks=False,
                     resume_download=True,
                 )
@@ -259,9 +239,6 @@ def preserve_model(
             stop_watching.set()
             watcher.join(timeout=PROGRESS_POLL_SECONDS)
 
-        if expected_sha256:
-            report("verifying", destination=destination_path.as_posix())
-            verify_sha256(downloaded_path, expected_sha256)
         # HF may return a cache blob or symlink with no file extension. Scan the
         # exact named copy on the model mount before replacing a previous model.
         stage = MODEL_DIR / ".split-mcp-downloads"
@@ -272,8 +249,11 @@ def preserve_model(
             staged = Path(temp) / destination_path.name
             report("copying", destination=destination_path.as_posix())
             shutil.copy2(downloaded_path, staged)
+            report("verifying", destination=destination_path.as_posix())
+            record = model_provenance.verify_file(staged, source, expected_sha256)
             report("scanning", destination=destination_path.as_posix())
             scan = require_clean(staged)
+            model_provenance.write_receipt(MODEL_DIR, destination_path, record)
             os.replace(staged, destination_path)
         downloaded_path = destination_path
         # modal run can stop the app as soon as this function returns. Wait for
@@ -292,6 +272,7 @@ def preserve_model(
         return {
             "destination": destination_path.as_posix(),
             "scan": scan,
+            "provenance": record,
             "size_bytes": file_stat.st_size,
             "completed_at": completed_at,
         }
@@ -322,26 +303,15 @@ MAGI2_RELEASES = (
 )
 
 
-def _magi2_verify(path, info):
-    # LFS stores the file SHA-256; small configuration files use Git blob SHA-1.
-    if path.is_symlink() or not path.is_file() or path.stat().st_size != info.size:
+def _magi2_verify(path, source):
+    if path.is_symlink() or not path.is_file():
         raise ValueError(f"Invalid MAGI-2 artifact: {path.name}")
-    with path.open("rb") as stream:
-        if info.lfs:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            expected = info.lfs.sha256
-        else:
-            h = hashlib.sha1(usedforsecurity=False)
-            h.update(f"blob {info.size}\0".encode())
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                h.update(chunk)
-            digest, expected = h.hexdigest(), info.blob_id
-    if digest != expected:
-        raise ValueError(f"MAGI-2 checksum mismatch: {path.name}")
+    record = model_provenance.verify_file(path, source)
     if path.suffix == ".safetensors" or path.name == "tokenizer_config.json":
         require_clean(path)
     elif path.suffix == ".json":
         json.loads(path.read_text())
+    return record
 
 
 @app.function(
@@ -373,15 +343,19 @@ def preserve_magi2_assets():
                 dest = dest / part
                 if dest.is_symlink():
                     raise ValueError(f"Symlink in MAGI-2 destination: {relative}")
+            info = metadata[source]
+            reference = {"repo_id": repo, "filename": source, "revision": revision,
+                         "etag": info.lfs.sha256 if info.lfs else info.blob_id, "size_bytes": info.size}
             if dest.exists():
-                _magi2_verify(dest, metadata[source])
+                _magi2_verify(dest, reference)
                 print(f"Already present: {relative}", flush=True)
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             print(f"Downloading: {source}", flush=True)
             with tempfile.TemporaryDirectory(dir=stage) as temp:
                 path = Path(hf_hub_download(repo, source, revision=revision, local_dir=temp))
-                _magi2_verify(path, metadata[source])
+                record = _magi2_verify(path, reference)
+                model_provenance.write_receipt(MODEL_DIR, dest, record)
                 reserve(dest, path)
             volume.commit()
             saved.append(relative)

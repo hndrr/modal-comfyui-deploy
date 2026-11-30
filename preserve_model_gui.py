@@ -484,6 +484,8 @@ def download_model(
             f"- 保存先サブディレクトリ: {chosen_subdir if not auto_selected else f'自動判定({chosen_subdir})'}",
         ]
         if result_info and completed:
+            if source := result_info.get("provenance"):
+                msg_lines.extend([f"- 配布コミット: {source['revision']}", f"- SHA-256: {source['sha256']}"])
             destination_path = result_info.get("destination")
             size_bytes = result_info.get("size_bytes")
             completed_at = result_info.get("completed_at")

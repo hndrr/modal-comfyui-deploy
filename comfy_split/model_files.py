@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from comfy_split.artifact_scan import require_clean
+from comfy_split import model_provenance
 
 CATEGORIES = frozenset(
     "checkpoints diffusion_models loras text_encoders audio_encoders clip clip_vision controlnet vae embeddings latent_upscale_models upscale_models detection".split()
@@ -144,31 +145,30 @@ def import_spec(repo, file, category, revision="main", sha256=None):
 
 
 def download(root, repo, file, category, revision="main", sha256=None):
-    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub import hf_hub_download
 
     path = import_spec(repo, file, category, revision, sha256)
     dest = target(root, path)
     checked(not os.path.lexists(dest), "Model filename already in use")
     dest.parent.mkdir(exist_ok=True)
-    commit = HfApi().model_info(repo, revision=revision).sha
-    checked(
-        isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit), "No immutable source revision"
-    )
+    source = model_provenance.source_metadata(repo, file, revision)
+    commit = source["revision"]
     stage = root / ".split-mcp-downloads"
     checked(not stage.is_symlink(), "Invalid model staging directory")
     stage.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=stage) as directory:
         src = Path(hf_hub_download(repo, file, revision=commit, local_dir=directory))
-        with src.open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
-        checked(sha256 is None or digest == sha256, "Model checksum mismatch")
+        record = model_provenance.verify_file(src, source, sha256)
+        digest = record["sha256"]
         scan = require_clean(src)
+        model_provenance.write_receipt(root, dest, record)
         reserve(dest, src)
     return {
         "path": path,
         "size_bytes": dest.stat().st_size,
         "version": digest,
         "revision": commit,
+        "provenance": record,
         "scan": scan,
         "sha256": digest,
     }

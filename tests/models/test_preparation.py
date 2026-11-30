@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import preserve_model
+from comfy_split.model_provenance import verify_file
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,6 +45,7 @@ class PreparationTests(unittest.TestCase):
     def test_checksum_verification_accepts_exact_bytes_and_rejects_mismatch(self):
         target = self.root / 'model'
         target.write_bytes(b'test model')
-        preserve_model.verify_sha256(target, self.asset['expected_sha256'])
-        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
-            preserve_model.verify_sha256(target, '0' * 64)
+        source = {"etag": self.asset["expected_sha256"], "size_bytes": target.stat().st_size}
+        self.assertEqual(verify_file(target, source)["sha256"], source["etag"])
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            verify_file(target, {**source, "etag": "0" * 64})
