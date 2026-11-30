@@ -83,6 +83,7 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 - [CPU/GPU 分離構成ガイド](docs/guides/comfyui-split.md)
   - [Split 構成の GPU 選択と実測データ](docs/guides/split-gpu.md)
   - [Split app の任意拡張ノード](docs/guides/split-integrations.md)
+  - [MAGI-2-preview の導入と音声付き動画の生成](docs/guides/magi2.md)
   - [Split 構成の内部仕様・API・検証手順](docs/guides/split-internals.md)
 - [既知の不具合と注意点](docs/guides/known-issues.md)
 - [Cloudflare Access の設定](docs/operations/cloudflare-access.md)
