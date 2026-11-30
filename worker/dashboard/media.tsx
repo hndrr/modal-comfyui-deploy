@@ -14,7 +14,7 @@ export function mediaLink(value:unknown) {
 }
 type Info={prompt_id?:string;index?:number;filename:string;subfolder:string;format:"glb"|"spz";size:number;mimeType:string;url:string;delivery:string;etag?:string;delivery_ref?:{media_id:string;etag:string};delivery_route?:string};
 function raise(r:Result) {if(r.isError)throw Error(String(r.content?.find(x=>x.type==="text")?.text??"取得できませんでした。"))}
-async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:(n:string)=>void) {
+async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:(n:string)=>void, onMetadata:(info:Info)=>boolean) {
   const three=kind==="get_3d",audio=kind==="get_audio",review=kind==="open_split_video_review";
   const part=audio?128*1024:512*1024,limit=(audio?64:128)*1024**2;
   const tool=three?"read_3d_part":audio?"read_audio_part":review?"read_split_review_part":"read_video_part";
@@ -41,7 +41,11 @@ async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:
         info.delivery_ref && (m.delivery_ref?.media_id!==info.delivery_ref.media_id || m.delivery_ref?.etag!==info.delivery_ref.etag))
       throw Error("選択した出力と取得したデータが一致しません。");
     if(review&&(!m.etag||info.etag&&m.etag!==info.etag))throw Error("動画の版を確認できません。赤入れを開き直してください。");
-    if(info.delivery==="starting")info={...info,...m,delivery:"player"};
+    if(info.delivery==="starting"){
+      if(!Number.isSafeInteger(m.size)||m.size<=0||m.byte_offset!==0)throw Error("ファイル情報を確認できません。");
+      info={...info,...m,delivery:"player"};
+      if(!onMetadata(info))return;
+    }
     if(!offset&&m.delivery_route==="original")info.delivery_route="original";
     const data=r._meta?.[key];
     if(!Number.isSafeInteger(info.size)||info.size<=0||info.size>limit||m.size!==info.size||m.filename!==info.filename||
@@ -51,7 +55,7 @@ async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:
     if(!bytes.length||m.byte_length!==bytes.length||offset>info.size||m.next_offset!==(offset<info.size?offset:null))throw Error("ファイルの一部を取得できませんでした。");
     parts.push(bytes);progress("読み込み中 "+Math.round(100*offset/info.size)+"%");
   }while(info.delivery==="starting"||offset<info.size);
-  return {blob:new Blob(parts,{type:info.mimeType||"application/octet-stream"}),info};
+  return new Blob(parts,{type:info.mimeType||"application/octet-stream"});
 }
 const reviewDrafts=new Map<string,unknown>();
 function AudioPlayer({blob}:{blob:Blob}) {
@@ -96,36 +100,47 @@ function Model({blob,format,onError}:{blob:Blob;format:"glb"|"spz";onError:(msg:
   return <><div className="model-stage" ref={ref}/><button onClick={()=>viewer.current?.reset()}>視点をリセット</button></>
 }
 export function Preview({target,initial,onReview}:{target:Target;initial?:Result;onReview?:(info:Info)=>void}) {
-  const [attempt,retry]=useState(0),[r,setR]=useState<Result>(),[src,setSrc]=useState(""),[blob,setBlob]=useState<Blob>(),[status,msg]=useState(""),[failed,fail]=useState(false),[manual,setManual]=useState(false);
+  const [attempt,retry]=useState(0),[r,setR]=useState<Result>(),[src,setSrc]=useState(""),[blob,setBlob]=useState<Blob>(),[status,msg]=useState(""),[failed,fail]=useState(false);
+  const [manual,setManual]=useState<{result:Result;attempt:number}>();
   const identity=JSON.stringify(target.args),kind=target.tool, info=r?.structuredContent as Info|undefined;
   useEffect(()=>{
     const abort=new AbortController();let url="";
     setSrc("");setBlob(undefined);fail(false);setR(undefined);msg("読み込み中…");
     void(async()=>{try{
-      const res=initial && !attempt ? initial : await callRaw(kind,JSON.parse(identity));
+      const res=manual?.attempt===attempt ? manual.result : initial && !attempt ? initial : await callRaw(kind,JSON.parse(identity));
       abort.signal.throwIfAborted();raise(res);const i=res.structuredContent as Info|undefined;if(!i)throw Error(String(payload(res)??"ファイル情報がありません。"));setR(res);
-      const link=mediaLink(i.url);
       if(kind==="get_image"){const image=res.content?.find(x=>x.type==="image");
         if(image&&["image/png","image/jpeg","image/webp"].includes(image.mimeType)&&image.data.length<=4*Math.ceil(8*1024**2/3)){
           setSrc("data:"+image.mimeType+";base64,"+image.data);msg("");return}
         msg("保存ページから画像を開けます。");return}
-      if(i.delivery==="link" || kind.includes("video") && i.size>128*1024**2){
-        if(kind.includes("video")&&!i.delivery_ref&&link&&new URL(link).origin===window.splitDashboardConfig.browserOrigin){
-          const u=new URL(link);u.pathname="/api/view";if(kind==="open_split_video_review"){if(!i.etag)throw Error("動画の版を確認できません。");u.searchParams.set("split_review_version",i.etag)}setSrc(u.href);msg("");
-        }else msg("このファイルは保存ページから開けます。");return}
-      if(kind==="get_audio" && i.size>4*1024**2&&!manual){msg("再生するには音声を読み込んでください。");return}
+      const audio=kind==="get_audio",video=kind==="get_video"||kind==="open_split_video_review";
+      const limit=(audio?64:128)*1024**2;
+      function onMetadata(current:Info){
+        if(kind==="open_split_video_review"){
+          if(!current.etag)throw Error("動画の版を確認できません。赤入れを開き直してください。");
+          const review=res._meta?.["split/review"] as {sharing?:boolean}|undefined;
+          setR({...res,structuredContent:current,_meta:{...res._meta,"split/review":{...review,version:current.etag}}});
+        }else if(current!==i)setR({...res,structuredContent:current});
+        if(current.delivery==="link" || current.size>limit){
+          const link=mediaLink(current.url);
+          if(video&&!current.delivery_ref&&link&&new URL(link).origin===window.splitDashboardConfig.browserOrigin){
+            const u=new URL(link);u.pathname="/api/view";
+            if(kind==="open_split_video_review"&&current.etag)u.searchParams.set("split_review_version",current.etag);
+            setSrc(u.href);msg("");
+          }else msg(link?"このファイルは保存ページから開けます。":"プレビューに使えるファイルのサイズを超えています。");
+          return false;
+        }
+        if(audio&&current.size>4*1024**2&&!manual){msg("再生するには音声を読み込んでください。");return false}
+        return true;
+      }
+      if(i.delivery!=="starting"&&!onMetadata(i))return;
       const inline=res.content?.find(x=>x.type==="audio"),oldVideo=res._meta?.["split/video"];
       const inlineData=kind==="get_audio"&&inline?.type==="audio"?inline.data:typeof oldVideo==="string"?oldVideo:undefined;
-      const loaded=i.delivery==="inline" && inlineData && i.size>0&&i.size<=(kind==="get_audio"?64:128)*1024**2&&inlineData.length===4*Math.ceil(i.size/3)
-        ? {blob:new Blob([Uint8Array.from(atob(inlineData),c=>c.charCodeAt(0))],{type:i.mimeType}),info:i}
-        : await mediaBytes(kind,i,abort.signal,msg);
+      const loaded=i.delivery==="inline" && inlineData && i.size>0&&i.size<=limit&&inlineData.length===4*Math.ceil(i.size/3)
+        ? new Blob([Uint8Array.from(atob(inlineData),c=>c.charCodeAt(0))],{type:i.mimeType})
+        : await mediaBytes(kind,i,abort.signal,msg,onMetadata);
       abort.signal.throwIfAborted();
-      if(kind==="open_split_video_review"){
-        if(!loaded.info.etag)throw Error("動画の版を確認できません。赤入れを開き直してください。");
-        const review=res._meta?.["split/review"] as {sharing?:boolean}|undefined;
-        setR({...res,structuredContent:loaded.info,_meta:{...res._meta,"split/review":{...review,version:loaded.info.etag}}});
-      }else if(i.delivery==="starting")setR({...res,structuredContent:loaded.info});
-      setBlob(loaded.blob);url=URL.createObjectURL(loaded.blob);setSrc(url);msg("");
+      if(loaded){setBlob(loaded);url=URL.createObjectURL(loaded);setSrc(url);msg("")}
     }catch(e){if(!abort.signal.aborted){msg(e instanceof Error?e.message:String(e));fail(true)}}})();
     return()=>{abort.abort();if(url)URL.revokeObjectURL(url)};
   },[identity,kind,initial,attempt,manual]);
@@ -140,7 +155,7 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
     {blob&&kind==="get_3d"&&info&&<Model blob={blob} format={info.format} onError={playbackError}/>}
     {status&&<p role="status">{status}</p>}<footer className="toolbar">
       {failed&&<button onClick={()=>retry(x=>x+1)}>再取得</button>}
-      {kind==="get_audio"&&info&&!manual&&!src&&info.size>4*1024**2&&info.size<=64*1024**2&&<button onClick={()=>setManual(true)}>音声を読み込む</button>}
+      {kind==="get_audio"&&r&&info&&info.delivery!=="link"&&!manual&&!src&&info.size>4*1024**2&&info.size<=64*1024**2&&<button onClick={()=>setManual({result:r,attempt})}>音声を読み込む</button>}
       {src&&/^(blob:|data:)/.test(src)&&<a download={info?.filename} href={src}>ファイルを保存</a>}
       {link&&<button onClick={()=>void openLink(link)}>保存ページを開く</button>}
       {kind==="get_video"&&info&&onReview&&<button onClick={()=>onReview(info)}>動画に赤入れ</button>}

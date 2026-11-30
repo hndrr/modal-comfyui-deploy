@@ -73,9 +73,8 @@ function describe(e: unknown): string {
   return o.message ? [o.message, o.details].filter(Boolean).map(String).join(': ') : JSON.stringify(e)
 }
 
-/** 上流の検証結果やツールの応答からエラーを取り出す（valid:false、errors、error、node_errors、エラー文字列）。 */
+/** 構造化されたツール応答からエラーを取り出す。 */
 function problems(r: unknown): string[] {
-  if (typeof r === 'string') return /error|invalid|failed|エラー|失敗/i.test(r) ? [r] : []
   const o = obj(r)
   const out = [o.error, ...(Array.isArray(o.errors) ? o.errors : [o.errors])].filter(Boolean).map(describe)
   for (const [id, e] of Object.entries(obj(o.node_errors))) {
@@ -352,7 +351,10 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     return r.workflow
   }
   const validate = async (api: unknown) => {
-    const p = problems(await call('create_workflow', { action: 'validate', workflow: api, raw: true }))
+    const result = await call('create_workflow', { action: 'validate', workflow: api })
+    // comfyui-mcp puts its verdict in the report heading. Warning text can mention errors.
+    const p = typeof result === 'string' && !/^## Workflow is valid(?: with \d+ warning\(s\))?\s*$/i.test(result.trim().split('\n', 1)[0])
+      ? [result || '検証結果を取得できませんでした'] : problems(result)
     setErrors(p)
     if (!p.length) setNote('検証に成功しました')
     return p.length === 0
