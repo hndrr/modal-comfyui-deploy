@@ -13,6 +13,35 @@ const actions=Object.fromEntries(Object.entries(policy).map(([name, rows]) =>
 // These remain server-side calls; clients only connect to HTTPS /mcp.
 actions.get_history=['list','diagnose'];
 export async function invoke({name, arguments: args}, dir, origin = 'http://127.0.0.1:8000') {
+  if (name === 'convert_split_workflow') {
+    const { convertApiToUi, convertUiToApi, isApiFormat, isUiFormat } =
+      await import('comfyui-mcp/dist/services/workflow-converter.js');
+    const { workflow, format } = args ?? {};
+    if (!['ui', 'api'].includes(format) || (!isUiFormat(workflow) && !isApiFormat(workflow))) {
+      throw new Error('Expected an editor workflow or an API graph');
+    }
+    let result = {workflow, warnings: []};
+    if (format === 'ui' ? !isUiFormat(workflow) : isUiFormat(workflow)) {
+      const response = await fetch(new URL('/object_info', origin), {
+        headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
+      });
+      if (!response.ok) throw new Error('Could not read installed node definitions');
+      const definitions = await response.json();
+      if (format === 'ui') result = convertApiToUi(workflow, definitions);
+      else {
+        // ComfyUI 1.0 uses named links at the root. The pinned converter expects
+        // tuple links there and named links in subgraph definitions.
+        const links = workflow.links.map(link => Array.isArray(link) ? link :
+          [link.id, link.origin_id, link.origin_slot, link.target_id, link.target_slot, link.type]);
+        result = convertUiToApi({...workflow, links}, definitions);
+        if (result.missingNodeTypes.length || (!Object.keys(result.workflow).length && result.potentiallyExecutableNodeCount)) {
+          return {isError: true, content: [{type: 'text', text:
+            ['実行グラフに変換できないノードがあります。', ...result.warnings].join('\n')}]};
+        }
+      }
+    }
+    return {content: [{type: 'text', text: JSON.stringify({workflow: result.workflow, warnings: result.warnings})}]};
+  }
   if (!Object.hasOwn(actions, name) || !actions[name].includes(args?.action ?? "(call)")) throw new Error('Unsupported action');
   if (name === 'get_workflow' && !libraryRequest(args)) throw new Error('Invalid workflow library request');
   if (name === 'save_workflow' && (!libraryName(args.filename) || !args.workflow || Object.keys(args).some(k=>!['action','filename','workflow'].includes(k)))) throw new Error('Invalid workflow save');

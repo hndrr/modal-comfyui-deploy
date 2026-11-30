@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {runInNewContext} from 'node:vm';
-import {audioBudgetScript} from '../src/audio-budget.ts';
+import {audioBudgetScript} from '../src/generated/audio-budget.ts';
 import {shortFlac} from './audio-fixtures.mjs';
 const budget=runInNewContext(audioBudgetScript+';audioBudget');
 const permitted=b=>!!b && b.seconds<=600 && b.pcmBytes<=128*1024*1024;

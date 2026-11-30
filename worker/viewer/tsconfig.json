@@ -4,7 +4,7 @@
     "module": "ESNext", "moduleResolution": "bundler", "strict": true,
     "noEmit": true, "skipLibCheck": true, "types": [],
     "noUnusedLocals": true, "noUnusedParameters": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true, "jsx": "react-jsx"
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "../dashboard/**/*.ts", "../dashboard/**/*.tsx"]
 }

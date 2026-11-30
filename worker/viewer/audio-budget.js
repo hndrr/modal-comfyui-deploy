@@ -1,7 +1,6 @@
 // Runs inside the player before decodeAudioData allocates an entire PCM buffer.
 // Packet/frame counts bound expansion; container duration tags alone are not trusted.
-export const audioBudgetScript = String.raw`
-function audioBudget(b,mime){
+export function audioBudget(b,mime){
   const view=new DataView(b.buffer,b.byteOffset,b.byteLength), length=b.length;
   const tag=(at,s)=>at+s.length<=length && [...s].every((c,i)=>b[at+i]===c.charCodeAt(0));
   const u16=at=>view.getUint16(at,true), u32=at=>view.getUint32(at,true);
@@ -133,4 +132,3 @@ function audioBudget(b,mime){
     }
   }catch{}
 }
-`;

@@ -1,0 +1,30 @@
+.wf-root{display:flex;flex-direction:column;min-height:520px;font:13px system-ui,sans-serif}
+.wf-root .toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-bottom:1px solid var(--line)}
+.wf-root .toolbar input,.wf-root .toolbar select{max-width:200px}
+.wf-root .spacer{flex:1}
+.wf-main{display:flex;height:clamp(420px,60vh,720px);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.wf-canvas{flex:1;min-width:0;position:relative}
+.wf-root .panel{width:300px;overflow:auto;padding:8px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.wf-root .panel h4{margin:4px 0}
+.wf-root .field{display:flex;flex-direction:column;gap:4px}
+.wf-root .field.check{flex-direction:row;align-items:center}
+.wf-root .field input,.wf-root .field textarea,.wf-root .field select{font:inherit;width:100%;box-sizing:border-box}
+.wf-root .bad{outline:2px solid #d33}
+.wf-root .msg{padding:4px 8px;white-space:pre-wrap}
+.wf-root .msg.err{color:light-dark(#a11b21,#ffabab)}
+.wf-root .msg.warn{color:light-dark(#775000,#ffdd91)}
+.wf-root .found{display:flex;flex-direction:column;max-height:200px;overflow:auto}
+.wf-root .found button{text-align:left}
+.wf-node{background:var(--surface);border:1px solid #888;border-radius:6px;min-width:180px;max-width:320px;font-size:12px}
+.wf-node.sel{border-color:#06f;box-shadow:0 0 0 2px #06f4}
+.wf-node.bypass{background:light-dark(#f3e8ff,#493653);border-color:#a855f7}
+.wf-node.muted{opacity:.5}
+.wf-title{padding:4px 8px;background:var(--wash);border-radius:6px 6px 0 0;font-weight:600}
+.wf-io{display:flex;justify-content:space-between;gap:8px;padding:4px 0}
+.wf-slot{position:relative;padding:1px 10px}
+.wf-root .right{text-align:right}
+.wf-vals{border-top:1px solid var(--line);padding:4px 8px;color:var(--muted);overflow:hidden}
+.wf-group{width:100%;height:100%;border:2px solid;border-radius:4px;box-sizing:border-box}
+.wf-group.sel{outline:2px solid #06f}
+.wf-gtitle{color:#fff;padding:2px 6px;font-weight:600}
+@media(max-width:680px){.wf-main{height:auto;display:block}.wf-canvas{height:54vh;min-height:280px}.wf-root .panel{width:100%;border-left:0;border-top:1px solid var(--line)}.wf-root .toolbar input,.wf-root .toolbar select{max-width:100%}}

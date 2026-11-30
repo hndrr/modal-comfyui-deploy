@@ -515,8 +515,8 @@ test('redline reads the original with or without sharing and opens a private dra
     assert.ok(tool);
     assert.equal(tools.some(t=>t.name==='open_split_review_share'),!!delivery);
     const resource=await rpc('resources/read',{uri:tool._meta.ui.resourceUri},delivery);
-    assert.match(resource.contents[0].text,/read_split_review_part/);
-    assert.deepEqual(resource.contents[0]._meta.ui.csp.connectDomains,delivery?[origin]:[]);
+    assert.ok(resource.contents[0].text.includes("read_split_review_part"));
+    assert.deepEqual(resource.contents[0]._meta.ui.csp.connectDomains,["blob:","data:",...(delivery ? [origin] : [])]);
     assert.deepEqual(resource.contents[0]._meta.ui.csp.resourceDomains,[browser,"blob:","data:"]);
     for(const [selector,expected,videoIndex] of [[{},f.files[2],0],[{output_index:2},f.files[2],0],[{output_index:0},f.files[0],1],[{output_index:4},f.files[4],2]]) {
       const result=await call('open_split_video_review',selector,delivery);
