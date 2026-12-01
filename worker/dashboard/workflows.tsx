@@ -235,7 +235,7 @@ function Field({ label, value, choices, onCommit }: { label: string; value: unkn
   if (typeof value === 'boolean') {
     return <label className="field check"><input type="checkbox" checked={value} onChange={e => onCommit(e.target.checked)} />{label}</label>
   }
-  if (choices?.length && (typeof value === 'string' || typeof value === 'number')) {
+  if (Array.isArray(choices) && choices.length && (typeof value === 'string' || typeof value === 'number')) {
     return (
       <label className="field">
         <span>{label}</span>

@@ -15,15 +15,16 @@ const IMAGE=/\.(png|jpe?g|webp|gif)$/i;
 const kindOf=(name:string)=>IMAGE.test(name)?"image":/\.(mp4|mov|webm|mkv)$/i.test(name)?"video":/\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(name)?"audio":/\.(glb|spz)$/i.test(name)?"3d":"file";
 
 // Thumbnails are cached for the page's lifetime. null means "no thumbnail" and shows the type badge.
-const thumbs=new Map<string,string|null>(),asked=new Set<string>();
+// Every mounted caller is notified, so a fetch that outlives the effect that started it still shows up.
+const thumbs=new Map<string,string|null>(),asked=new Set<string>(),listeners=new Set<()=>void>();
 const thumbKey=(f:File_)=>(f.subfolder?f.subfolder+"/":"")+f.filename;
 function useThumbnails(files:File_[]) {
   const [,bump]=useState(0);
   const key=files.map(thumbKey).join("\n");
+  useEffect(()=>{const f=()=>bump(n=>n+1);listeners.add(f);return()=>{listeners.delete(f)}},[]);
   useEffect(()=>{
     const missing=files.filter(f=>IMAGE.test(f.filename)&&!asked.has(thumbKey(f)));
     if(!missing.length)return;
-    let alive=true;
     missing.forEach(f=>asked.add(thumbKey(f)));
     void(async()=>{
       for(let i=0;i<missing.length;i+=24){
@@ -32,10 +33,9 @@ function useThumbnails(files:File_[]) {
           const r=await call("read_split_thumbnails",{files:chunk.map(f=>({filename:f.filename,subfolder:f.subfolder??""}))}) as {items?:(File_&{data?:string;mimeType?:string})[]};
           for(const it of r.items??[])thumbs.set(thumbKey(it),it.data?`data:${it.mimeType};base64,${it.data}`:null);
         }catch{chunk.forEach(f=>thumbs.set(thumbKey(f),null))}
-        if(alive)bump(n=>n+1);
+        listeners.forEach(f=>f());
       }
     })();
-    return()=>{alive=false};
   },[key]);
   return (f:File_)=>thumbs.get(thumbKey(f));
 }
