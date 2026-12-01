@@ -217,6 +217,7 @@ const GPU_LABEL: Record<Gpu, string> = { auto: '自動', 'auto-speed': '自動�
 const CONTROL_LABEL: Record<string, string> = { fixed: '固定', increment: '1ずつ増やす', decrement: '1ずつ減らす', randomize: 'ランダム' }
 const MEDIA_FIELDS = new Set(['image', 'audio', 'video'])
 const NEW = '\u0000new'
+const JOB = '\u0000job:'
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32)
 
 /** ComfyUI changes seeds after each queued run according to control_after_generate. */
@@ -241,9 +242,9 @@ function Field({ label, value, choices, onCommit }: { label: string; value: unkn
     return (
       <label className="field">
         <span>{label}</span>
-        <select value={String(value)} onChange={e => onCommit(typeof value === 'number' ? Number(e.target.value) : e.target.value)}>
-          {!choices.some(c => String(c) === String(value)) && <option value={String(value)}>{String(value)}（一覧にありません）</option>}
-          {choices.map(c => <option key={String(c)} value={String(c)}>{String(c)}</option>)}
+        <select value={String(choices.findIndex(c => c === value))} onChange={e => { const i = Number(e.target.value); if (i >= 0) onCommit(choices[i]) }}>
+          {!choices.includes(value) && <option value="-1">{String(value)}（一覧にありません）</option>}
+          {choices.map((c, i) => <option key={i} value={i}>{String(c)}</option>)}
         </select>
       </label>
     )
@@ -416,6 +417,11 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   const [saveName, setSaveName] = useState('')
   const [gpu, setGpu] = useState<Gpu>('auto')
   const [pending, setPending] = useState<Frozen | null>(null)
+  // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
+  const revision = useRef(0)
+  const sentAt = useRef(0)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ type: string; label: string }[]>([])
   const [choices, setChoices] = useState<Choices>({})
@@ -456,12 +462,14 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     return [...new Set([wf, ...subgraphs(wf)].flatMap(g => g.nodes.map(n => n.type)))].filter(t => !subs.has(t)).sort().join('\n')
   }, [wf])
   useEffect(() => {
-    const missing = typesKey.split('\n').filter(t => t && !asked.current.has(t)).slice(0, 64)
-    if (!missing.length) return
+    const missing = typesKey.split('\n').filter(t => t && !asked.current.has(t))
     missing.forEach(t => asked.current.add(t))
-    call('read_split_node_choices', { node_types: missing })
-      .then(r => setChoices(c => ({ ...c, ...(obj(obj(r).choices) as Choices) })))
-      .catch(() => missing.forEach(t => asked.current.delete(t)))
+    for (let i = 0; i < missing.length; i += 64) {
+      const batch = missing.slice(i, i + 64)
+      call('read_split_node_choices', { node_types: batch })
+        .then(r => setChoices(c => ({ ...c, ...(obj(obj(r).choices) as Choices) })))
+        .catch(() => batch.forEach(t => asked.current.delete(t)))
+    }
   }, [typesKey])
 
   const run = async (f: () => Promise<void>) => {
@@ -471,6 +479,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     try { await f() } catch (e) { setErrors([errText(e)]) } finally { operation.current = false; setOperating(false); setStage('') }
   }
   const edit = (f: (d: Workflow, g: Graph) => void) => {
+    revision.current++
     setDirty(true)
     setWf(w => {
       if (!w) return w
@@ -481,7 +490,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow, name = '') => { setApproval(''); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
+  const open = (w: Workflow, name = '') => { revision.current++; setApproval(''); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -493,6 +502,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   const listFiles = async () => strs(obj(await call('get_workflow', { action: 'list' })).workflows)
 
   useEffect(() => {
+    if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
     setLoadingSource(true); setErrors([]); setWarnings([]); setNote(''); setWf(null)
     async function loadSource() {
@@ -518,6 +528,11 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     const converted = await toUi(await call('get_workflow', { action: 'get', filename: name, format: 'ui' }))
     setWarnings(converted.warnings); open(converted.workflow, name)
   })
+  const loadJob = (id: string) => run(async () => {
+    setStage('読み込み中…')
+    const converted = await toUi(obj(await call('get_job_workflow', { prompt_id: id })).workflow)
+    setWarnings(converted.warnings); open(converted.workflow)
+  })
   const choose = (target: string) => {
     if (dirty) { setDiscard(target); return }
     if (target === NEW) open(structuredClone(EMPTY))
@@ -531,6 +546,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   const save = () => run(async () => {
     const raw = saveName.trim()
     if (!wf || !raw) throw new Error('保存するファイル名を入力してください')
+    const savedAt = revision.current
     const name = /\.json$/i.test(raw) ? raw : `${raw}.json`
     setStage('API形式に変換中…')
     const api = await toApi()
@@ -540,7 +556,8 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     const p = problems(await call('save_workflow', { filename: name, workflow: wf }))
     if (p.length) { setErrors(p); return }
     setNote(`保存しました: ${name}`)
-    setCurrent(name); setDirty(false); setSaving(false)
+    setCurrent(name); setSaving(false)
+    if (revision.current === savedAt) setDirty(false)
     setFiles(await listFiles())
   })
 
@@ -573,7 +590,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     }
     if (typeof r.prompt_id === 'string') {
       setPending(null); setNote(`キューに登録しました: ${r.prompt_id}`)
-      edit(d => advanceSeeds(d))
+      if (revision.current === sentAt.current) edit(d => advanceSeeds(d))
       onJob(r.prompt_id)
       return
     }
@@ -590,6 +607,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     setStage('API形式に変換中…')
     const api = await toApi()
     setStage('検証中…')
+    sentAt.current = revision.current
     if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu })
   })
 
@@ -732,8 +750,11 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
       )}
       {discard !== null && (
         <div className="msg" data-tone="warn">
-          編集中の内容は保存されていません。破棄して{discard === NEW ? '新規作成' : `「${discard}」を開き`}ますか？
-          <button onClick={() => { const d = discard; setDiscard(null); setDirty(false); if (d === NEW) open(structuredClone(EMPTY)); else void loadFile(d) }}>破棄して続ける</button>
+          編集中の内容は保存されていません。破棄して{discard === NEW ? '新規作成' : discard.startsWith(JOB) ? 'ジョブのワークフローを開き' : `「${discard}」を開き`}ますか？
+          <button onClick={() => {
+            const d = discard; setDiscard(null)
+            if (d === NEW) open(structuredClone(EMPTY)); else if (d.startsWith(JOB)) void loadJob(d.slice(JOB.length)); else void loadFile(d)
+          }}>破棄して続ける</button>
           <button onClick={() => setDiscard(null)}>やめる</button>
         </div>
       )}

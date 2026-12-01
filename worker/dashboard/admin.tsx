@@ -87,7 +87,7 @@ function nodeRows(r: unknown): NodeRow[] {
     const o = isObj(it) ? it : {};
     const id = typeof it === 'string' ? it : str(o.id) ?? str(o.name) ?? show(it);
     const name = str(o.display_name) ?? str(o.name) ?? id;
-    return { id, name, sub: str(o.category) ?? (name !== id ? id : undefined), desc: str(o.description), version: str(o.version) ?? str(o.latest_version) };
+    return { id, name, sub: str(o.category), desc: str(o.description), version: str(o.version) ?? str(o.latest_version) };
   });
 }
 
@@ -150,6 +150,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   }));
   const [mres, setMres] = useState<Listed | null>(tool === 'list_models' && initial !== undefined ? listed(args, initial) : null);
   const [allCategories, setAllCategories] = useState<string[]>([]);
+  const listBase = useRef<Obj | undefined>(undefined);
   const [inspected, setInspected] = useState<Record<string, string>>({});
   const [removed, setRemoved] = useState<{ path: string; removal_id: string }[]>([]);
   const [removalId, setRemovalId] = useState(tool === 'restore_model' ? str(args.removal_id) ?? '' : '');
@@ -195,8 +196,11 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
       setSplit(undefined);
       void read('get_split_status', {}, setSplit);
     }
-    if (p !== 'done') return;
     const path = str(op.args.path);
+    // A rejected removal usually means the file changed, so its SHA256 must be checked again.
+    if (op.tool === 'remove_model' && path && p !== 'done') setInspected(({ [path]: _, ...rest }) => rest);
+    if (p !== 'done') return;
+    if (['add_model', 'restore_model', 'remove_model'].includes(op.tool) && listBase.current) listModels(listBase.current);
     if (op.tool === 'inspect_model') {
       const version = field(r, 'version');
       if (path && version) setInspected((cur) => ({ ...cur, [path]: version }));
@@ -307,7 +311,9 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
 
   // --- モデル一覧 ---
   const listModels = (base: Obj, offset = 0) => {
-    const a: Obj = { ...base, limit: PAGE, offset };
+    const { offset: _, limit: __, ...kept } = base;
+    listBase.current = kept;
+    const a: Obj = { ...kept, limit: PAGE, offset };
     void read('list_models', a, (r) => {
       setMres((prev) => listed(a, r, prev));
       if (!str(a.category) && !str(a.query) && !offset && isObj(r) && Array.isArray(r.categories)) setAllCategories(listed(a, r).categories);
@@ -315,7 +321,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   };
   // 保存済みのカテゴリは配信用CPUから読むだけなので、タブを開いたときに取得する。
   useEffect(() => {
-    if (tab === 'models' && !mres && !loading) listModels({ source: 'storage' });
+    if (tab === 'models' && !mres) listModels({ source: 'storage' });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- タブを初めて開いたときだけ。
   }, [tab]);
   const mArgs = mres?.args ?? {};
@@ -384,7 +390,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
                 e.preventDefault();
                 listModels({ source: mq.source, ...(category ? { category } : {}), ...(mq.query.trim() ? { query: mq.query.trim() } : {}) });
               }}>
-                <input type="search" aria-label="モデルを検索" placeholder={category ? `${category} 内を検索` : 'カテゴリ名・モデル名で検索'}
+                <input type="search" aria-label="モデルを検索" placeholder={category ? `${category} 内のモデル名で検索` : 'カテゴリ名で検索（モデル名はカテゴリを選んでから）'}
                   value={mq.query} onChange={(e) => setMq({ ...mq, query: e.target.value })} />
                 <button type="submit" disabled={loading !== null}>検索</button>
               </form>
@@ -419,7 +425,8 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
                             <td>{m.size !== undefined ? bytes(m.size) : '—'}</td>
                             <td>
                               {isStorage && m.path && (
-                                removing && removing.phase !== 'error' && removing.phase !== 'failed' ? <span className="muted">{removing.phase === 'done' ? '退避済み' : '退避中…'}</span>
+                                removing && (removing.phase === 'submitting' || removing.phase === 'running') ? <span className="muted">退避中…</span>
+                                : removing?.phase === 'done' && removed.some((x) => x.path === m.path) ? <span className="muted">退避済み</span>
                                 : check?.phase === 'submitting' || check?.phase === 'running' ? <span className="muted">検査中…</span>
                                 : version ? (
                                   <span className="row-actions">
@@ -502,9 +509,9 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
                 <li>
                   <h4>候補環境を準備</h4>
                   <p className="muted">稼働中の環境を複製して、変更用の候補を作ります。</p>
-                  <button type="button" disabled={envLocked || active === undefined || active === null}
+                  <button type="button" disabled={envLocked || active === undefined || active === null || candidateStatus === 'failed'}
                     onClick={() => ask('候補環境を準備', 'prepare_environment', { active }, <dl className="facts"><dt>元にする版</dt><dd><code>{show(active)}</code></dd></dl>)}>準備…</button>
-                  <span className="muted small">{lockReason || (candidate ? '候補がすでにあります。準備しても今の候補をそのまま使います。' : '')}</span>
+                  <span className="muted small">{lockReason || (candidateStatus === 'failed' ? '失敗した候補があります。先に下の「破棄…」で破棄してください。' : candidate ? '候補がすでにあります。準備しても今の候補をそのまま使います。' : '')}</span>
                 </li>
                 <li>
                   <h4>カスタムノードを追加・更新</h4>
@@ -555,7 +562,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
             {nres && (
               <>
                 {nres.rows.length ? (
-                  <ul className="rows">{nres.rows.map((r) => <li key={r.id}><strong>{r.name}</strong>{r.sub && <span className="muted"> {r.sub}</span>}</li>)}</ul>
+                  <ul className="rows">{nres.rows.map((r) => <li key={r.id}><strong>{r.name}</strong>{r.name !== r.id && <> <code>{r.id}</code></>}{r.sub && <span className="muted"> {r.sub}</span>}</li>)}</ul>
                 ) : <p className="empty">該当するノードはありません。</p>}
                 {nres.next !== undefined && <button type="button" className="more" disabled={loading !== null} onClick={() => listNodes(nres.args, nres.next)}>さらに表示</button>}
               </>

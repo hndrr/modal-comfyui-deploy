@@ -110,7 +110,8 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
   useEffect(()=>{setReport(undefined)},[identity,!!directTarget]);
   useEffect(()=>{setRows([]);select(0);setNext(null);err("");load(false);
     if(mode==="inputs"||job&&!directTarget)void page();
-    if(mode==="outputs"&&!directTarget&&!history.length){let alive=true;void call("get_history",{action:"list",limit:100}).then(v=>{if(alive)setHistory((v as {items?:HistoryJob[]}).items??[])}).catch(e=>{if(alive&&!job)err(errorText(e))});return()=>{alive=false;sequence.current++}}
+    // Refresh the job list whenever the picker shows, keeping the previous rows until it arrives.
+    if(mode==="outputs"&&!directTarget&&(!job||!history.length)){let alive=true;void call("get_history",{action:"list",limit:100}).then(v=>{if(alive)setHistory((v as {items?:HistoryJob[]}).items??[])}).catch(e=>{if(alive&&!job)err(errorText(e))});return()=>{alive=false;sequence.current++}}
     return()=>{sequence.current++};
   },[identity,revision,!!directTarget]);
   function choose(i:number){selectionVersion.current++;annotate(undefined);scroll.current=list.current?.scrollTop??0;select(i);setShow(true);setReport(undefined);}

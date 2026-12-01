@@ -59,7 +59,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         const r=await mediaSend("/thumbnail?"+new URLSearchParams({filename,subfolder}),{method:"GET",signal:AbortSignal.timeout(20_000)});
         if (!r.ok) {await r.body?.cancel();return {filename,subfolder};}
         const bytes=await readAtMost(r,512*1024);
-        return bytes ? {filename,subfolder,mimeType:"image/webp",data:base64(bytes)} : {filename,subfolder};
+        return bytes?.length ? {filename,subfolder,mimeType:"image/webp",data:base64(bytes)} : {filename,subfolder};
       } catch {return {filename,subfolder};}
     }));
     return {structuredContent:{items},content:[{type:"text",text:items.filter(i=>"data" in i).length+"/"+items.length+" thumbnails"}]};
