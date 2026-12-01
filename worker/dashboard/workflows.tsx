@@ -760,8 +760,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       )}
       {discard !== null && (
         <div className="msg" data-tone="warn">
-          編集中の内容は保存されていません。破棄して{discard === NEW ? '新規作成' : discard.startsWith(JOB) ? 'ジョブのワークフローを開き' : `「${discard}」を開き`}ますか？
-          <button onClick={() => {
+          編集中の内容は保存されていません。破棄して{discard === NEW ? '新規作成し' : discard.startsWith(JOB) ? 'ジョブのワークフローを開き' : `「${discard}」を開き`}ますか？
+          <button disabled={busy} onClick={() => {
             const d = discard; setDiscard(null)
             if (d === NEW) open(structuredClone(EMPTY)); else if (d.startsWith(JOB)) void loadJob(d.slice(JOB.length)); else void loadFile(d)
           }}>破棄して続ける</button>
