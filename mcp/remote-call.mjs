@@ -12,7 +12,60 @@ const actions=Object.fromEntries(Object.entries(policy).map(([name, rows]) =>
 // Compatibility when the separate saved-data endpoint is not configured.
 // These remain server-side calls; clients only connect to HTTPS /mcp.
 actions.get_history=['list','diagnose'];
+const SCALAR_WIDGETS = ['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO'];
+// Widget names in widgets_values order, as the editor lays them out. control_after_generate
+// slots are recognized by the dashboard from the values themselves.
+function widgetNames(def) {
+  const required = def.input?.required ?? {}, optional = def.input?.optional ?? {};
+  const order = def.input_order ? [...(def.input_order.required ?? []), ...(def.input_order.optional ?? [])]
+    : [...Object.keys(required), ...Object.keys(optional)];
+  const names = [];
+  for (const name of order) {
+    const spec = Object.hasOwn(required, name) ? required[name] : Object.hasOwn(optional, name) ? optional[name] : undefined;
+    if (!Array.isArray(spec)) continue;
+    const type = spec[0], cfg = spec[1] && typeof spec[1] === 'object' ? spec[1] : {};
+    if (cfg.forceInput === true || (!Object.hasOwn(required, name) && cfg.defaultInput === true)) continue;
+    const widget = Array.isArray(type) || Array.isArray(cfg.options) || SCALAR_WIDGETS.includes(cfg.widgetType) ||
+      (typeof type === 'string' && type.split(',').every(part => SCALAR_WIDGETS.includes(part.trim())));
+    if (!widget) continue;
+    names.push(name);
+    // Loaders serialize their upload button right after the file selector.
+    if (cfg.image_upload === true || cfg.audio_upload === true || cfg.video_upload === true) names.push('upload');
+  }
+  return names;
+}
+
+async function definitions(origin) {
+  const response = await fetch(new URL('/object_info', origin), {
+    headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
+  });
+  if (!response.ok) throw new Error('Could not read installed node definitions');
+  return response.json();
+}
+
 export async function invoke({name, arguments: args}, dir, origin = 'http://127.0.0.1:8000') {
+  if (name === 'read_split_node_choices') {
+    const types = args?.node_types;
+    if (!Array.isArray(types) || types.length > 64 || !types.every(t => typeof t === 'string' && t && t.length <= 200)) {
+      throw new Error('Expected node_types');
+    }
+    // Node types come from the workflow, so read only own definitions and keep the result prototype-free.
+    const defs = await definitions(origin), choices = Object.create(null), widgets = Object.create(null);
+    for (const type of new Set(types)) {
+      if (!Object.hasOwn(defs, type)) continue;
+      const fields = Object.create(null);
+      for (const section of ['required', 'optional']) {
+        for (const [field, spec] of Object.entries(defs[type].input?.[section] ?? {})) {
+          // Legacy combos list values first; COMBO specs keep them in options.
+          const values = Array.isArray(spec?.[0]) ? spec[0] : spec?.[0] === 'COMBO' ? spec[1]?.options : undefined;
+          if (Array.isArray(values)) fields[field] = values.filter(v => ['string', 'number'].includes(typeof v)).slice(0, 5000);
+        }
+      }
+      choices[type] = fields;
+      widgets[type] = widgetNames(defs[type]);
+    }
+    return {content: [{type: 'text', text: JSON.stringify({choices, widgets})}]};
+  }
   if (name === 'convert_split_workflow') {
     const { convertApiToUi, convertUiToApi, isApiFormat, isUiFormat } =
       await import('comfyui-mcp/dist/services/workflow-converter.js');
@@ -22,18 +75,14 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
     }
     let result = {workflow, warnings: []};
     if (format === 'ui' ? !isUiFormat(workflow) : isUiFormat(workflow)) {
-      const response = await fetch(new URL('/object_info', origin), {
-        headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
-      });
-      if (!response.ok) throw new Error('Could not read installed node definitions');
-      const definitions = await response.json();
-      if (format === 'ui') result = convertApiToUi(workflow, definitions);
+      const defs = await definitions(origin);
+      if (format === 'ui') result = convertApiToUi(workflow, defs);
       else {
         // ComfyUI 1.0 uses named links at the root. The pinned converter expects
         // tuple links there and named links in subgraph definitions.
         const links = workflow.links.map(link => Array.isArray(link) ? link :
           [link.id, link.origin_id, link.origin_slot, link.target_id, link.target_slot, link.type]);
-        result = convertUiToApi({...workflow, links}, definitions);
+        result = convertUiToApi({...workflow, links}, defs);
         if (result.missingNodeTypes.length || (!Object.keys(result.workflow).length && result.potentiallyExecutableNodeCount)) {
           return {isError: true, content: [{type: 'text', text:
             ['実行グラフに変換できないノードがあります。', ...result.warnings].join('\n')}]};

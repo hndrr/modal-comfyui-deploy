@@ -9,7 +9,7 @@ import modal
 from comfy_split.storage import MOUNTS, VOLUME_NAMES
 
 app = modal.App("comfyui-split-media")
-image = modal.Image.debian_slim(python_version="3.12").add_local_python_source("comfy_split")
+image = modal.Image.debian_slim(python_version="3.12").pip_install("pillow==13.0.0").add_local_python_source("comfy_split")
 volumes = {key: modal.Volume.from_name(VOLUME_NAMES[key]) for key in ("output", "data", "models")}
 
 

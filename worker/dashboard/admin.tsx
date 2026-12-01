@@ -1,5 +1,7 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Tabs, TabsList, TabsTab } from '@ui-sdk/react/tabs';
 import { call, callRaw, payload, type Result } from './host';
+import { Facts, bytes, errorText } from './facts';
 
 type Obj = Record<string, unknown>;
 type Phase = 'submitting' | 'running' | 'done' | 'failed' | 'unknown' | 'error';
@@ -8,7 +10,8 @@ type Op = OpRef & { phase: Phase; accepted: boolean; result?: unknown; error?: s
 type Confirm = { title: string; tool: string; args: Obj; body: ReactNode };
 type Entry = { name: string; path?: string; size?: number };
 type Tab = 'models' | 'env' | 'nodes' | 'billing';
-type Listed = { args: Obj; result: unknown };
+type Listed = { args: Obj; result: unknown; categories: string[]; models: Entry[] };
+type NodeRow = { id: string; name: string; sub?: string; desc?: string; version?: string };
 
 const MODEL_TOOLS = ['list_models', 'inspect_model', 'remove_model', 'restore_model', 'add_model'];
 const ENV_TOOLS = ['get_split_status', 'prepare_environment', 'change_node', 'apply_environment', 'discard_environment'];
@@ -17,39 +20,29 @@ const ENV_WRITES = new Set(ENV_TOOLS.slice(1));
 const WRITES = new Set(['inspect_model', 'remove_model', 'restore_model', 'add_model', ...ENV_WRITES]);
 const SHA256 = /^[0-9a-f]{64}$/i;
 const POLL_MS = 2000;
+const PAGE = 50;
 
 const PHASE_LABEL: Record<Phase, string> = {
-  submitting: '送信中',
-  running: '実行中',
-  done: '完了',
-  failed: '失敗',
-  unknown: '結果不明。対象のモデルまたは環境の状態を確認してください。',
-  error: 'エラー',
+  submitting: '送信中', running: '実行中', done: '完了', failed: '失敗',
+  unknown: '結果不明。対象のモデルまたは環境の状態を確認してください。', error: 'エラー',
 };
+const PHASE_TONE: Record<Phase, string> = { submitting: 'run', running: 'run', done: 'ok', failed: 'bad', unknown: 'wait', error: 'bad' };
+const OP_LABEL: Record<string, string> = {
+  inspect_model: 'モデルの検査', remove_model: 'モデルの退避', restore_model: 'モデルの復元', add_model: 'モデルの追加',
+  prepare_environment: '候補環境の準備', change_node: 'カスタムノードの変更', apply_environment: '候補環境の適用',
+  discard_environment: '候補環境の破棄', get_admin_operation: '操作の状態確認',
+};
+const OP_VERB: Record<string, string> = {
+  remove_model: '退避する', restore_model: '復元する', add_model: '追加する', prepare_environment: '準備する',
+  change_node: '変更する', apply_environment: '検証して適用する', discard_environment: '破棄する',
+};
+const CANDIDATE_LABEL: Record<string, string> = { creating: '作成中', editing: '編集中', validating: 'GPUで検証中', failed: '失敗' };
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : undefined);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const show = (v: unknown) => (v === undefined || v === null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-const pretty = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-const errText = (e: unknown) =>
-  e instanceof Error ? e.message : isObj(e) && typeof e.message === 'string' ? e.message : String(e);
-
-function fmtBytes(n: number) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
-}
-
-function fmt(key: string, v: unknown) {
-  if (typeof v === 'number' && /usd/i.test(key)) return `$${v.toFixed(2)}`;
-  if (typeof v === 'number' && /bytes/i.test(key)) return fmtBytes(v);
-  return show(v);
-}
+const target = (a: Obj) => str(a.path) ?? str(a.node) ?? (str(a.repo) && `${a.repo}/${a.file}`) ?? str(a.removal_id) ?? str(a.candidate);
 
 // 操作の状態。status が無い同期応答は完了とみなし、未知の status は get_admin_operation で追跡する。
 function phaseOf(r: unknown): Phase {
@@ -87,65 +80,15 @@ function toEntries(list: unknown, category?: string): Entry[] {
   });
 }
 
-function rowsOf(r: unknown): unknown[] {
-  if (Array.isArray(r)) return r;
-  if (!isObj(r)) return [];
-  for (const k of ['nodes', 'results', 'items']) if (Array.isArray(r[k])) return r[k] as unknown[];
-  return [];
-}
-
-function Fields({ value, skip = [] }: { value: unknown; skip?: string[] }) {
-  if (!isObj(value)) return value === undefined ? null : <pre>{pretty(value)}</pre>;
-  const entries = Object.entries(value).filter(([k]) => !skip.includes(k));
-  const flat = entries.filter(([, v]) => v === null || typeof v !== 'object');
-  const nested = entries.filter(([, v]) => v !== null && typeof v === 'object');
-  return (
-    <>
-      {flat.length > 0 && (
-        <dl className="field">
-          {flat.map(([k, v]) => (
-            <Fragment key={k}>
-              <dt>{k}</dt>
-              <dd>{fmt(k, v)}</dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
-      {nested.length > 0 && (
-        <details>
-          <summary>詳細（{nested.map(([k]) => k).join(', ')}）</summary>
-          <pre>{JSON.stringify(Object.fromEntries(nested), null, 2)}</pre>
-        </details>
-      )}
-    </>
-  );
-}
-
-function Rows({ items }: { items: unknown[] }) {
-  if (items.length === 0) return <p>該当なし</p>;
-  return (
-    <ul>
-      {items.map((it) => {
-        const o = isObj(it) ? it : {};
-        const name = typeof it === 'string' ? it : str(o.name) ?? str(o.id) ?? str(o.title) ?? show(it);
-        const version = str(o.version) ?? str(o.latest_version);
-        const desc = str(o.description);
-        return (
-          <li key={str(o.id) ?? name}>
-            <strong>{name}</strong>
-            {version && <> <code>{version}</code></>}
-            {desc && <div>{desc}</div>}
-            {isObj(it) && (
-              <details>
-                <summary>詳細</summary>
-                <pre>{JSON.stringify(it, null, 2)}</pre>
-              </details>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
+/** Installed nodes and registry packs share one compact row shape. */
+function nodeRows(r: unknown): NodeRow[] {
+  const list = Array.isArray(r) ? r : isObj(r) ? [r.nodes, r.results, r.items].find(Array.isArray) ?? [] : [];
+  return list.map((it) => {
+    const o = isObj(it) ? it : {};
+    const id = typeof it === 'string' ? it : str(o.id) ?? str(o.name) ?? show(it);
+    const name = str(o.display_name) ?? str(o.name) ?? id;
+    return { id, name, sub: str(o.category), desc: str(o.description), version: str(o.version) ?? str(o.latest_version) };
+  });
 }
 
 function ConfirmDialog({ c, disabled, onCancel, onOk }: { c: Confirm; disabled: boolean; onCancel: () => void; onOk: () => void }) {
@@ -155,29 +98,27 @@ function ConfirmDialog({ c, disabled, onCancel, onOk }: { c: Confirm; disabled: 
     if (d && !d.open) d.showModal();
   }, []);
   return (
-    <dialog
-      ref={ref}
-      aria-labelledby="admin-confirm-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onCancel();
-      }}
-    >
+    <dialog ref={ref} aria-labelledby="admin-confirm-title" onCancel={(e) => { e.preventDefault(); onCancel(); }}>
       <h2 id="admin-confirm-title">{c.title}</h2>
       {c.body}
       <details>
-        <summary>送信内容（{c.tool}）</summary>
-        <pre>{JSON.stringify(c.args, null, 2)}</pre>
+        <summary>送信内容</summary>
+        <pre>{JSON.stringify({ tool: c.tool, arguments: c.args }, null, 2)}</pre>
       </details>
       <div className="toolbar">
-        <button type="button" onClick={onCancel} autoFocus>
-          キャンセル
-        </button>
-        <button type="button" onClick={onOk} disabled={disabled}>
-          実行
-        </button>
+        <button type="button" onClick={onCancel} autoFocus>キャンセル</button>
+        <button type="button" data-variant="primary" onClick={onOk} disabled={disabled}>{OP_VERB[c.tool] ?? '実行する'}</button>
       </div>
     </dialog>
+  );
+}
+
+function Empty({ text, label, disabled, onClick }: { text: string; label: string; disabled: boolean; onClick: () => void }) {
+  return (
+    <div className="empty">
+      <p>{text}</p>
+      <button type="button" data-variant="primary" disabled={disabled} onClick={onClick}>{label}</button>
+    </div>
   );
 }
 
@@ -195,14 +136,25 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   const started = useRef(false);
 
   // モデル
+  const listed = (a: Obj, r: unknown, prev?: Listed | null): Listed => {
+    const o = isObj(r) ? r : {};
+    const categories = Array.isArray(o.categories) ? o.categories.map((c) => (typeof c === 'string' ? c : isObj(c) ? str(c.name) ?? show(c) : show(c))) : [];
+    const models = toEntries(o.entries ?? o.models, str(a.category));
+    return num(a.offset) && prev
+      ? { args: a, result: r, categories: [...prev.categories, ...categories], models: [...prev.models, ...models] }
+      : { args: a, result: r, categories, models };
+  };
   const [mq, setMq] = useState(() => ({
     source: tool === 'list_models' && args.source === 'runtime' ? 'runtime' : 'storage',
-    category: tool === 'list_models' ? str(args.category) ?? '' : '',
     query: tool === 'list_models' ? str(args.query) ?? '' : '',
-    limit: (tool === 'list_models' && num(args.limit)) || 50,
   }));
-  const [mres, setMres] = useState<Listed | null>(tool === 'list_models' && initial !== undefined ? { args, result: initial } : null);
-  const [inspected, setInspected] = useState<{ path: string; version: string } | null>(null);
+  const [mres, setMres] = useState<Listed | null>(tool === 'list_models' && initial !== undefined ? listed(args, initial) : null);
+  const [allCategories, setAllCategories] = useState<string[]>([]);
+  // A list opened from chat reloads with the same filters after add/restore/remove.
+  const listBase = useRef<Obj | undefined>(tool === 'list_models' && initial !== undefined
+    ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'offset' && k !== 'limit')) : undefined);
+  const [inspected, setInspected] = useState<Record<string, string>>({});
+  const [removed, setRemoved] = useState<{ path: string; removal_id: string }[]>([]);
   const [removalId, setRemovalId] = useState(tool === 'restore_model' ? str(args.removal_id) ?? '' : '');
   const [add, setAdd] = useState({ repo: '', file: '', category: '', revision: '', sha256: '' });
 
@@ -211,11 +163,9 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   const [nc, setNc] = useState<{ action: 'install' | 'update'; node: string; version: string }>({ action: 'install', node: '', version: '' });
 
   // ノード・請求
-  const [nq, setNq] = useState({
-    query: tool === 'list_nodes' ? str(args.query) ?? '' : '',
-    limit: (tool === 'list_nodes' && num(args.limit)) || 50,
-  });
-  const [nres, setNres] = useState<Listed | null>(tool === 'list_nodes' && initial !== undefined ? { args, result: initial } : null);
+  const [nq, setNq] = useState(tool === 'list_nodes' ? str(args.query) ?? '' : '');
+  const [nres, setNres] = useState<{ args: Obj; rows: NodeRow[]; next?: number } | null>(
+    tool === 'list_nodes' && initial !== undefined ? { args, rows: nodeRows(initial), next: isObj(initial) ? num(initial.next_offset) : undefined } : null);
   const [sq, setSq] = useState(tool === 'search_custom_nodes' ? str(args.query) ?? '' : '');
   const [sres, setSres] = useState<unknown>(tool === 'search_custom_nodes' ? initial : undefined);
   const [billing, setBilling] = useState<unknown>(tool === 'get_modal_billing' ? initial : undefined);
@@ -234,7 +184,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
       const data = await call(name, a);
       if (reads.current.get(name) === token) apply(data);
     } catch (e) {
-      if (reads.current.get(name) === token) setReadErr(name + ': ' + errText(e));
+      if (reads.current.get(name) === token) setReadErr(errorText(e));
     } finally {
       if (reads.current.get(name) === token) {
         reads.current.delete(name);
@@ -248,17 +198,24 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
       setSplit(undefined);
       void read('get_split_status', {}, setSplit);
     }
+    const path = str(op.args.path);
+    // A rejected removal usually means the file changed, so its SHA256 must be checked again.
+    if (op.tool === 'remove_model' && path && p !== 'done') setInspected(({ [path]: _, ...rest }) => rest);
     if (p !== 'done') return;
+    if (['add_model', 'restore_model', 'remove_model'].includes(op.tool) && listBase.current) listModels(listBase.current);
     if (op.tool === 'inspect_model') {
-      const path = str(op.args.path);
       const version = field(r, 'version');
-      if (path && version) setInspected({ path, version });
+      if (path && version) setInspected((cur) => ({ ...cur, [path]: version }));
     }
-    if (op.tool === 'remove_model') {
-      setInspected((cur) => (cur && cur.path === op.args.path ? null : cur));
+    if (op.tool === 'remove_model' && path) {
+      setInspected(({ [path]: _, ...rest }) => rest);
       const rid = field(r, 'removal_id');
-      if (rid) setRemovalId(current => current || rid);
+      if (rid) {
+        setRemovalId((current) => current || rid);
+        setRemoved((list) => [{ path, removal_id: rid }, ...list]);
+      }
     }
+    if (op.tool === 'restore_model') setRemoved((list) => list.filter((x) => x.removal_id !== op.args.removal_id));
   }
 
   async function track(op: OpRef) {
@@ -269,7 +226,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
       try {
         r = operationResult(await callRaw('get_admin_operation', { request_id: op.id }), op.id);
       } catch (e) {
-        patch(op.id, { phase: 'error', error: errText(e) });
+        patch(op.id, { phase: 'error', error: errorText(e) });
         return;
       }
       const p = phaseOf(r);
@@ -293,7 +250,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
     try {
       r = operationResult(await callRaw(op.tool, op.args), op.id);
     } catch (e) {
-      patch(op.id, { phase: 'error', error: errText(e) });
+      patch(op.id, { phase: 'error', error: errorText(e) });
       return;
     }
     settle(op, r);
@@ -345,7 +302,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
         const hasWriteArgs = WRITES.has(tool) && !!original && /^[a-zA-Z0-9_-]{1,96}$/.test(original) &&
           Object.keys(args).some(key => key !== 'request_id');
         const hasReceipt = isObj(data) && data.request_id === id && typeof data.status === 'string';
-        upsert({ ...op, phase: 'error', accepted: !hasWriteArgs || hasReceipt, result: data, error: errText(e) });
+        upsert({ ...op, phase: 'error', accepted: !hasWriteArgs || hasReceipt, result: data, error: errorText(e) });
       }
     }
     return () => {
@@ -355,410 +312,247 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   }, []);
 
   // --- モデル一覧 ---
-  const modelFormArgs = (): Obj => {
-    const a: Obj = { source: mq.source, limit: mq.limit };
-    if (mq.category) a.category = mq.category;
-    if (mq.query) a.query = mq.query;
-    return a;
+  const listModels = (base: Obj, offset = 0) => {
+    const { offset: _, limit: __, ...kept } = base;
+    listBase.current = kept;
+    const a: Obj = { ...kept, limit: PAGE, offset };
+    void read('list_models', a, (r) => {
+      setMres((prev) => listed(a, r, prev));
+      if (!str(a.category) && !str(a.query) && !offset && isObj(r) && Array.isArray(r.categories)) setAllCategories(listed(a, r).categories);
+    });
   };
-  const listModels = (base: Obj, offset: number) => {
-    const a = { ...base, offset };
-    void read('list_models', a, (r) => setMres({ args: a, result: r }));
-  };
-  const mr = isObj(mres?.result) ? mres.result : {};
+  // 保存済みのカテゴリは配信用CPUから読むだけなので、タブを開いたときに取得する。
+  useEffect(() => {
+    if (tab === 'models' && !mres) listModels({ source: 'storage' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- タブを初めて開いたときだけ。
+  }, [tab]);
   const mArgs = mres?.args ?? {};
-  const mOffset = num(mArgs.offset) ?? 0;
-  const mLimit = num(mArgs.limit) ?? 100;
+  const mr = isObj(mres?.result) ? mres.result : {};
   const mNext = num(mr.next_offset);
-  const modelSource = str(mr.source) ?? str(mArgs.source) ?? 'storage';
+  const modelSource = str(mr.source) ?? str(mArgs.source) ?? mq.source;
   const isStorage = modelSource === 'storage';
-  const categories = Array.isArray(mr.categories)
-    ? mr.categories.map((c) => (typeof c === 'string' ? c : isObj(c) ? str(c.name) ?? show(c) : show(c)))
-    : [];
-  const models = toEntries(mr.entries ?? mr.models, str(mArgs.category));
+  const category = str(mArgs.category);
+  const opFor = (t: string, path?: string) => ops.find((o) => o.tool === t && o.args.path === path);
 
   // --- 環境 ---
   const so = isObj(split) ? split : null;
   const active = so?.active;
   const candidate = isObj(so?.candidate) ? str(so.candidate.version) : str(so?.candidate);
   const envBusy = Boolean(so?.busy);
-  const candidateStatus = isObj(so?.candidate) ? so.candidate.status : undefined;
+  const candidateStatus = isObj(so?.candidate) ? str(so.candidate.status) : undefined;
   const editable = !!candidate && candidateStatus === 'editing';
   const discardable = editable || (!!candidate && candidateStatus === 'failed');
   const envLocked = mutating || envBusy || loading !== null;
-  const candidateBlock = (
-    <>
-      <h3>候補環境</h3>
-      <pre>{pretty(candidate)}</pre>
-    </>
-  );
+  const lockReason = envBusy ? '環境が処理中です。' : mutating ? 'ほかの操作が進行中です。' : '';
+  const candidateBlock = <dl className="facts"><dt>候補の版</dt><dd><code>{show(candidate)}</code></dd></dl>;
 
   // --- ノード ---
-  const listNodes = (base: Obj, offset: number) => {
-    const a = { ...base, offset };
-    void read('list_nodes', a, (r) => setNres({ args: a, result: r }));
+  const listNodes = (base: Obj, offset = 0) => {
+    const a = { ...base, limit: PAGE, offset };
+    void read('list_nodes', a, (r) => setNres((prev) => {
+      const rows = nodeRows(r);
+      return { args: a, rows: offset && prev ? [...prev.rows, ...rows] : rows, next: isObj(r) ? num(r.next_offset) : undefined };
+    }));
   };
-  const nArgs = nres?.args ?? {};
-  const nOffset = num(nArgs.offset) ?? 0;
-  const nLimit = num(nArgs.limit) ?? 50;
-  const nNext = isObj(nres?.result) ? num(nres.result.next_offset) : undefined;
 
   const addValid =
     add.repo.trim() !== '' && add.file.trim() !== '' && add.category.trim() !== '' && (add.sha256 === '' || SHA256.test(add.sha256.trim()));
 
   return (
     <div className="management">
-      <div className="toolbar" role="toolbar" aria-label="管理メニュー">
-        {(
-          [
-            ['models', 'モデル'],
-            ['env', '環境'],
-            ['nodes', 'ノード'],
-            ['billing', '請求'],
-          ] as const
-        ).map(([k, label]) => (
-          <button key={k} type="button" aria-pressed={tab === k} onClick={() => setTab(k)}>
-            {label}
-          </button>
-        ))}
-        {loading && <span aria-live="polite">読み込み中: {loading}</span>}
-      </div>
-
-      {readErr && (
-        <p role="alert" className="panel">
-          {readErr}
-        </p>
-      )}
+      <Tabs value={tab} onValueChange={(v) => { if (v) setTab(v as Tab); }}>
+        <TabsList aria-label="管理メニュー">
+          <TabsTab value="models">モデル</TabsTab>
+          <TabsTab value="env">環境</TabsTab>
+          <TabsTab value="nodes">ノード</TabsTab>
+          <TabsTab value="billing">請求</TabsTab>
+        </TabsList>
+      </Tabs>
+      {loading && <p className="muted" aria-live="polite">読み込み中…</p>}
+      {readErr && <p role="alert" className="msg" data-tone="error">{readErr}</p>}
 
       {tab === 'models' && (
         <>
+          {removed.map((x) => (
+            <div key={x.removal_id} className="msg" data-tone="ok">
+              退避しました: <code>{x.path}</code>
+              <button type="button" disabled={mutating} onClick={() => ask('モデルを元に戻す', 'restore_model', { removal_id: x.removal_id },
+                <p><code>{x.path}</code> を退避前の場所に戻します。</p>)}>元に戻す…</button>
+            </div>
+          ))}
           <section className="panel" aria-label="モデル一覧">
-            <form
-              className="toolbar"
-              onSubmit={(e) => {
+            <div className="toolbar">
+              <div className="segmented" role="group" aria-label="一覧の取得元">
+                {([['storage', '保存済み'], ['runtime', 'ComfyUIが認識']] as const).map(([s, label]) => (
+                  <button key={s} type="button" aria-pressed={mq.source === s} disabled={loading !== null}
+                    onClick={() => { setMq({ source: s, query: '' }); listModels({ source: s }); }}>{label}</button>
+                ))}
+              </div>
+              <form className="toolbar" onSubmit={(e) => {
                 e.preventDefault();
-                listModels(modelFormArgs(), 0);
-              }}
-            >
-              <label className="field">
-                ソース
-                <select value={mq.source} onChange={(e) => setMq({ ...mq, source: e.target.value })}>
-                  <option value="storage">保存済み (storage)</option>
-                  <option value="runtime">実行環境 (runtime)</option>
-                </select>
-              </label>
-              <label className="field">
-                カテゴリ
-                <input value={mq.category} onChange={(e) => setMq({ ...mq, category: e.target.value })} placeholder="空欄でカテゴリ一覧" />
-              </label>
-              <label className="field">
-                検索
-                <input value={mq.query} onChange={(e) => setMq({ ...mq, query: e.target.value })} />
-              </label>
-              <label className="field">
-                件数
-                <input type="number" min={1} value={mq.limit} onChange={(e) => setMq({ ...mq, limit: Math.max(1, Number(e.target.value) || 1) })} />
-              </label>
-              <button type="submit" disabled={loading !== null}>
-                一覧
-              </button>
-            </form>
-
+                listModels({ source: mq.source, ...(category ? { category } : {}), ...(mq.query.trim() ? { query: mq.query.trim() } : {}) });
+              }}>
+                <input type="search" aria-label="モデルを検索" placeholder={category ? `${category} 内のモデル名で検索` : 'カテゴリ名で検索（モデル名はカテゴリを選んでから）'}
+                  value={mq.query} onChange={(e) => setMq({ ...mq, query: e.target.value })} />
+                <button type="submit" disabled={loading !== null}>検索</button>
+              </form>
+            </div>
             {mres && (
               <>
-                <p>
-                  {modelSource}
-                  {str(mArgs.category) && ` / ${str(mArgs.category)}`}
-                  {str(mArgs.query) && ` / 「${str(mArgs.query)}」`} ・ offset {mOffset}
-                </p>
-                {!isStorage && mArgs.source !== 'runtime' && <p>保存済みモデルの一覧を取得できなかったため、実行環境の一覧を表示しています。</p>}
-
-                {categories.length > 0 && (
-                  <ul>
-                    {categories.map((c) => (
-                      <li key={c}>
-                        <button
-                          type="button"
-                          disabled={loading !== null}
-                          onClick={() => {
-                            setMq({ source: modelSource, category: c, query: '', limit: mLimit });
-                            listModels({ source: modelSource, category: c, limit: mLimit }, 0);
-                          }}
-                        >
-                          {c}
-                        </button>
-                      </li>
+                <nav className="crumbs" aria-label="カテゴリ">
+                  <button type="button" disabled={!category || loading !== null} onClick={() => { setMq({ ...mq, query: '' }); listModels({ source: modelSource }); }}>すべてのカテゴリ</button>
+                  {category && <><span>›</span><button type="button" disabled>{category}</button></>}
+                  {str(mArgs.query) && <span className="muted">「{str(mArgs.query)}」の検索結果</span>}
+                </nav>
+                {!isStorage && mArgs.source !== 'runtime' && <p className="msg" data-tone="warn">保存済みモデルの一覧を取得できなかったため、ComfyUIが認識している一覧を表示しています。</p>}
+                {mres.categories.length > 0 && (
+                  <div className="chips">
+                    {mres.categories.map((c) => (
+                      <button key={c} type="button" disabled={loading !== null}
+                        onClick={() => { setMq({ ...mq, query: '' }); listModels({ source: modelSource, category: c }); }}>{c}</button>
                     ))}
-                  </ul>
+                  </div>
                 )}
-
-                {models.length > 0 && (
+                {mres.models.length > 0 && (
                   <table>
-                    <thead>
-                      <tr>
-                        <th scope="col">名前</th>
-                        <th scope="col">パス</th>
-                        <th scope="col">サイズ</th>
-                        <th scope="col">操作</th>
-                      </tr>
-                    </thead>
+                    <thead><tr><th scope="col">モデル</th><th scope="col">サイズ</th><th scope="col">操作</th></tr></thead>
                     <tbody>
-                      {models.map((m, i) => (
-                        <tr key={`${m.path ?? m.name}-${i}`}>
-                          <td>{m.name}</td>
-                          <td>
-                            <code>{m.path ?? '—'}</code>
-                          </td>
-                          <td>{m.size !== undefined ? fmtBytes(m.size) : '—'}</td>
-                          <td>
-                            {isStorage && m.path && (
-                              <button
-                                type="button"
-                                disabled={mutating}
-                                onClick={() => {
-                                  setInspected(null);
-                                  submit('inspect_model', { path: m.path });
-                                }}
-                              >
-                                検査
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {mres.models.map((m, i) => {
+                        const version = m.path ? inspected[m.path] : undefined;
+                        const check = opFor('inspect_model', m.path);
+                        const removing = opFor('remove_model', m.path);
+                        return (
+                          <tr key={`${m.path ?? m.name}-${i}`}>
+                            <td>{m.name}{m.path && m.path !== m.name && <div className="muted small"><code>{m.path}</code></div>}</td>
+                            <td>{m.size !== undefined ? bytes(m.size) : '—'}</td>
+                            <td>
+                              {isStorage && m.path && (
+                                removing && (removing.phase === 'submitting' || removing.phase === 'running') ? <span className="muted">退避中…</span>
+                                : removing?.phase === 'done' && removed.some((x) => x.path === m.path) ? <span className="muted">退避済み</span>
+                                : check?.phase === 'submitting' || check?.phase === 'running' ? <span className="muted">検査中…</span>
+                                : version ? (
+                                  <span className="row-actions">
+                                    <code title={version}>SHA256 {version.slice(0, 8)}…</code>
+                                    <button type="button" data-variant="danger" disabled={!SHA256.test(version) || mutating}
+                                      onClick={() => ask('モデルを退避', 'remove_model', { path: m.path, version },
+                                        <>
+                                          <p>このモデルを保存場所から退避します。退避後に表示される「元に戻す」で復元できます。</p>
+                                          <dl className="facts"><dt>パス</dt><dd><code>{m.path}</code></dd><dt>SHA256</dt><dd><code>{version}</code></dd></dl>
+                                        </>)}>退避…</button>
+                                  </span>
+                                ) : (
+                                  <button type="button" disabled={mutating} title="退避の前に、ファイルの内容（SHA256）を確認します"
+                                    onClick={() => submit('inspect_model', { path: m.path })}>{check && check.phase !== 'done' ? '再検査' : '検査'}</button>
+                                )
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
-                {categories.length === 0 && models.length === 0 && <p>該当なし</p>}
-
-                <div className="toolbar">
-                  <button type="button" disabled={loading !== null || mOffset === 0} onClick={() => listModels(mArgs, Math.max(0, mOffset - mLimit))}>
-                    前へ
-                  </button>
-                  <button type="button" disabled={loading !== null || mNext === undefined} onClick={() => mNext !== undefined && listModels(mArgs, mNext)}>
-                    次へ
-                  </button>
-                </div>
-                <Fields value={mres.result} skip={['categories', 'models', 'next_offset']} />
+                {mres.categories.length === 0 && mres.models.length === 0 && <p className="empty">該当するモデルはありません。</p>}
+                {mNext !== undefined && <button type="button" className="more" disabled={loading !== null} onClick={() => listModels(mArgs, mNext)}>さらに表示</button>}
               </>
             )}
           </section>
 
-          <section className="panel" aria-label="検査済みモデル">
-            <h3>検査済みモデル</h3>
-            {inspected ? (
-              <dl className="field">
-                <dt>パス</dt>
-                <dd>
-                  <code>{inspected.path}</code>
-                </dd>
-                <dt>SHA256</dt>
-                <dd>
-                  <code>{inspected.version}</code>
-                </dd>
-              </dl>
-            ) : (
-              <p>未検査です。退避するには一覧から「検査」を実行してください。</p>
-            )}
-            {inspected && !SHA256.test(inspected.version) && <p role="alert">検査結果のバージョンが SHA256 形式ではないため退避できません。</p>}
-            <div className="toolbar">
-              <button
-                type="button"
-                disabled={!inspected || !SHA256.test(inspected.version) || mutating}
-                onClick={() =>
-                  inspected &&
-                  ask(
-                    'モデルを退避',
-                    'remove_model',
-                    { path: inspected.path, version: inspected.version },
-                    <dl className="field">
-                      <dt>パス</dt>
-                      <dd>
-                        <code>{inspected.path}</code>
-                      </dd>
-                      <dt>SHA256</dt>
-                      <dd>
-                        <code>{inspected.version}</code>
-                      </dd>
-                    </dl>,
-                  )
-                }
-              >
-                退避…
-              </button>
-            </div>
-          </section>
-
-          <section className="panel" aria-label="モデルの復元">
-            <h3>復元</h3>
-            <div className="toolbar">
-              <label className="field">
-                removal_id
-                <input value={removalId} onChange={(e) => setRemovalId(e.target.value)} />
-              </label>
-              <button
-                type="button"
-                disabled={removalId.trim() === '' || mutating}
-                onClick={() =>
-                  ask(
-                    'モデルを復元',
-                    'restore_model',
-                    { removal_id: removalId.trim() },
-                    <p>
-                      removal_id <code>{removalId.trim()}</code> を復元します。
-                    </p>,
-                  )
-                }
-              >
-                復元…
-              </button>
-            </div>
-          </section>
-
           <section className="panel" aria-label="モデルの追加">
-            <h3>追加</h3>
-            <div className="toolbar">
-              {(
-                [
-                  ['repo', 'リポジトリ *'],
-                  ['file', 'ファイル *'],
-                  ['category', 'カテゴリ *'],
-                  ['revision', 'リビジョン'],
-                  ['sha256', 'SHA256'],
-                ] as const
-              ).map(([k, label]) => (
-                <label key={k} className="field">
-                  {label}
-                  <input value={add[k]} onChange={(e) => setAdd({ ...add, [k]: e.target.value })} />
-                </label>
-              ))}
-              <button
-                type="button"
-                disabled={!addValid || mutating}
-                onClick={() => {
-                  const a: Obj = { repo: add.repo.trim(), file: add.file.trim(), category: add.category.trim() };
-                  if (add.revision.trim()) a.revision = add.revision.trim();
-                  if (add.sha256.trim()) a.sha256 = add.sha256.trim().toLowerCase();
-                  ask('モデルを追加', 'add_model', a, <Fields value={a} />);
-                }}
-              >
-                追加…
-              </button>
-            </div>
-            {add.sha256 !== '' && !SHA256.test(add.sha256.trim()) && <p role="alert">SHA256 は64桁の16進数で入力してください。</p>}
+            <h3>Hugging Face からモデルを追加</h3>
+            <form className="form-grid" onSubmit={(e) => {
+              e.preventDefault();
+              const a: Obj = { repo: add.repo.trim(), file: add.file.trim(), category: add.category.trim() };
+              if (add.revision.trim()) a.revision = add.revision.trim();
+              if (add.sha256.trim()) a.sha256 = add.sha256.trim().toLowerCase();
+              ask('モデルを追加', 'add_model', a, <Facts value={a} labels={{ repo: 'リポジトリ', file: 'ファイル', category: 'カテゴリ', revision: 'リビジョン' }} />);
+            }}>
+              <label className="field">リポジトリ<input required placeholder="owner/name" value={add.repo} onChange={(e) => setAdd({ ...add, repo: e.target.value })} /></label>
+              <label className="field">ファイル<input required placeholder="path/in/repo.safetensors" value={add.file} onChange={(e) => setAdd({ ...add, file: e.target.value })} /></label>
+              <label className="field">保存先カテゴリ<input required list="admin-categories" placeholder="checkpoints など" value={add.category} onChange={(e) => setAdd({ ...add, category: e.target.value })} /></label>
+              <datalist id="admin-categories">{allCategories.map((c) => <option key={c} value={c} />)}</datalist>
+              <details className="field">
+                <summary>詳細設定（リビジョン・SHA256）</summary>
+                <label className="field">リビジョン<input placeholder="main" value={add.revision} onChange={(e) => setAdd({ ...add, revision: e.target.value })} /></label>
+                <label className="field">SHA256（分かる場合）<input value={add.sha256} onChange={(e) => setAdd({ ...add, sha256: e.target.value })} /></label>
+                {add.sha256 !== '' && !SHA256.test(add.sha256.trim()) && <p className="msg" data-tone="error" role="alert">SHA256 は64桁の16進数で入力してください。</p>}
+              </details>
+              <div><button type="submit" data-variant="primary" disabled={!addValid || mutating}>追加…</button></div>
+            </form>
           </section>
+
+          <details className="panel">
+            <summary>退避したモデルを退避IDで復元</summary>
+            <div className="toolbar">
+              <label className="field">退避ID（removal_id）<input value={removalId} onChange={(e) => setRemovalId(e.target.value)} /></label>
+              <button type="button" disabled={removalId.trim() === '' || mutating}
+                onClick={() => ask('モデルを復元', 'restore_model', { removal_id: removalId.trim() }, <p>退避ID <code>{removalId.trim()}</code> のモデルを元の場所に戻します。</p>)}>復元…</button>
+            </div>
+          </details>
         </>
       )}
 
       {tab === 'env' && (
         <section className="panel" aria-label="分離構成の環境">
-          <div className="toolbar">
-            <button type="button" disabled={loading !== null || mutating} onClick={() => void read('get_split_status', {}, setSplit)}>
-              状態取得
-            </button>
-          </div>
           {so ? (
             <>
-              <dl className="field">
-                <dt>稼働中の版</dt>
-                <dd>
-                  <code>{show(active)}</code>
-                </dd>
-                <dt>候補版</dt>
-                <dd>
-                  <code>{show(candidate)}</code>
-                </dd>
-                <dt>処理状態</dt>
-                <dd>{envBusy ? '処理中' : 'なし'}</dd>
+              <div className="toolbar">
+                <h3>現在の環境</h3>
+                <button type="button" disabled={loading !== null || mutating} onClick={() => void read('get_split_status', {}, setSplit)}>再読み込み</button>
+              </div>
+              <dl className="facts">
+                <dt>稼働中の版</dt><dd><code>{show(active)}</code></dd>
+                <dt>候補の版</dt><dd>{candidate || candidateStatus ? <>{candidate && <code>{candidate}</code>} <span className="status-chip">{CANDIDATE_LABEL[candidateStatus ?? ''] ?? candidateStatus ?? '—'}</span></> : 'なし'}</dd>
+                <dt>処理</dt><dd>{envBusy ? '処理中' : '待機中'}</dd>
               </dl>
-              <Fields value={so} skip={['active', 'candidate', 'busy']} />
+              <Facts value={so} skip={['active', 'candidate', 'busy']} />
 
-              <div className="toolbar">
-                <button
-                  type="button"
-                  disabled={envLocked || active === undefined || active === null}
-                  onClick={() =>
-                    ask(
-                      '候補環境を準備',
-                      'prepare_environment',
-                      { active },
-                      <>
-                        <h3>稼働中の版</h3>
-                        <pre>{pretty(active)}</pre>
-                      </>,
-                    )
-                  }
-                >
-                  準備…
-                </button>
-                <button
-                  type="button"
-                  disabled={envLocked || !editable}
-                  onClick={() =>
-                    ask(
-                      '候補環境を適用',
-                      'apply_environment',
-                      { candidate },
-                      <>
-                        {candidateBlock}
-                        <h3>GPU検証</h3>
-                        <p>この版をGPUで検証します。検証に成功すると稼働中の環境を切り替えます。</p>
-                      </>,
-                    )
-                  }
-                >
-                  適用…
-                </button>
-                <button
-                  type="button"
-                  disabled={envLocked || !discardable}
-                  onClick={() => ask('候補環境を破棄', 'discard_environment', { candidate }, candidateBlock)}
-                >
-                  破棄…
-                </button>
-              </div>
-
-              <h3>カスタムノード変更（候補環境）</h3>
-              <div className="toolbar">
-                <label className="field">
-                  操作
-                  <select value={nc.action} onChange={(e) => setNc({ ...nc, action: e.target.value as 'install' | 'update' })}>
-                    <option value="install">install</option>
-                    <option value="update">update</option>
-                  </select>
-                </label>
-                <label className="field">
-                  ノード *
-                  <input value={nc.node} onChange={(e) => setNc({ ...nc, node: e.target.value })} />
-                </label>
-                <label className="field">
-                  バージョン
-                  <input disabled={nc.action !== 'install'} value={nc.version} onChange={(e) => setNc({ ...nc, version: e.target.value })} />
-                </label>
-                <button
-                  type="button"
-                  disabled={envLocked || !editable || nc.node.trim() === ''}
-                  onClick={() => {
-                    const a: Obj = { candidate, action: nc.action, node: nc.node.trim() };
-                    if (nc.action === 'install' && nc.version.trim()) a.version = nc.version.trim();
-                    ask(
-                      'カスタムノードを変更',
-                      'change_node',
-                      a,
-                      <>
-                        {candidateBlock}
-                        <Fields value={{ action: a.action, node: a.node, version: a.version }} />
-                      </>,
-                    );
-                  }}
-                >
-                  変更…
-                </button>
-              </div>
-              {envBusy && <p>環境が処理中のため変更できません。</p>}
+              <ol className="steps">
+                <li>
+                  <h4>候補環境を準備</h4>
+                  <p className="muted">稼働中の環境を複製して、変更用の候補を作ります。</p>
+                  <button type="button" disabled={envLocked || active === undefined || active === null || (!!candidateStatus && candidateStatus !== 'editing')}
+                    onClick={() => ask('候補環境を準備', 'prepare_environment', { active }, <dl className="facts"><dt>元にする版</dt><dd><code>{show(active)}</code></dd></dl>)}>準備…</button>
+                  <span className="muted small">{lockReason || (candidateStatus === 'failed' ? '失敗した候補があります。先に下の「破棄…」で破棄してください。'
+                    : candidateStatus === 'creating' ? '候補を作成中です。完了してから操作してください。'
+                    : candidateStatus === 'validating' ? '候補をGPUで検証中です。完了してから操作してください。'
+                    : candidateStatus && candidateStatus !== 'editing' ? '候補が操作できる状態ではありません。「再読み込み」で状態を確認してください。'
+                    : candidate ? '候補がすでにあります。準備しても今の候補をそのまま使います。' : '')}</span>
+                </li>
+                <li>
+                  <h4>カスタムノードを追加・更新</h4>
+                  <div className="toolbar">
+                    <div className="segmented" role="group" aria-label="操作">
+                      <button type="button" aria-pressed={nc.action === 'install'} onClick={() => setNc({ ...nc, action: 'install' })}>追加</button>
+                      <button type="button" aria-pressed={nc.action === 'update'} onClick={() => setNc({ ...nc, action: 'update' })}>更新</button>
+                    </div>
+                    <label className="field">ノードパックID<input placeholder="comfyui-impact-pack など" value={nc.node} onChange={(e) => setNc({ ...nc, node: e.target.value })} /></label>
+                    {nc.action === 'install' && <label className="field">バージョン（省略で最新）<input value={nc.version} onChange={(e) => setNc({ ...nc, version: e.target.value })} /></label>}
+                    <button type="button" disabled={envLocked || !editable || nc.node.trim() === ''}
+                      onClick={() => {
+                        const a: Obj = { candidate, action: nc.action, node: nc.node.trim() };
+                        if (nc.action === 'install' && nc.version.trim()) a.version = nc.version.trim();
+                        ask('カスタムノードを変更', 'change_node', a, <>{candidateBlock}<Facts value={{ action: a.action === 'install' ? '追加' : '更新', node: a.node, version: a.version }} labels={{ action: '操作', node: 'ノードパック', version: 'バージョン' }} /></>);
+                      }}>変更…</button>
+                  </div>
+                  <span className="muted small">{lockReason || (!candidate ? '先に候補環境を準備してください。' : !editable ? '候補が編集できる状態ではありません。' : 'ノードパックIDは「ノード」タブの検索で確認できます。')}</span>
+                </li>
+                <li>
+                  <h4>GPUで検証して適用、または破棄</h4>
+                  <p className="muted">検証に成功すると稼働中の環境が切り替わります。</p>
+                  <div className="toolbar">
+                    <button type="button" data-variant="primary" disabled={envLocked || !editable}
+                      onClick={() => ask('候補環境を適用', 'apply_environment', { candidate }, <>{candidateBlock}<p>この版をGPUで検証します。検証に成功すると稼働中の環境を切り替えます。</p></>)}>検証して適用…</button>
+                    <button type="button" data-variant="danger" disabled={envLocked || !discardable}
+                      onClick={() => ask('候補環境を破棄', 'discard_environment', { candidate }, <>{candidateBlock}<p>候補での変更はすべて失われます。</p></>)}>破棄…</button>
+                  </div>
+                  <span className="muted small">{lockReason || (!candidate ? '候補がありません。' : '')}</span>
+                </li>
+              </ol>
             </>
           ) : (
-            <p>「状態取得」で現在の環境を表示します。</p>
+            <Empty text="ComfyUIの稼働中の版と候補環境を表示します。CPUが停止中なら起動します。" label="状態を読み込む"
+              disabled={loading !== null || mutating} onClick={() => void read('get_split_status', {}, setSplit)} />
           )}
         </section>
       )}
@@ -766,63 +560,39 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
       {tab === 'nodes' && (
         <>
           <section className="panel" aria-label="導入済みノード">
-            <form
-              className="toolbar"
-              onSubmit={(e) => {
-                e.preventDefault();
-                listNodes({ query: nq.query, limit: nq.limit }, 0);
-              }}
-            >
-              <label className="field">
-                検索
-                <input value={nq.query} onChange={(e) => setNq({ ...nq, query: e.target.value })} />
-              </label>
-              <label className="field">
-                件数
-                <input type="number" min={1} value={nq.limit} onChange={(e) => setNq({ ...nq, limit: Math.max(1, Number(e.target.value) || 1) })} />
-              </label>
-              <button type="submit" disabled={loading !== null}>
-                一覧
-              </button>
+            <h3>導入済みのノード</h3>
+            <form className="toolbar" onSubmit={(e) => { e.preventDefault(); listNodes({ query: nq }); }}>
+              <input type="search" aria-label="導入済みノードを検索" placeholder="ノード名・カテゴリで検索" value={nq} onChange={(e) => setNq(e.target.value)} />
+              <button type="submit" disabled={loading !== null}>{nres ? '検索' : '一覧を表示'}</button>
             </form>
             {nres && (
               <>
-                <p>offset {nOffset}</p>
-                <Rows items={rowsOf(nres.result)} />
-                <div className="toolbar">
-                  <button type="button" disabled={loading !== null || nOffset === 0} onClick={() => listNodes(nArgs, Math.max(0, nOffset - nLimit))}>
-                    前へ
-                  </button>
-                  <button type="button" disabled={loading !== null || nNext === undefined} onClick={() => nNext !== undefined && listNodes(nArgs, nNext)}>
-                    次へ
-                  </button>
-                </div>
-                <Fields value={nres.result} skip={['nodes', 'results', 'items', 'next_offset']} />
+                {nres.rows.length ? (
+                  <ul className="rows">{nres.rows.map((r) => <li key={r.id}><strong>{r.name}</strong>{r.name !== r.id && <> <code>{r.id}</code></>}{r.sub && <span className="muted"> {r.sub}</span>}</li>)}</ul>
+                ) : <p className="empty">該当するノードはありません。</p>}
+                {nres.next !== undefined && <button type="button" className="more" disabled={loading !== null} onClick={() => listNodes(nres.args, nres.next)}>さらに表示</button>}
               </>
             )}
           </section>
 
           <section className="panel" aria-label="カスタムノード検索">
-            <form
-              className="toolbar"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void read('search_custom_nodes', { action: 'search', query: sq }, setSres);
-              }}
-            >
-              <label className="field">
-                カスタムノード検索
-                <input value={sq} onChange={(e) => setSq(e.target.value)} />
-              </label>
-              <button type="submit" disabled={loading !== null || sq.trim() === ''}>
-                検索
-              </button>
+            <h3>Comfy Registry でノードパックを探す</h3>
+            <form className="toolbar" onSubmit={(e) => { e.preventDefault(); void read('search_custom_nodes', { action: 'search', query: sq }, setSres); }}>
+              <input type="search" aria-label="ノードパックを検索" placeholder="キーワード" value={sq} onChange={(e) => setSq(e.target.value)} />
+              <button type="submit" disabled={loading !== null || sq.trim() === ''}>検索</button>
             </form>
             {sres !== undefined && (
-              <>
-                <Rows items={rowsOf(sres)} />
-                <Fields value={sres} skip={['nodes', 'results', 'items']} />
-              </>
+              nodeRows(sres).length ? (
+                <ul className="rows">
+                  {nodeRows(sres).map((r) => (
+                    <li key={r.id}>
+                      <strong>{r.name}</strong>{r.version && <span className="muted"> v{r.version}</span>} <code>{r.id}</code>
+                      {r.desc && <div className="muted small">{r.desc}</div>}
+                      <button type="button" onClick={() => { setNc({ action: 'install', node: r.id, version: '' }); setTab('env'); }}>候補環境に追加…</button>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="empty">該当するノードパックはありません。</p>
             )}
           </section>
         </>
@@ -830,34 +600,36 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
 
       {tab === 'billing' && (
         <section className="panel" aria-label="Modal請求">
-          <div className="toolbar">
-            <button type="button" disabled={loading !== null} onClick={() => void read('get_modal_billing', {}, setBilling)}>
-              取得
-            </button>
-          </div>
-          <h3>現在の請求サイクル（UTC・ワークスペース・USD）</h3>
-          {billing !== undefined ? <Fields value={billing} /> : <p>「取得」で請求情報を表示します。</p>}
+          <h3>現在の請求サイクル（UTC・ワークスペース全体・USD）</h3>
+          {billing !== undefined ? (
+            <>
+              <Facts value={billing} />
+              <button type="button" disabled={loading !== null} onClick={() => void read('get_modal_billing', {}, setBilling)}>再読み込み</button>
+            </>
+          ) : <Empty text="Modalの請求額を表示します。" label="請求を読み込む" disabled={loading !== null} onClick={() => void read('get_modal_billing', {}, setBilling)} />}
         </section>
       )}
 
       {ops.length > 0 && (
         <section className="panel" aria-label="操作の状態" aria-live="polite">
-          <h3>操作</h3>
-          <ul>
+          <h3>操作の履歴</h3>
+          <ul className="rows">
             {ops.map((op) => (
               <li key={op.id}>
-                <strong>{op.tool}</strong> <span>{PHASE_LABEL[op.phase]}</span> <code>{op.id}</code>
-                {op.error && <div role="alert">{op.error}</div>}
+                <span className="status-chip" data-tone={PHASE_TONE[op.phase]}>{PHASE_LABEL[op.phase]}</span>{' '}
+                <strong>{OP_LABEL[op.tool] ?? op.tool}</strong>
+                {target(op.args) && <> <code>{target(op.args)}</code></>}
+                {op.error && <div className="msg" data-tone="error" role="alert">{op.error}</div>}
                 {(op.phase === 'failed' || op.phase === 'unknown') && isObj(op.result) && op.result.error != null &&
-                  <div role="alert">{show(op.result.error)}</div>}
+                  <div className="msg" data-tone="error" role="alert">{show(op.result.error)}</div>}
                 {op.phase === 'error' && op.id !== 'initial' && (
                   <button type="button" disabled={mutating} onClick={() => retry(op)}>
-                    {op.accepted ? '状態確認を再試行' : '同じ request_id で再試行'}
+                    {op.accepted ? '状態確認をやり直す' : '同じ内容で再送'}
                   </button>
                 )}
                 <details>
-                  <summary>引数と応答</summary>
-                  <pre>{JSON.stringify({ args: op.args, result: op.result }, null, 2)}</pre>
+                  <summary>詳細（request_id・引数・応答）</summary>
+                  <pre>{JSON.stringify({ request_id: op.id, tool: op.tool, args: op.args, result: op.result }, null, 2)}</pre>
                 </details>
               </li>
             ))}

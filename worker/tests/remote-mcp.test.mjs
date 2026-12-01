@@ -115,7 +115,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
   for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation"])
     assert.ok(list.result.tools.some(t => t.name === name));
-  const appReads = ["read_split_dashboard_jobs", "convert_split_workflow"];
+  const appReads = ["read_split_dashboard_jobs", "convert_split_workflow", "read_split_node_choices", "read_split_thumbnails"];
   for (const name of appReads) {
     assert.deepEqual(list.result.tools.find(t=>t.name===name)._meta.ui.visibility, ["app"]);
     assert.equal((await request("", "tools/call", {name, arguments:{}})).status, 403);

@@ -97,7 +97,9 @@ test("fixed media origin accepts read headers only and cannot leak credentials t
   assert.equal(hits[0].redirect,"manual");
   assert.deepEqual(Object.fromEntries(hits[0].headers),{"if-range":'"version"',"modal-key":"media-key",
     "modal-secret":"media-secret",range:"bytes=1-9","x-modal-execution-mode":"split"});
-  for(const path of ["//evil.example/view","/prompt","/_remote_mcp/submit"])
+  await send("/thumbnail?filename=a.png&subfolder=",{});
+  assert.equal(new URL(hits[1].url).pathname,"/thumbnail");
+  for(const path of ["//evil.example/view","/prompt","/_remote_mcp/submit","/thumbnail/../prompt"])
     assert.throws(()=>send(path,{}));
   assert.throws(()=>send("/view",{method:"POST"}));
   for(const origin of ["http://delivery.modal.run","https://delivery.modal.run/path","https://delivery.modal.run.evil.example",

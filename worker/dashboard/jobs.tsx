@@ -36,7 +36,7 @@ export type JobsProps = {
 };
 
 const TERMINAL = new Set<string>(["completed", "failed", "cancelled","not_found"]);
-const STATUS_LABEL: Record<string, string> = {
+export const STATUS_LABEL: Record<string, string> = {
   unknown: "状態不明", not_found: "保存期間終了・不明", queued: "待機", dispatching: "割り当て中", running: "実行中", completed: "完了", failed: "失敗", cancelled: "中止",
 };
 const PHASE_LABEL: Record<string, string> = {
@@ -49,7 +49,7 @@ const GPU_PHASE: Record<string, string> = {
 };
 const STEPS: JobPhase[] = ["queued", "dispatching", "waiting_for_gpu", "initializing", "executing", "saving"];
 
-function duration(seconds: number | null | undefined) {
+export function duration(seconds: number | null | undefined) {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
   const s = Math.floor(seconds);
   if (s < 60) return `${s}秒`;
@@ -71,7 +71,7 @@ function nodeLabel(p: NonNullable<Job["progress"]>) {
   return p.node_type ? `${p.node_type}（#${p.node}）` : `#${p.node}`;
 }
 
-function tone(job: Job) {
+export function tone(job: Job) {
   if (job.status === "failed") return "bad";
   if (job.status === "cancelled") return "off";
   if (job.status === "completed") return "ok";

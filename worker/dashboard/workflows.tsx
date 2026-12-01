@@ -157,13 +157,20 @@ function toFlow(w: Workflow, g: Graph): { nodes: Node[]; edges: Edge[] } {
 }
 
 /** widgets_values の各値にラベルを付ける。seed の直後にある control_after_generate はウィジェット名の順番から外す。 */
-function widgetEntries(n: UNode): [string | number, string, unknown][] {
+function widgetEntries(n: UNode, order?: unknown): [string | number, string, unknown][] {
   const w = n.widgets_values
   if (!w) return []
   if (!Array.isArray(w)) return Object.entries(w).map(([k, v]) => [k, k, v])
-  const names = (n.inputs ?? []).flatMap(s => (s.widget ? [s.widget.name] : []))
+  const control = (i: number) => i > 0 && typeof w[i - 1] === 'number' && CONTROL.includes(w[i] as string)
+  // The document's own widget entries win when they cover every slot. Graphs converted from API JSON
+  // or saved by older editors list only linked inputs, so the current node definition names the rest.
+  const own = (n.inputs ?? []).flatMap(s => (s.widget ? [s.widget.name] : []))
+  const slots = w.filter((_, i) => !control(i)).length
+  // Graphs converted from API JSON carry no upload-button slot, so drop it when the values are short of the definition.
+  const defined = !Array.isArray(order) ? undefined : slots < order.length ? (order as string[]).filter(x => x !== 'upload') : order as string[]
+  const names = own.length >= slots || !defined ? own : defined
   let k = 0
-  return w.map((v, i) => [i, i > 0 && typeof w[i - 1] === 'number' && CONTROL.includes(v as string) ? 'control_after_generate' : names[k++] ?? `#${i}`, v])
+  return w.map((v, i) => [i, control(i) ? 'control_after_generate' : names[k++] ?? `#${i}`, v])
 }
 
 function NodeView({ data, selected }: NodeProps<Node<NodeData>>) {
@@ -211,10 +218,43 @@ function GroupView({ data, selected }: NodeProps<Node<GroupData>>) {
 
 const nodeTypes = { wfNode: NodeView, wfIo: IoView, wfGroup: GroupView }
 
-function Field({ label, value, onCommit }: { label: string; value: unknown; onCommit: (v: unknown) => void }) {
+type Choice = string | number
+type Choices = Record<string, Record<string, Choice[]>>
+type Order = Record<string, string[]>
+const GPU_LABEL: Record<Gpu, string> = { auto: '自動', 'auto-speed': '自動（速度優先）', CPU: 'CPU', L4: 'L4', L40S: 'L40S', 'RTX-PRO-6000': 'RTX PRO 6000' }
+const CONTROL_LABEL: Record<string, string> = { fixed: '固定', increment: '1ずつ増やす', decrement: '1ずつ減らす', randomize: 'ランダム' }
+const MEDIA_FIELDS = new Set(['image', 'audio', 'video'])
+const NEW = '\u0000new'
+const JOB = '\u0000job:'
+const randomSeed = () => Math.floor(Math.random() * 2 ** 32)
+
+/** ComfyUI changes seeds after each queued run according to control_after_generate. */
+/** Number widgets followed by control_after_generate, as [widgets_values, seed index]. */
+function seedSlots(d: Workflow): [unknown[], number][] {
+  return [d, ...subgraphs(d)].flatMap(g => g.nodes.flatMap(n => {
+    const w = n.widgets_values
+    return Array.isArray(w) ? w.flatMap((v, i): [unknown[], number][] => typeof v === 'number' && CONTROL.includes(w[i + 1] as string) ? [[w, i]] : []) : []
+  }))
+}
+const nextSeed = (v: number, c: unknown) => c === 'randomize' ? randomSeed() : c === 'increment' ? v + 1 : c === 'decrement' ? Math.max(0, v - 1) : v
+
+function Field({ label, value, choices, onCommit }: { label: string; value: unknown; choices?: Choice[]; onCommit: (v: unknown) => void }) {
   const [bad, setBad] = useState(false)
+  // Choices can arrive while someone is typing; keep the text box until it is left and committed.
+  const [focused, setFocused] = useState(false)
   if (typeof value === 'boolean') {
     return <label className="field check"><input type="checkbox" checked={value} onChange={e => onCommit(e.target.checked)} />{label}</label>
+  }
+  if (Array.isArray(choices) && choices.length && !focused && (typeof value === 'string' || typeof value === 'number')) {
+    return (
+      <label className="field">
+        <span>{label}</span>
+        <select value={String(choices.findIndex(c => c === value))} onChange={e => { const i = Number(e.target.value); if (i >= 0) onCommit(choices[i]) }}>
+          {!choices.includes(value) && <option value="-1">{String(value)}（一覧にありません）</option>}
+          {choices.map((c, i) => <option key={i} value={i}>{String(c)}</option>)}
+        </select>
+      </label>
+    )
   }
   const text = typeof value === 'string' ? value : JSON.stringify(value) ?? 'null'
   const parse = (s: string): unknown => {
@@ -233,30 +273,173 @@ function Field({ label, value, onCommit }: { label: string; value: unknown; onCo
       setBad(true)
     }
   }
-  const multi = typeof value !== 'number' && (text.length > 40 || text.includes('\n'))
+  // Prompts and other prose get a textarea; short names stay on one line.
+  const multi = typeof value === 'string' ? /\s/.test(value) || value.length > 60 : typeof value !== 'number' && (text.length > 40 || text.includes('\n'))
+  const rows = Math.min(10, Math.max(2, text.split('\n').length + Math.floor(text.length / 90)))
   return (
     <label className="field">
       <span>{label}</span>
       {multi
-        ? <textarea key={text} rows={4} defaultValue={text} className={bad ? 'bad' : ''} onBlur={e => commit(e.target.value)} />
+        ? <textarea key={text} rows={rows} defaultValue={text} className={bad ? 'bad' : ''} onFocus={() => setFocused(true)} onBlur={e => { commit(e.target.value); setFocused(false) }} />
         : <input key={text} type={typeof value === 'number' ? 'number' : 'text'} step="any" defaultValue={text}
-            className={bad ? 'bad' : ''} onBlur={e => commit(e.target.value)} />}
+            className={bad ? 'bad' : ''} onFocus={() => setFocused(true)} onBlur={e => { commit(e.target.value); setFocused(false) }} />}
+      {bad && <small className="err">{typeof value === 'number' ? '数値を入力してください' : 'JSONとして読み取れません'}</small>}
     </label>
   )
 }
 
-export function Workflows({ promptId, initial, filename, onJob }: { promptId?: string; initial?: unknown; filename?: string; onJob: (id: string) => void }) {
+function MediaPicker({ kind, onPick, onClose }: { kind: string; onPick: (filename: string) => void; onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const [term, setTerm] = useState('')
+  const [rows, setRows] = useState<string[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let alive = true
+    setRows(null); setError('')
+    call('list_inputs', { kind, limit: 100, ...(term ? { query: term } : {}) })
+      .then(r => { if (alive) setRows((Array.isArray(obj(r).items) ? obj(r).items as unknown[] : []).map(i => String(obj(i).filename ?? '')).filter(Boolean)) })
+      .catch(e => { if (alive) setError(errText(e)) })
+    return () => { alive = false }
+  }, [kind, term])
+  return (
+    <div className="wf-picker">
+      <form onSubmit={e => { e.preventDefault(); setTerm(query.trim()) }}>
+        <input type="search" placeholder="素材名で絞り込む" value={query} onChange={e => setQuery(e.target.value)} />
+        <button>検索</button>
+        <button type="button" onClick={onClose}>閉じる</button>
+      </form>
+      {error && <div className="msg" data-tone="error">{error}</div>}
+      {rows === null ? !error && <p className="muted">読み込み中…</p>
+        : rows.length ? <div className="wf-picker-list">{rows.map(f => <button type="button" key={f} onClick={() => onPick(f)}>{f}</button>)}</div>
+        : <p className="muted">該当する素材がありません。「素材・出力」タブからアップロードできます。</p>}
+    </div>
+  )
+}
+
+/** Groups first (top to bottom), then nodes outside any group. */
+function sections(g: Graph, show: (n: UNode) => boolean) {
+  const nodes = g.nodes.filter(show).sort((a, b) => xy(a)[1] - xy(b)[1] || xy(a)[0] - xy(b)[0])
+  const groups = [...(g.groups ?? [])].sort((a, b) => a.bounding[1] - b.bounding[1] || a.bounding[0] - b.bounding[0])
+  const used = new Set<UNode>()
+  const out = groups.map((gr, i) => {
+    const list = nodes.filter(n => { const [x, y] = xy(n); return !used.has(n) && inside(gr.bounding, x, y) })
+    list.forEach(n => used.add(n))
+    return { key: `g${i}`, title: gr.title || 'グループ', color: gr.color, nodes: list }
+  }).filter(s => s.nodes.length)
+  const rest = nodes.filter(n => !used.has(n))
+  if (rest.length) out.push({ key: 'rest', title: out.length ? 'グループ外' : '', color: undefined, nodes: rest })
+  return out
+}
+
+function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
+  g: Graph; choices: Choices; order: Order; filter: string; isSub: (type: string) => boolean
+  setProp: (id: Id, f: (n: UNode) => void) => void; enter: (type: string) => void
+}) {
+  const [picking, setPicking] = useState<string>()
+  const q = filter.trim().toLowerCase()
+  const list = sections(g, n => widgetEntries(n, order[n.type]).some(([, label]) => label !== 'upload') || isSub(n.type))
+  if (!g.nodes.length) return <p className="empty">ノードがありません。「グラフ」でノードを追加してください。</p>
+  const setW = (id: Id, k: string | number, v: unknown) => setProp(id, n => { (n.widgets_values as Record<string | number, unknown>)[k] = v })
+
+  const card = (n: UNode) => {
+    // "upload" is ComfyUI's file button, not a value to edit.
+    const entries = widgetEntries(n, order[n.type]).filter(([, label]) => label !== 'upload')
+    const name = n.title || n.type
+    const hit = !q || `${name} ${n.type}`.toLowerCase().includes(q)
+    const shown = hit ? entries : entries.filter(([, label]) => label.toLowerCase().includes(q))
+    if (!hit && !shown.length) return null
+    const off = n.mode === 2 || n.mode === 4
+    const fields = shown.map(([k, label, v]) => {
+      const key = `${String(n.id)}:${k}`
+      if (label === 'control_after_generate') {
+        return (
+          <label key={key} className="field">
+            <span>実行後の seed</span>
+            <select value={String(v)} onChange={e => setW(n.id, k, e.target.value)}>
+              {CONTROL.map(c => <option key={c} value={c}>{CONTROL_LABEL[c]}</option>)}
+            </select>
+          </label>
+        )
+      }
+      const next = entries[entries.findIndex(e => e[0] === k) + 1]
+      const seed = typeof v === 'number' && next?.[1] === 'control_after_generate'
+      const media = MEDIA_FIELDS.has(label) && typeof v === 'string'
+      return (
+        <div key={key} className="wf-row">
+          <Field label={label} value={v} choices={choices[n.type]?.[label]} onCommit={nv => setW(n.id, k, nv)} />
+          {seed && <button type="button" onClick={() => setW(n.id, k, randomSeed())}>ランダム</button>}
+          {media && <button type="button" onClick={() => setPicking(picking === key ? undefined : key)}>素材から選ぶ</button>}
+          {picking === key && <MediaPicker kind={label} onPick={f => { setW(n.id, k, f); setPicking(undefined) }} onClose={() => setPicking(undefined)} />}
+        </div>
+      )
+    })
+    const head = (
+      <>
+        <strong>{name}</strong>
+        {n.title && n.title !== n.type && <span className="muted"> {n.type}</span>}
+        {off && <span className="badge">{n.mode === 4 ? 'バイパス' : 'ミュート'}</span>}
+        <select className="wf-mode" aria-label={`${name} のモード`} value={n.mode ?? 0}
+          onClick={e => e.stopPropagation()} onChange={e => setProp(n.id, x => { x.mode = Number(e.target.value) })}>
+          {MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          {!MODES.some(([v]) => v === (n.mode ?? 0)) && <option value={n.mode}>その他 ({n.mode})</option>}
+        </select>
+      </>
+    )
+    const body = (
+      <>
+        {isSub(n.type) && <div><button type="button" onClick={() => enter(n.type)}>サブグラフを開く</button></div>}
+        {fields}
+      </>
+    )
+    return off && !q
+      ? <details key={String(n.id)} className="wf-card off"><summary>{head}</summary>{body}</details>
+      : <section key={String(n.id)} className={`wf-card${off ? ' off' : ''}`}><header>{head}</header>{body}</section>
+  }
+
+  return (
+    <div className="wf-params">
+      {list.map(s => {
+        const cards = s.nodes.map(card).filter(Boolean)
+        return cards.length > 0 && (
+          <section key={s.key} className="wf-section">
+            {s.title && <h3 style={s.color ? { borderColor: s.color } : undefined}>{s.title}</h3>}
+            {cards}
+          </section>
+        )
+      })}
+    </div>
+  )
+}
+
+// request changes on every "edit workflow" click, so choosing the same job again re-runs the load (or the unsaved-changes prompt).
+export function Workflows({ promptId, initial, filename, request, onJob }: { promptId?: string; initial?: unknown; filename?: string; request: number; onJob: (id: string) => void }) {
   const [wf, setWf] = useState<Workflow | null>(null)
   const [path, setPath] = useState<string[]>([])
   const [files, setFiles] = useState<string[]>([])
-  const [pick, setPick] = useState('')
+  const [current, setCurrent] = useState('')
+  const [dirty, setDirty] = useState(false)
+  const [discard, setDiscard] = useState<string | null>(null)
+  const [view, setView] = useState<'params' | 'graph'>('params')
+  const [filter, setFilter] = useState('')
+  const [saving, setSaving] = useState(false)
   const [saveName, setSaveName] = useState('')
   const [gpu, setGpu] = useState<Gpu>('auto')
   const [pending, setPending] = useState<Frozen | null>(null)
+  // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
+  const revision = useRef(0)
+  const sentAt = useRef(0)
+  // The latest load wins; an older file or job load finishing later is dropped.
+  const loads = useRef(0)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ type: string; label: string }[]>([])
+  const [choices, setChoices] = useState<Choices>({})
+  const [order, setOrder] = useState<Order>({})
+  const asked = useRef(new Set<string>())
   const [approval, setApproval] = useState('')
   const [operating, setOperating] = useState(false)
+  const [stage, setStage] = useState('')
   const [loadingSource, setLoadingSource] = useState(true)
   const operation = useRef(false)
   const busy = operating || loadingSource
@@ -283,21 +466,42 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     return () => clearTimeout(t)
   }, [fitKey, rf])
 
+  // Dropdown choices come from the live node definitions. Without them the fields stay free text.
+  const typesKey = useMemo(() => {
+    if (!wf) return ''
+    const subs = new Set(subgraphs(wf).map(s => s.id))
+    return [...new Set([wf, ...subgraphs(wf)].flatMap(g => g.nodes.map(n => n.type)))].filter(t => !subs.has(t)).sort().join('\n')
+  }, [wf])
+  useEffect(() => {
+    const missing = typesKey.split('\n').filter(t => t && !asked.current.has(t))
+    missing.forEach(t => asked.current.add(t))
+    for (let i = 0; i < missing.length; i += 64) {
+      const batch = missing.slice(i, i + 64)
+      call('read_split_node_choices', { node_types: batch })
+        .then(r => { setChoices(c => ({ ...c, ...(obj(obj(r).choices) as Choices) })); setOrder(o => ({ ...o, ...(obj(obj(r).widgets) as Order) })) })
+        .catch(() => batch.forEach(t => asked.current.delete(t)))
+    }
+  }, [typesKey])
+
   const run = async (f: () => Promise<void>) => {
     if (loadingSource || operation.current) return
     operation.current = true
     setOperating(true); setErrors([]); setNote('')
-    try { await f() } catch (e) { setErrors([errText(e)]) } finally { operation.current = false; setOperating(false) }
+    try { await f() } catch (e) { setErrors([errText(e)]) } finally { operation.current = false; setOperating(false); setStage('') }
   }
-  const edit = (f: (d: Workflow, g: Graph) => void) => setWf(w => {
-    if (!w) return w
-    const d = structuredClone(w)
-    f(d, graphAt(d, path))
-    return d
-  })
+  const edit = (f: (d: Workflow, g: Graph) => void) => {
+    revision.current++
+    setDirty(true)
+    setWf(w => {
+      if (!w) return w
+      const d = structuredClone(w)
+      f(d, graphAt(d, path))
+      return d
+    })
+  }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow) => { setApproval(''); setWf(w); navigate([]) }
+  const open = (w: Workflow, name = '') => { revision.current++; setApproval(''); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -309,7 +513,9 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   const listFiles = async () => strs(obj(await call('get_workflow', { action: 'list' })).workflows)
 
   useEffect(() => {
+    if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
+    const seq = ++loads.current
     setLoadingSource(true); setErrors([]); setWarnings([]); setNote(''); setWf(null)
     async function loadSource() {
       let w: unknown = obj(initial).workflow ?? initial
@@ -319,28 +525,56 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
       if (!active) return
       if (w !== undefined) {
         const converted = await toUi(w)
-        if (!active) return
-        setWarnings(converted.warnings); open(converted.workflow)
+        if (!active || seq !== loads.current) return
+        setWarnings(converted.warnings); open(converted.workflow, !promptId && filename ? filename : '')
       }
       const files = await listFiles()
       if (active) setFiles(files)
     }
     void loadSource().catch(e => { if (active) setErrors([errText(e)]) }).finally(() => { if (active) setLoadingSource(false) })
     return () => { active = false }
-  }, [initial, promptId, filename])
+  }, [initial, promptId, filename, request])
 
   const loadFile = (name: string) => run(async () => {
+    const seq = ++loads.current
+    setStage('読み込み中…')
     const converted = await toUi(await call('get_workflow', { action: 'get', filename: name, format: 'ui' }))
+    if (seq !== loads.current) return
+    setWarnings(converted.warnings); open(converted.workflow, name)
+  })
+  const loadJob = (id: string) => run(async () => {
+    const seq = ++loads.current
+    setStage('読み込み中…')
+    const converted = await toUi(obj(await call('get_job_workflow', { prompt_id: id })).workflow)
+    if (seq !== loads.current) return
     setWarnings(converted.warnings); open(converted.workflow)
   })
+  const choose = (target: string) => {
+    if (!target) return
+    if (dirty) { setDiscard(target); return }
+    if (target === NEW) open(structuredClone(EMPTY))
+    else if (target) void loadFile(target)
+  }
 
+  const openSave = () => {
+    setSaveName(current ? `${current.replace(/\.json$/i, '')}（編集）.json` : '新しいワークフロー.json')
+    setSaving(true)
+  }
   const save = () => run(async () => {
-    const name = saveName.trim()
-    if (!wf || !name) throw new Error('保存するファイル名を入力してください')
-    if (!await validate(await toApi())) return
+    const raw = saveName.trim()
+    if (!wf || !raw) throw new Error('保存するファイル名を入力してください')
+    const savedAt = revision.current
+    const name = /\.json$/i.test(raw) ? raw : `${raw}.json`
+    setStage('API形式に変換中…')
+    const api = await toApi()
+    setStage('検証中…')
+    if (!await validate(api)) return
+    setStage('保存中…')
     const p = problems(await call('save_workflow', { filename: name, workflow: wf }))
     if (p.length) { setErrors(p); return }
     setNote(`保存しました: ${name}`)
+    setCurrent(name); setSaving(false)
+    if (revision.current === savedAt) setDirty(false)
     setFiles(await listFiles())
   })
 
@@ -363,6 +597,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
   const send = async (req: Frozen) => {
     setPending(req)
+    setStage('送信中…')
     let r: Record<string, unknown>
     try {
       r = obj(await call('enqueue_workflow', req))
@@ -370,19 +605,30 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
       setErrors([`送信結果を確認できませんでした。同じリクエストで再送できます: ${errText(e)}`])
       return
     }
-    if (typeof r.prompt_id === 'string') { setPending(null); setNote(`キューに登録しました: ${r.prompt_id}`); onJob(r.prompt_id); return }
+    if (typeof r.prompt_id === 'string') {
+      setPending(null); setNote(`キューに登録しました: ${r.prompt_id}`)
+      // Compute the next seeds once; only a seed that actually changes marks the document as changed.
+      const slots = wf && revision.current === sentAt.current ? seedSlots(wf) : []
+      const next = slots.map(([w, i]) => nextSeed(w[i] as number, w[i + 1]))
+      if (next.some((v, k) => v !== slots[k][0][slots[k][1]])) edit(d => seedSlots(d).forEach(([w, i], k) => { w[i] = next[k] }))
+      onJob(r.prompt_id)
+      return
+    }
     if (typeof r.approval_url === 'string') {
       const url = approvalUrl(r.approval_url)
       if (!url) throw new Error('承認URLが不正なため開けません')
       setPending(null)
-      setNote('外部サービスへの送信は本人の承認待ちです。')
       setApproval(url)
       return
     }
     throw new Error(problems(r).join('\n') || '不明な応答です')
   }
   const submit = () => run(async () => {
+    // Record before converting: edits made while converting are not part of this run.
+    sentAt.current = revision.current
+    setStage('API形式に変換中…')
     const api = await toApi()
+    setStage('検証中…')
     if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu })
   })
 
@@ -496,46 +742,95 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
   const off = busy || !wf
   return (
     <div className="wf-root">
-      <div className="toolbar">
-        {getLaunch().fullscreen && <button onClick={()=>void expand()}>全画面</button>}
-        {approval && <button onClick={()=>void openLink(approval)}>承認内容を確認</button>}
-        <button disabled={busy} onClick={() => open(structuredClone(EMPTY))}>新規</button>
-        <select value={pick} onChange={e => setPick(e.target.value)}>
-          <option value="">ワークフローを選択</option>
-          {files.map(f => <option key={f} value={f}>{f}</option>)}
-        </select>
-        <button disabled={busy || !pick} onClick={() => loadFile(pick)}>開く</button>
-        <input placeholder="保存ファイル名（新規）" value={saveName} onChange={e => setSaveName(e.target.value)} />
-        <button disabled={off} onClick={save}>保存</button>
-        <button disabled={off} onClick={() => run(async () => { await validate(await toApi()) })}>検証</button>
-        <select value={gpu} onChange={e => setGpu(e.target.value as Gpu)}>
-          {GPUS.map(g => <option key={g} value={g}>{g}</option>)}
-        </select>
-        <button disabled={off || !!pending} onClick={submit}>実行</button>
-        {pending && <>
-          <span>未確定の送信があります（{pending.gpu}）</span>
-          <button disabled={busy} onClick={() => run(() => send(pending))}>同じ内容で再送</button>
-          <button disabled={busy} onClick={() => setPending(null)}>破棄</button>
-        </>}
-        {busy && <span>処理中…</span>}
-      </div>
-      <div className="toolbar">
-        <button disabled={!path.length} onClick={() => navigate([])}>ルート</button>
-        {path.map((id, i) => (
-          <button key={i} onClick={() => navigate(path.slice(0, i + 1))}>› {(wf && subgraphs(wf).find(s => s.id === id)?.name) || id}</button>
-        ))}
+      <div className="wf-bar">
+        <label className="wf-label">ワークフロー
+          <select value={current} disabled={busy} onChange={e => choose(e.target.value)}>
+            <option value="" disabled>{wf ? '未保存のワークフロー' : '選択してください'}</option>
+            {files.map(f => <option key={f} value={f}>{f}</option>)}
+          </select>
+        </label>
+        <button disabled={busy} onClick={() => choose(NEW)}>新規</button>
+        {dirty && <span className="muted">未保存の変更があります</span>}
         <span className="spacer" />
-        <button disabled={!selNodeIds.length} onClick={bypass}>バイパス切替</button>
-        <button disabled={!selNodeIds.length} onClick={makeGroup}>グループ化</button>
-        <button disabled={!selNodes.length && !edges.some(e => e.selected)}
-          onClick={() => removeItems(selNodes.map(n => n.id), edges.filter(e => e.selected).map(e => e.id))}>選択を削除</button>
+        <button disabled={off} onClick={openSave}>名前を付けて保存…</button>
+        <button disabled={off} onClick={() => run(async () => { setStage('API形式に変換中…'); const api = await toApi(); setStage('検証中…'); await validate(api) })}>検証</button>
+        <label className="wf-label">実行先
+          <select value={gpu} onChange={e => setGpu(e.target.value as Gpu)}>
+            {GPUS.map(g => <option key={g} value={g}>{GPU_LABEL[g]}</option>)}
+          </select>
+        </label>
+        <button data-variant="primary" disabled={off || !!pending} onClick={submit}>実行</button>
       </div>
-      {note && <div className="msg">{note}</div>}
-      {errors.map((e, i) => <div key={`e${i}`} className="msg err">{e}</div>)}
-      {warnings.map((w, i) => <div key={`w${i}`} className="msg warn">警告: {w}</div>)}
-      <div className="wf-main">
-        <div className="wf-canvas" ref={pane}>
-          {wf ? (
+      {saving && (
+        <form className="wf-bar" onSubmit={e => { e.preventDefault(); void save() }}>
+          <label className="wf-label">保存名<input autoFocus value={saveName} onChange={e => setSaveName(e.target.value)} /></label>
+          <button data-variant="primary" disabled={busy || !saveName.trim()}>保存</button>
+          <button type="button" onClick={() => setSaving(false)}>キャンセル</button>
+          <span className="muted">保存前に検証します。同じ名前のファイルは上書きしません。</span>
+        </form>
+      )}
+      {discard !== null && (
+        <div className="msg" data-tone="warn">
+          編集中の内容は保存されていません。破棄して{discard === NEW ? '新規作成し' : discard.startsWith(JOB) ? 'ジョブのワークフローを開き' : `「${discard}」を開き`}ますか？
+          <button disabled={busy} onClick={() => {
+            const d = discard; setDiscard(null)
+            if (d === NEW) open(structuredClone(EMPTY)); else if (d.startsWith(JOB)) void loadJob(d.slice(JOB.length)); else void loadFile(d)
+          }}>破棄して続ける</button>
+          <button onClick={() => setDiscard(null)}>やめる</button>
+        </div>
+      )}
+      {approval && <div className="msg" data-tone="warn">外部サービスへの送信は本人の承認待ちです。<button onClick={() => void openLink(approval)}>承認内容を確認</button></div>}
+      {pending && !busy && (
+        <div className="msg" data-tone="warn">
+          送信結果を確認できていない実行があります（実行先: {GPU_LABEL[pending.gpu]}）。
+          <button onClick={() => run(() => send(pending))}>同じ内容で再送</button>
+          <button onClick={() => setPending(null)}>破棄</button>
+        </div>
+      )}
+      {busy && <div className="msg" data-tone="info" role="status">{stage || (loadingSource ? '読み込み中…' : '処理中…')}</div>}
+      {note && <div className="msg" data-tone="ok">{note}</div>}
+      {errors.map((e, i) => <div key={`e${i}`} className="msg" data-tone="error" role="alert">{e}</div>)}
+      {warnings.map((w, i) => <div key={`w${i}`} className="msg" data-tone="warn">警告: {w}</div>)}
+      {wf && (
+        <div className="wf-bar">
+          <div className="segmented" role="group" aria-label="表示">
+            <button aria-pressed={view === 'params'} onClick={() => setView('params')}>パラメータ</button>
+            <button aria-pressed={view === 'graph'} onClick={() => { setView('graph'); setFitKey(k => k + 1) }}>グラフ</button>
+          </div>
+          {path.length > 0 && (
+            <nav className="crumbs" aria-label="階層">
+              <button onClick={() => navigate([])}>ルート</button>
+              {path.map((id, i) => (
+                <button key={i} disabled={i === path.length - 1} onClick={() => navigate(path.slice(0, i + 1))}>› {subgraphs(wf).find(s => s.id === id)?.name || id}</button>
+              ))}
+            </nav>
+          )}
+          <span className="spacer" />
+          {view === 'params'
+            ? <input type="search" aria-label="項目を絞り込む" placeholder="項目を絞り込む" value={filter} onChange={e => setFilter(e.target.value)} />
+            : <>
+                <button disabled={!selNodeIds.length} onClick={bypass}>バイパス切替</button>
+                <button disabled={!selNodeIds.length} onClick={makeGroup}>グループ化</button>
+                <button disabled={!selNodes.length && !edges.some(e => e.selected)}
+                  onClick={() => removeItems(selNodes.map(n => n.id), edges.filter(e => e.selected).map(e => e.id))}>選択を削除</button>
+              </>}
+          {getLaunch().fullscreen && <button onClick={() => void expand()}>{view === 'graph' ? '全画面で編集' : '全画面'}</button>}
+        </div>
+      )}
+      {!wf ? !loadingSource && (
+        <div className="wf-empty">
+          <h3>ワークフローを開く</h3>
+          {files.length
+            ? <div className="wf-files">{files.map(f => <button key={f} disabled={busy} onClick={() => void loadFile(f)}>{f}</button>)}</div>
+            : <p className="muted">保存済みのワークフローはありません。</p>}
+          <button onClick={() => open(structuredClone(EMPTY))}>新規作成</button>
+        </div>
+      ) : view === 'params' ? (
+        // Locked while running or saving, so an edit can never land between what was sent and the seed update.
+        cur && <fieldset className="wf-lock" disabled={busy}><ParamsView g={cur} choices={choices} order={order} filter={filter} isSub={isSub} setProp={setProp} enter={enter} /></fieldset>
+      ) : (
+        <div className="wf-main">
+          <div className="wf-canvas" ref={pane}>
             <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
               onConnect={connect} onNodeDragStop={dragStop} onInit={setRf} minZoom={0.05} deleteKeyCode={['Delete', 'Backspace']}
               onDelete={({ nodes: ns, edges: es }) => removeItems(ns.map(n => n.id), es.map(e => e.id))}
@@ -544,48 +839,48 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
               <Controls />
               <MiniMap pannable zoomable />
             </ReactFlow>
-          ) : <div className="msg">ワークフローを開くか、新規作成してください。</div>}
-        </div>
-        <div className="panel">
-          <h4>ノードを追加</h4>
-          <div className="toolbar">
-            <input placeholder="ノード種別を検索" value={query} onChange={e => setQuery(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && query.trim()) void search() }} />
-            <button disabled={busy || !query.trim()} onClick={search}>検索</button>
           </div>
-          <div className="found">
-            {found.map(f => <button key={f.type} disabled={off} onClick={() => addNode(f.type)}>{f.label}{f.label !== f.type && ` (${f.type})`}</button>)}
-          </div>
-          {selN && (
-            <div className="field">
-              <h4>{selN.type} #{String(selN.id)}</h4>
-              <Field key={`t${String(selN.id)}`} label="タイトル" value={selN.title ?? ''} onCommit={v => setProp(selN.id, n => { n.title = String(v) })} />
-              <label className="field">
-                <span>モード</span>
-                <select value={selN.mode ?? 0} onChange={e => setProp(selN.id, n => { n.mode = Number(e.target.value) })}>
-                  {MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                  {!MODES.some(([v]) => v === (selN.mode ?? 0)) && <option value={selN.mode}>その他 ({selN.mode})</option>}
-                </select>
-              </label>
-              {isSub(selN.type) && <button onClick={() => enter(selN.type)}>サブグラフを開く</button>}
-              {widgetEntries(selN).map(([k, label, v]) => (
-                <Field key={`${String(selN.id)}:${k}`} label={label} value={v}
-                  onCommit={nv => setProp(selN.id, n => { (n.widgets_values as Record<string | number, unknown>)[k] = nv })} />
-              ))}
+          <fieldset className="panel" disabled={busy}>
+            <h4>ノードを追加</h4>
+            <div className="toolbar">
+              <input placeholder="ノード種別を検索" value={query} onChange={e => setQuery(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter' && query.trim()) void search() }} />
+              <button disabled={busy || !query.trim()} onClick={search}>検索</button>
             </div>
-          )}
-          {selG && (
-            <div className="field">
-              <h4>グループ</h4>
-              <Field key={`gt${selGi}`} label="タイトル" value={selG.title ?? ''}
-                onCommit={v => edit((_, g) => { const gr = g.groups?.[selGi]; if (gr) gr.title = String(v) })} />
-              <Field key={`gc${selGi}`} label="色" value={selG.color ?? '#3f789e'}
-                onCommit={v => edit((_, g) => { const gr = g.groups?.[selGi]; if (gr) gr.color = String(v) })} />
+            <div className="found">
+              {found.map(f => <button key={f.type} disabled={off} onClick={() => addNode(f.type)}>{f.label}{f.label !== f.type && ` (${f.type})`}</button>)}
             </div>
-          )}
-          {!selN && !selG && wf && <div className="msg">ノードかグループを選択すると、ここで編集できます。</div>}
+            {selN && (
+              <div className="field">
+                <h4>{selN.title || selN.type} <span className="muted">#{String(selN.id)}</span></h4>
+                <Field key={`t${String(selN.id)}`} label="タイトル" value={selN.title ?? ''} onCommit={v => setProp(selN.id, n => { n.title = String(v) })} />
+                <label className="field">
+                  <span>モード</span>
+                  <select value={selN.mode ?? 0} onChange={e => setProp(selN.id, n => { n.mode = Number(e.target.value) })}>
+                    {MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    {!MODES.some(([v]) => v === (selN.mode ?? 0)) && <option value={selN.mode}>その他 ({selN.mode})</option>}
+                  </select>
+                </label>
+                {isSub(selN.type) && <button onClick={() => enter(selN.type)}>サブグラフを開く</button>}
+                {widgetEntries(selN, order[selN.type]).map(([k, label, v]) => (
+                  <Field key={`${String(selN.id)}:${k}`} label={label} value={v} choices={choices[selN.type]?.[label]}
+                    onCommit={nv => setProp(selN.id, n => { (n.widgets_values as Record<string | number, unknown>)[k] = nv })} />
+                ))}
+              </div>
+            )}
+            {selG && (
+              <div className="field">
+                <h4>グループ</h4>
+                <Field key={`gt${selGi}`} label="タイトル" value={selG.title ?? ''}
+                  onCommit={v => edit((_, g) => { const gr = g.groups?.[selGi]; if (gr) gr.title = String(v) })} />
+                <Field key={`gc${selGi}`} label="色" value={selG.color ?? '#3f789e'}
+                  onCommit={v => edit((_, g) => { const gr = g.groups?.[selGi]; if (gr) gr.color = String(v) })} />
+              </div>
+            )}
+            {!selN && !selG && <p className="muted">ノードかグループを選択すると、ここで編集できます。</p>}
+          </fieldset>
         </div>
-      </div>
+      )}
     </div>
   )
 }
