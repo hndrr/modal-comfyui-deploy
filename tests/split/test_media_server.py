@@ -170,6 +170,20 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((code, headers[b"retry-after"]), (503, b"2"))
                 self.assertNotIn(b"private", body)
 
+    async def test_thumbnail_downscales_output_images_only(self):
+        from io import BytesIO
+        from PIL import Image
+        (self.output / "sub").mkdir()
+        Image.new("RGB", (1024, 512), "red").save(self.output / "sub" / "large.png")
+        code, headers, body, _ = await self.request(path="/thumbnail", query="filename=large.png&subfolder=sub")
+        self.assertEqual((code, headers[b"content-type"]), (200, b"image/webp"))
+        self.assertEqual(Image.open(BytesIO(body)).size, (256, 128))
+        (self.output / "broken.png").write_bytes(b"not an image")
+        for query in ("filename=音 楽.wav", "filename=../large.png", "filename=large.png&subfolder=../sub",
+                      "filename=broken.png", "filename=large.png&subfolder=sub&type=input"):
+            self.assertEqual((await self.request(path="/thumbnail", query=query))[0], 400)
+        self.assertEqual((await self.request(path="/thumbnail", query="filename=missing.png"))[0], 404)
+
     async def test_catalog_routes_read_only_and_refresh_saved_files(self):
         models = self.root / "models"
         (models / "checkpoints").mkdir(parents=True)

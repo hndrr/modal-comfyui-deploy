@@ -1,4 +1,4 @@
-.wf-root{display:flex;flex-direction:column;min-height:520px;font:13px system-ui,sans-serif}
+.wf-root{display:flex;flex-direction:column;min-height:420px}
 .wf-root .toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-bottom:1px solid var(--line)}
 .wf-root .toolbar input,.wf-root .toolbar select{max-width:200px}
 .wf-root .spacer{flex:1}
@@ -10,9 +10,6 @@
 .wf-root .field.check{flex-direction:row;align-items:center}
 .wf-root .field input,.wf-root .field textarea,.wf-root .field select{font:inherit;width:100%;box-sizing:border-box}
 .wf-root .bad{outline:2px solid #d33}
-.wf-root .msg{padding:4px 8px;white-space:pre-wrap}
-.wf-root .msg.err{color:light-dark(#a11b21,#ffabab)}
-.wf-root .msg.warn{color:light-dark(#775000,#ffdd91)}
 .wf-root .found{display:flex;flex-direction:column;max-height:200px;overflow:auto}
 .wf-root .found button{text-align:left}
 .wf-node{background:var(--surface);border:1px solid #888;border-radius:6px;min-width:180px;max-width:320px;font-size:12px}
@@ -28,3 +25,28 @@
 .wf-group.sel{outline:2px solid #06f}
 .wf-gtitle{color:#fff;padding:2px 6px;font-weight:600}
 @media(max-width:680px){.wf-main{height:auto;display:block}.wf-canvas{height:54vh;min-height:280px}.wf-root .panel{width:100%;border-left:0;border-top:1px solid var(--line)}.wf-root .toolbar input,.wf-root .toolbar select{max-width:100%}}
+.wf-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0}
+.wf-bar+.wf-bar{border-top:1px solid var(--line)}
+.wf-label{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:12px}
+.wf-label select,.wf-label input{color:var(--ink);font-size:14px;max-width:min(60vw,320px)}
+.wf-root .err{color:light-dark(#b42318,#f07a6e)}
+.wf-params{display:flex;flex-direction:column;gap:18px;padding:4px 0 24px}
+.wf-section>h3{font-size:13px;color:var(--muted);border-left:4px solid var(--line);padding-left:8px;margin:0 0 8px}
+.wf-section{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:10px;align-items:start}
+.wf-section>h3{grid-column:1/-1}
+.wf-card{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.wf-card header,.wf-card summary{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.wf-card summary{cursor:pointer}
+.wf-card.off{opacity:.65}
+.wf-root .wf-mode{margin-left:auto;font-size:12px;padding:2px 6px}
+.wf-card .field>span{font-size:12px;color:var(--muted)}
+.wf-row{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end}
+.wf-row>.field{flex:1 1 180px}
+.wf-picker{flex:1 1 100%;border:1px dashed var(--line);border-radius:6px;padding:8px}
+.wf-picker form{display:flex;gap:6px;flex-wrap:wrap}
+.wf-picker form input{flex:1;min-width:8em}
+.wf-picker-list{display:flex;flex-direction:column;gap:3px;max-height:220px;overflow:auto;margin-top:6px}
+.wf-picker-list button{text-align:left}
+.wf-empty{padding:16px 0}
+.wf-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px;margin:8px 0 12px}
+.wf-files button{text-align:left}

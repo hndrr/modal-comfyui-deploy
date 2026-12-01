@@ -7,6 +7,7 @@ Each chunk verifies the original file version before it is sent.
 
 import asyncio
 import errno
+import io
 import json
 import os
 import re
@@ -28,6 +29,8 @@ FORMATS = {
     "glb": ("3d", "model/gltf-binary"), "spz": ("3d", "application/octet-stream"),
 }
 BLOCK = 256 * 1024
+THUMBNAIL_SIZE = 256
+THUMBNAIL_PIXELS = 40_000_000  # Bounded decode within the 512 MiB delivery container.
 JSON_LIMIT = 32 * 1024 * 1024
 
 
@@ -154,6 +157,23 @@ def output_rows(job):
     return result
 
 
+def thumbnail(root, name):
+    from PIL import Image, UnidentifiedImageError
+
+    with regular(root, name) as fd, os.fdopen(os.dup(fd), "rb") as file:
+        try:
+            with Image.open(file) as image:
+                if image.width * image.height > THUMBNAIL_PIXELS:
+                    raise ValueError("Image is too large for a thumbnail")
+                image.draft("RGB", (THUMBNAIL_SIZE, THUMBNAIL_SIZE))
+                image.thumbnail((THUMBNAIL_SIZE, THUMBNAIL_SIZE))
+                out = io.BytesIO()
+                image.convert("RGBA" if "A" in image.getbands() or image.mode == "P" else "RGB").save(out, "WEBP", quality=70)
+                return out.getvalue()
+        except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
+            raise ValueError("Unreadable image") from exc
+
+
 def byte_range(value, size):
     if not value:
         return 0, size, 200
@@ -241,6 +261,21 @@ class MediaServer:
                 return await reply(200, dict(prompt_id=prompt_id, status=job["status"],
                     items=rows[offset:offset + limit], total=len(rows),
                     next_offset=offset + limit if offset + limit < len(rows) else None))
+            if path == "/thumbnail":
+                name, folder = q.get("filename", ""), q.get("subfolder", "")
+                if set(q) - {"filename", "subfolder"} or len(parts(name)) != 1:
+                    raise ValueError("Filename must be a basename")
+                name = (folder + "/" if folder else "") + name
+                parts(name)
+                if FORMATS.get(Path(name).suffix.lower()[1:], ("",))[0] != "image":
+                    raise ValueError("Thumbnails are available for images only")
+                async with self.lock:
+                    await self.refresh()
+                    body = await self.disk(thumbnail, self.output, name)
+                await send({"type": "http.response.start", "status": 200, "headers": [
+                    (b"content-type", b"image/webp"), (b"cache-control", b"private, no-store"),
+                    (b"x-content-type-options", b"nosniff"), (b"content-length", str(len(body)).encode())]})
+                return await send({"type": "http.response.body", "body": b"" if method == "HEAD" else body})
             if path not in {"/view", "/api/view"}:
                 return await reply(404, {"error": "Not found"})
             if q.get("type", "output") != "output" or "preview" in q or "channel" in q:

@@ -36,6 +36,19 @@ test('unsaved editor conversion uses live node definitions and preserves the sou
   assert.deepEqual(requests,Array(3).fill(['GET','/object_info','split']));
 });
 
+test('node choices list combo values of the requested types only',async t=>{
+  const server=createServer((req,res)=>res.end(JSON.stringify({
+    Loader:{input:{required:{ckpt_name:[['a.safetensors','b.safetensors']],seed:['INT']},optional:{mode:['COMBO',{options:['x','y']}]}}},
+    Other:{input:{required:{name:[['hidden']]}}},
+  })));
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  t.after(()=>new Promise(r=>server.close(r)));
+  const read=types=>invoke({name:'read_split_node_choices',arguments:{node_types:types}},tmpdir(),'http://127.0.0.1:'+server.address().port);
+  assert.deepEqual(JSON.parse((await read(['Loader','Missing'])).content[0].text).choices,
+    {Loader:{ckpt_name:['a.safetensors','b.safetensors'],mode:['x','y']}});
+  await assert.rejects(read('Loader'),/node_types/);
+});
+
 test('CPU runs the pinned package against its loopback split gateway',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'split-remote-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

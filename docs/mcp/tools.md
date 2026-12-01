@@ -8,7 +8,7 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 
 履歴照会、検索、生成、管理操作の結果はチャットに返ります。画面で確認したいときは「制作画面を開いて」と依頼してください。画像・音声・動画・3Dのビューアと動画の赤入れは個別に開けます。
 
-画面専用の `read_split_dashboard_jobs` は稼働中および追跡中のジョブの進捗を返します。CPUの準備中は `{"status":"starting"}` を返し、画面は「CPU起動中…」を表示して再取得します。完了しても出力の配信コピーは作成しません。`convert_split_workflow` は画面用JSONまたはAPIグラフと変換先の `format` を受け取り、変換した `workflow` と `warnings` を返します。保存や生成は各操作を選んだときに行います。
+画面専用の `read_split_dashboard_jobs` は稼働中および追跡中のジョブの進捗を返します。CPUの準備中は `{"status":"starting"}` を返し、画面は「CPU起動中…」を表示して再取得します。完了しても出力の配信コピーは作成しません。`convert_split_workflow` は画面用JSONまたはAPIグラフと変換先の `format` を受け取り、変換した `workflow` と `warnings` を返します。保存や生成は各操作を選んだときに行います。`read_split_node_choices` は `node_types`（最大64件）を受け取り、ノード種別ごとの選択肢（モデル名・サンプラー名など）を ComfyUI CPU の現在のノード定義から返します。`read_split_thumbnails` は保存済み出力画像の `files`（最大24件）を受け取り、配信用 CPU が作る256px以内のWebPを返します。配信用 CPU を設定していない構成では失敗し、画面は種類のバッジを表示します。
 
 この一覧はリポジトリの実装を説明します。接続先で実際に使える名前・入力項目は MCP の `tools/list` が返すスキーマで確認してください。外部送信の承認は、Worker と split の対応版・設定を両方適用して使う機能です。OAuth 接続が成功しただけでは有効化を確認できません。[管理手順](setup.md)に適用条件があります。
 

@@ -20,7 +20,7 @@ import { IMAGE_VIEWER_URI, PREVIOUS_IMAGE_VIEWER_URIS } from "./image-viewer.ts"
 import {THREE_VIEWER_URI, PREVIOUS_THREE_VIEWER_URIS} from "./three-viewer.ts";
 import {threeInputs, threeOutput, threePartInputs} from "./three-media.ts";
 import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts";
-import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
+import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
 const graph = z.record(z.string(), z.unknown());
 const viewerTools = new Set(["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"]);
@@ -50,6 +50,20 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     args={...args,limit:32};
   if(delivery && browserOrigin && deliveredTools.has(name) && (mediaSend || args.delivery_ref!==undefined || name.includes("3d")))
     return callDeliveredMedia(delivery,mediaSend || send,name,args,()=>callSplit(send,name,args,browserOrigin,blobHosts,mediaSend));
+  if (name === "read_split_thumbnails") {
+    // Small previews come from the saved-media app only. Missing ones fall back to a type badge.
+    if (!mediaSend) return failure("Thumbnails need the saved-media endpoint.");
+    const {files}=z.object({files:z.array(z.object({filename:relative,subfolder:relative.optional()})).max(24)}).parse(args);
+    const items=await Promise.all(files.map(async ({filename,subfolder=""})=>{
+      try {
+        const r=await mediaSend("/thumbnail?"+new URLSearchParams({filename,subfolder}),{method:"GET",signal:AbortSignal.timeout(20_000)});
+        if (!r.ok) {await r.body?.cancel();return {filename,subfolder};}
+        const bytes=await readAtMost(r,512*1024);
+        return bytes ? {filename,subfolder,mimeType:"image/webp",data:base64(bytes)} : {filename,subfolder};
+      } catch {return {filename,subfolder};}
+    }));
+    return {structuredContent:{items},content:[{type:"text",text:items.filter(i=>"data" in i).length+"/"+items.length+" thumbnails"}]};
+  }
   if (name === "get_3d" || name === "read_3d_part") {
     if (!browserOrigin) return failure("Missing split browser origin.");
     return callSavedMedia(mediaSend || send,name,args,browserOrigin);
@@ -235,6 +249,10 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:read, _meta:appOnly, inputSchema:{prompt_ids:z.array(z.uuid()).max(64).optional()}}, a=>call("read_split_dashboard_jobs",a));
   server.registerTool("convert_split_workflow", {description:"Convert an unsaved editor document or API graph with current Split node definitions.",
     annotations:read, _meta:appOnly, inputSchema:{workflow:graph, format:z.enum(["ui","api"])}}, a=>call("convert_split_workflow",a));
+  server.registerTool("read_split_node_choices", {description:"Read the current dropdown choices of the given node types for the workflow editor.",
+    annotations:read, _meta:appOnly, inputSchema:{node_types:z.array(z.string().min(1).max(200)).max(64)}}, a=>call("read_split_node_choices",a));
+  server.registerTool("read_split_thumbnails", {description:"Read small WebP previews of saved output images for the dashboard.",
+    annotations:read, _meta:appOnly, inputSchema:{files:z.array(z.object({filename:relative,subfolder:relative.optional()})).max(24)}}, a=>call("read_split_thumbnails",a));
   server.registerTool("calculate",{_meta:dashboard("calculate"),description:"Calculate dimensions, seeds or a batch of numeric expressions.",annotations:read,
     inputSchema:{spec:z.union([z.string().max(4096),z.array(z.string().max(1024)).max(64)]),variables:z.record(z.string(),z.number()).optional(),seed:z.number().int().optional()}},a=>call("calculate",a));
   server.registerTool("search_custom_nodes",{_meta:dashboard("search_custom_nodes"),description:"Find a node pack in the public Comfy Registry or read its release details. Does not install it.",annotations:{...read,openWorldHint:true},

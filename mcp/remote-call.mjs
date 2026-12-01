@@ -12,7 +12,34 @@ const actions=Object.fromEntries(Object.entries(policy).map(([name, rows]) =>
 // Compatibility when the separate saved-data endpoint is not configured.
 // These remain server-side calls; clients only connect to HTTPS /mcp.
 actions.get_history=['list','diagnose'];
+async function definitions(origin) {
+  const response = await fetch(new URL('/object_info', origin), {
+    headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
+  });
+  if (!response.ok) throw new Error('Could not read installed node definitions');
+  return response.json();
+}
+
 export async function invoke({name, arguments: args}, dir, origin = 'http://127.0.0.1:8000') {
+  if (name === 'read_split_node_choices') {
+    const types = args?.node_types;
+    if (!Array.isArray(types) || types.length > 64 || !types.every(t => typeof t === 'string' && t && t.length <= 200)) {
+      throw new Error('Expected node_types');
+    }
+    const defs = await definitions(origin), choices = {};
+    for (const type of new Set(types)) {
+      const fields = {};
+      for (const section of ['required', 'optional']) {
+        for (const [field, spec] of Object.entries(defs[type]?.input?.[section] ?? {})) {
+          // Legacy combos list values first; COMBO specs keep them in options.
+          const values = Array.isArray(spec?.[0]) ? spec[0] : spec?.[0] === 'COMBO' ? spec[1]?.options : undefined;
+          if (Array.isArray(values)) fields[field] = values.filter(v => ['string', 'number'].includes(typeof v)).slice(0, 5000);
+        }
+      }
+      if (defs[type]) choices[type] = fields;
+    }
+    return {content: [{type: 'text', text: JSON.stringify({choices})}]};
+  }
   if (name === 'convert_split_workflow') {
     const { convertApiToUi, convertUiToApi, isApiFormat, isUiFormat } =
       await import('comfyui-mcp/dist/services/workflow-converter.js');
@@ -22,18 +49,14 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
     }
     let result = {workflow, warnings: []};
     if (format === 'ui' ? !isUiFormat(workflow) : isUiFormat(workflow)) {
-      const response = await fetch(new URL('/object_info', origin), {
-        headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
-      });
-      if (!response.ok) throw new Error('Could not read installed node definitions');
-      const definitions = await response.json();
-      if (format === 'ui') result = convertApiToUi(workflow, definitions);
+      const defs = await definitions(origin);
+      if (format === 'ui') result = convertApiToUi(workflow, defs);
       else {
         // ComfyUI 1.0 uses named links at the root. The pinned converter expects
         // tuple links there and named links in subgraph definitions.
         const links = workflow.links.map(link => Array.isArray(link) ? link :
           [link.id, link.origin_id, link.origin_slot, link.target_id, link.target_slot, link.type]);
-        result = convertUiToApi({...workflow, links}, definitions);
+        result = convertUiToApi({...workflow, links}, defs);
         if (result.missingNodeTypes.length || (!Object.keys(result.workflow).length && result.potentiallyExecutableNodeCount)) {
           return {isError: true, content: [{type: 'text', text:
             ['実行グラフに変換できないノードがあります。', ...result.warnings].join('\n')}]};

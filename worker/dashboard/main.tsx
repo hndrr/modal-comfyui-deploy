@@ -6,6 +6,7 @@ import {Jobs,type JobsData,type Job} from "./jobs";
 import {Assets,isDirectMedia} from "./assets";
 import {Workflows} from "./workflows";
 import {Admin} from "./admin";
+import {Facts,errorText} from "./facts";
 import "./dashboard.css";
 
 const labels={jobs:"ジョブ",workflows:"ワークフロー",assets:"素材・出力",admin:"管理"};
@@ -16,6 +17,20 @@ function entry(args:Args):Section{
   if(["get_workflow","save_workflow","get_job_workflow","create_workflow","visualize_workflow","calculate"].includes(tool))return "workflows";
   if(["enqueue_workflow","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
   return "admin";
+}
+const CANCEL:Record<string,string>={cancel_requested:"中断を要求しました。実行中のノードが終わるまで処理が続くことがあります。",cancelled:"ジョブを中止しました。"};
+/** A short summary of a tool reply opened directly from chat. */
+function Receipt({tool,value}:{tool:string;value:unknown}){
+  const o=value&&typeof value==="object"&&!Array.isArray(value)?value as Args:{};
+  const name=typeof o.filename==="string"?o.filename:undefined;
+  const line=typeof value==="string"?value
+    :tool==="save_workflow"?(name?`保存しました: ${name}`:undefined)
+    :tool==="reuse_output"||tool==="upload_media"?(name?`入力素材に追加しました: ${name}`:undefined)
+    :tool==="cancel_job"&&typeof o.status==="string"?CANCEL[o.status]??`中止の応答時の状態: ${o.status}`
+    :undefined;
+  if(tool==="inspect_media")return <div className="panel"><h2>素材の情報</h2><Facts value={value}/></div>;
+  return <>{line&&<p className="msg" data-tone="ok">{line}</p>}
+    <details><summary>{line?"応答の詳細":"操作結果"}</summary><pre>{typeof value==="string"?value:JSON.stringify(value,null,2)}</pre></details></>;
 }
 const terminal=new Set(["completed","failed","cancelled","canceled","not_found"]);
 function Workspace(){
@@ -56,7 +71,7 @@ function Workspace(){
         setErr("");setProgressStatus("idle");setJobs({...data,jobs:[...live,...closed.current.values()]});
         setReceivedAt(Date.now());
         timer=setTimeout(poll,live.length?5000:30000);
-      }catch(e){if(active&&run===epoch){setProgressStatus("idle");setErr(String(e));timer=setTimeout(poll,5000)}}
+      }catch(e){if(active&&run===epoch){setProgressStatus("idle");setErr(errorText(e));timer=setTimeout(poll,5000)}}
     }
     const observer=new IntersectionObserver(([entry])=>{if(visible!==entry.isIntersecting){visible=entry.isIntersecting;void poll()}});
     observer.observe(document.getElementById("root")!);document.addEventListener("visibilitychange",poll);return()=>{active=false;observer.disconnect();clearTimeout(timer);document.removeEventListener("visibilitychange",poll)};
@@ -65,7 +80,7 @@ function Workspace(){
     const reuse=!usedHistory.current&&tool==="get_history"&&!launch.result.isError&&Array.isArray(receipt?.items);
     usedHistory.current=true;
     const existing=reuse?Promise.resolve(receipt):call("get_history",{action:"list",limit:64});
-    void existing.then(r=>{if(active)setHistory(((r as {items:Job[]}).items??[]).map(j=>({...j,phase:"finished"})))}).catch(e=>{if(active)setErr(String(e))});
+    void existing.then(r=>{if(active)setHistory(((r as {items:Job[]}).items??[]).map(j=>({...j,phase:"finished"})))}).catch(e=>{if(active)setErr(errorText(e))});
     return()=>{active=false};
   },[showHistory,launch.ready,section,launch.revision,generation]);
   const items=showHistory?{...jobs,jobs:[...jobs.jobs,...history.filter(j=>!jobs.jobs.some(row=>row.prompt_id===j.prompt_id))]}:jobs;
@@ -75,14 +90,14 @@ function Workspace(){
   const directReceipt=first===section&&!launch.result?.isError&&["reuse_output","upload_media","inspect_media","cancel_job","get_modal_job_diagnostics","save_workflow","calculate","visualize_workflow","create_workflow"].includes(tool);
   return <main className="app"><header className="app-header"><strong>ComfyUI Split</strong></header>
     <Tabs value={section} onValueChange={v=>{if(v)navigate(v)}}><TabsList aria-label="制作・管理"><>{(Object.keys(labels) as Section[]).map(s=><TabsTab key={s} value={s}>{labels[s]}</TabsTab>)}</></TabsList></Tabs>
-    {launch.error&&<p role="alert">{launch.error}</p>}
-    {launch.result?.isError&&<p role="alert">{String(initial??"ツールの呼び出しが失敗しました。")}</p>}
-    {ownerUrl&&<div className="notice">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
-    {directReceipt&&initial!=null&&<details open><summary>操作結果</summary><pre>{typeof initial==="string"?initial:JSON.stringify(initial,null,2)}</pre></details>}
-    {!launch.ready||!launch.result?(!launch.error&&<p role="status">MCPに接続中…</p>):<>
+    {launch.error&&<p className="msg" data-tone="error" role="alert">{launch.error}</p>}
+    {launch.result?.isError&&<p className="msg" data-tone="error" role="alert">{typeof initial==="string"?initial:initial!=null?JSON.stringify(initial):"ツールの呼び出しが失敗しました。"}</p>}
+    {ownerUrl&&<div className="msg" data-tone="warn">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
+    {directReceipt&&initial!=null&&<Receipt tool={tool} value={initial}/>}
+    {!launch.ready||!launch.result?(!launch.error&&<p className="msg" data-tone="info" role="status">MCPに接続中…</p>):<>
       {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>}
-        <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}{err&&<span role="alert">{err}</span>}</div></>}
-      {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined}/>}
+        <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span className="muted" role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}</div>{err&&<p className="msg" data-tone="error" role="alert">{err}</p>}</>}
+      {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined} onJob={id=>{choose(id);navigate("jobs")}}/>}
       {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
       {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} result={first==="admin"?launch.result:undefined}/></div>}
