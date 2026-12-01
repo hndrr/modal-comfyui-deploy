@@ -28,7 +28,8 @@ function Workspace(){
   const [chosen,choose]=useState<string>(),[assetJob,out]=useState<string>(),[editJob,edit]=useState<string>();
   const [jobs,setJobs]=useState<JobsData>({jobs:[],gpu:{containers:null}}),tracked=useRef<string[]>([]),closed=useRef(new Map<string,Job>());
   const [receivedAt,setReceivedAt]=useState(Date.now);
-  const [generation,refresh]=useState(0),[err,setErr]=useState(""),[pending,spin]=useState(true);
+  const [generation,refresh]=useState(0),[err,setErr]=useState("");
+  const [progressStatus,setProgressStatus]=useState<"loading"|"starting"|"idle">("loading");
   const [history,setHistory]=useState<Job[]>([]),[showHistory,openHistory]=useState(tool==="get_history");
   const usedHistory=useRef(false);
   const jobId=chosen??initialId;
@@ -38,19 +39,24 @@ function Workspace(){
     async function poll(){
       clearTimeout(timer);const run=++epoch;if(document.hidden||!visible)return;
       const ids=[...new Set([...(jobId&&!closed.current.has(jobId)?[jobId]:[]),...tracked.current])].slice(0,64);
-      try{const data=await call("read_split_dashboard_jobs",{prompt_ids:ids}) as JobsData;
+      try{const data=await call("read_split_dashboard_jobs",{prompt_ids:ids}) as JobsData | {status:"starting"};
         if(!active||run!==epoch)return;
-        if(!Array.isArray(data.jobs))throw Error("ジョブ一覧を読み取れません。");
+        if("status" in data && data.status==="starting"){
+          setErr("");setProgressStatus("starting");
+          timer=setTimeout(poll,2000);
+          return;
+        }
+        if(!("jobs" in data) || !Array.isArray(data.jobs))throw Error("ジョブ一覧を読み取れません。");
         const live=data.jobs.filter(j=>!terminal.has(j.status));
         tracked.current=live.map(j=>j.prompt_id).slice(0,64);
         for(const j of data.jobs){
           if(terminal.has(j.status))closed.current.set(j.prompt_id,j);
           else closed.current.delete(j.prompt_id);
         }
-        setErr("");setJobs({...data,jobs:[...live,...closed.current.values()]});
+        setErr("");setProgressStatus("idle");setJobs({...data,jobs:[...live,...closed.current.values()]});
         setReceivedAt(Date.now());
         timer=setTimeout(poll,live.length?5000:30000);
-      }catch(e){if(active&&run===epoch){setErr(String(e));timer=setTimeout(poll,5000)}}finally{if(active&&run===epoch)spin(false)}
+      }catch(e){if(active&&run===epoch){setProgressStatus("idle");setErr(String(e));timer=setTimeout(poll,5000)}}
     }
     const observer=new IntersectionObserver(([entry])=>{if(visible!==entry.isIntersecting){visible=entry.isIntersecting;void poll()}});
     observer.observe(document.getElementById("root")!);document.addEventListener("visibilitychange",poll);return()=>{active=false;observer.disconnect();clearTimeout(timer);document.removeEventListener("visibilitychange",poll)};
@@ -63,6 +69,7 @@ function Workspace(){
     return()=>{active=false};
   },[showHistory,launch.ready,section,launch.revision,generation]);
   const items=showHistory?{...jobs,jobs:[...jobs.jobs,...history.filter(j=>!jobs.jobs.some(row=>row.prompt_id===j.prompt_id))]}:jobs;
+  const showJobs = progressStatus!=="starting" || items.jobs.length>0 || jobs.gpu.containers!==null;
   const approval=typeof receipt?.approval_url==="string"&&URL.canParse(receipt.approval_url)?new URL(receipt.approval_url):undefined;
   const ownerUrl=approval?.origin===window.splitDashboardConfig.browserOrigin&&approval.pathname.startsWith("/mcp-approvals/")?approval.href:undefined;
   const directReceipt=first===section&&!launch.result?.isError&&["reuse_output","upload_media","inspect_media","cancel_job","get_modal_job_diagnostics","save_workflow","calculate","visualize_workflow","create_workflow"].includes(tool);
@@ -73,8 +80,8 @@ function Workspace(){
     {ownerUrl&&<div className="notice">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
     {directReceipt&&initial!=null&&<details open><summary>操作結果</summary><pre>{typeof initial==="string"?initial:JSON.stringify(initial,null,2)}</pre></details>}
     {!launch.ready||!launch.result?(!launch.error&&<p role="status">MCPに接続中…</p>):<>
-      {section==="jobs"&&<><Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>
-        <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{pending&&<span role="status">進捗を取得中…</span>}{err&&<span role="alert">{err}</span>}</div></>}
+      {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>}
+        <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}{err&&<span role="alert">{err}</span>}</div></>}
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined}/>}
       {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
