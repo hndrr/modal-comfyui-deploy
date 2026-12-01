@@ -820,7 +820,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
               <MiniMap pannable zoomable />
             </ReactFlow>
           </div>
-          <div className="panel">
+          <fieldset className="panel" disabled={busy}>
             <h4>ノードを追加</h4>
             <div className="toolbar">
               <input placeholder="ノード種別を検索" value={query} onChange={e => setQuery(e.target.value)}
@@ -858,7 +858,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
               </div>
             )}
             {!selN && !selG && <p className="muted">ノードかグループを選択すると、ここで編集できます。</p>}
-          </div>
+          </fieldset>
         </div>
       )}
     </div>

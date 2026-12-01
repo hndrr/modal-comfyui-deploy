@@ -51,3 +51,5 @@
 .wf-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px;margin:8px 0 12px}
 .wf-files button{text-align:left}
 .wf-lock{border:0;padding:0;margin:0;min-width:0}
+.wf-root fieldset.panel{margin:0;min-width:0;border:0;border-left:1px solid var(--line)}
+@media(max-width:680px){.wf-root fieldset.panel{border-left:0;border-top:1px solid var(--line)}}
