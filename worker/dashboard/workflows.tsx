@@ -221,15 +221,17 @@ const JOB = '\u0000job:'
 const randomSeed = () => Math.floor(Math.random() * 2 ** 32)
 
 /** ComfyUI changes seeds after each queued run according to control_after_generate. */
-function advanceSeeds(d: Workflow) {
-  for (const g of [d, ...subgraphs(d)]) for (const n of g.nodes) {
+/** Number widgets followed by control_after_generate, as [widgets_values, seed index]. */
+function seedSlots(d: Workflow): [unknown[], number][] {
+  return [d, ...subgraphs(d)].flatMap(g => g.nodes.flatMap(n => {
     const w = n.widgets_values
-    if (!Array.isArray(w)) continue
-    for (let i = 1; i < w.length; i++) {
-      const v = w[i - 1]
-      if (typeof v !== 'number' || !CONTROL.includes(w[i] as string)) continue
-      w[i - 1] = w[i] === 'randomize' ? randomSeed() : w[i] === 'increment' ? v + 1 : w[i] === 'decrement' ? Math.max(0, v - 1) : v
-    }
+    return Array.isArray(w) ? w.flatMap((v, i): [unknown[], number][] => typeof v === 'number' && CONTROL.includes(w[i + 1] as string) ? [[w, i]] : []) : []
+  }))
+}
+function advanceSeeds(d: Workflow) {
+  for (const [w, i] of seedSlots(d)) {
+    const v = w[i] as number, c = w[i + 1]
+    w[i] = c === 'randomize' ? randomSeed() : c === 'increment' ? v + 1 : c === 'decrement' ? Math.max(0, v - 1) : v
   }
 }
 
@@ -421,6 +423,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
   const revision = useRef(0)
   const sentAt = useRef(0)
+  // The latest load wins; an older file or job load finishing later is dropped.
+  const loads = useRef(0)
   const dirtyRef = useRef(false)
   dirtyRef.current = dirty
   const [query, setQuery] = useState('')
@@ -505,6 +509,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   useEffect(() => {
     if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
+    const seq = ++loads.current
     setLoadingSource(true); setErrors([]); setWarnings([]); setNote(''); setWf(null)
     async function loadSource() {
       let w: unknown = obj(initial).workflow ?? initial
@@ -514,7 +519,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       if (!active) return
       if (w !== undefined) {
         const converted = await toUi(w)
-        if (!active) return
+        if (!active || seq !== loads.current) return
         setWarnings(converted.warnings); open(converted.workflow, !promptId && filename ? filename : '')
       }
       const files = await listFiles()
@@ -525,13 +530,17 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }, [initial, promptId, filename, request])
 
   const loadFile = (name: string) => run(async () => {
+    const seq = ++loads.current
     setStage('読み込み中…')
     const converted = await toUi(await call('get_workflow', { action: 'get', filename: name, format: 'ui' }))
+    if (seq !== loads.current) return
     setWarnings(converted.warnings); open(converted.workflow, name)
   })
   const loadJob = (id: string) => run(async () => {
+    const seq = ++loads.current
     setStage('読み込み中…')
     const converted = await toUi(obj(await call('get_job_workflow', { prompt_id: id })).workflow)
+    if (seq !== loads.current) return
     setWarnings(converted.warnings); open(converted.workflow)
   })
   const choose = (target: string) => {
@@ -591,7 +600,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     }
     if (typeof r.prompt_id === 'string') {
       setPending(null); setNote(`キューに登録しました: ${r.prompt_id}`)
-      if (revision.current === sentAt.current) edit(d => advanceSeeds(d))
+      // Only a seed that actually moves marks the document as changed.
+      if (wf && revision.current === sentAt.current && seedSlots(wf).some(([w, i]) => w[i + 1] !== 'fixed')) edit(d => advanceSeeds(d))
       onJob(r.prompt_id)
       return
     }
