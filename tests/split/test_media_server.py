@@ -179,7 +179,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((code, headers[b"content-type"]), (200, b"image/webp"))
         self.assertEqual(Image.open(BytesIO(body)).size, (256, 128))
         (self.output / "broken.png").write_bytes(b"not an image")
-        for query in ("filename=音 楽.wav", "filename=../large.png", "filename=large.png&subfolder=../sub",
+        whole = (self.output / "sub" / "large.png").read_bytes()
+        (self.output / "truncated.png").write_bytes(whole[:len(whole) // 2])
+        for query in ("filename=truncated.png", "filename=音 楽.wav", "filename=../large.png", "filename=large.png&subfolder=../sub",
                       "filename=broken.png", "filename=large.png&subfolder=sub&type=input"):
             self.assertEqual((await self.request(path="/thumbnail", query=query))[0], 400)
         self.assertEqual((await self.request(path="/thumbnail", query="filename=missing.png"))[0], 404)

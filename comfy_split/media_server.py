@@ -8,6 +8,7 @@ Each chunk verifies the original file version before it is sent.
 import asyncio
 import errno
 import io
+import zlib
 import json
 import os
 import re
@@ -170,8 +171,13 @@ def thumbnail(root, name):
                 out = io.BytesIO()
                 image.convert("RGBA" if "A" in image.getbands() or image.mode == "P" else "RGB").save(out, "WEBP", quality=70)
                 return out.getvalue()
-        except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        except (UnidentifiedImageError, Image.DecompressionBombError, SyntaxError, EOFError, zlib.error) as exc:
             raise ValueError("Unreadable image") from exc
+        except OSError as exc:
+            # Pillow reports corrupt pixel data as OSError without errno; storage errors keep theirs.
+            if exc.errno is None:
+                raise ValueError("Unreadable image") from exc
+            raise
 
 
 def byte_range(value, size):

@@ -500,7 +500,7 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
               </div>
               <dl className="facts">
                 <dt>稼働中の版</dt><dd><code>{show(active)}</code></dd>
-                <dt>候補の版</dt><dd>{candidate ? <><code>{candidate}</code> <span className="status-chip">{CANDIDATE_LABEL[candidateStatus ?? ''] ?? candidateStatus ?? '—'}</span></> : 'なし'}</dd>
+                <dt>候補の版</dt><dd>{candidate || candidateStatus ? <>{candidate && <code>{candidate}</code>} <span className="status-chip">{CANDIDATE_LABEL[candidateStatus ?? ''] ?? candidateStatus ?? '—'}</span></> : 'なし'}</dd>
                 <dt>処理</dt><dd>{envBusy ? '処理中' : '待機中'}</dd>
               </dl>
               <Facts value={so} skip={['active', 'candidate', 'busy']} />
