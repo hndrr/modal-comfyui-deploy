@@ -228,12 +228,7 @@ function seedSlots(d: Workflow): [unknown[], number][] {
     return Array.isArray(w) ? w.flatMap((v, i): [unknown[], number][] => typeof v === 'number' && CONTROL.includes(w[i + 1] as string) ? [[w, i]] : []) : []
   }))
 }
-function advanceSeeds(d: Workflow) {
-  for (const [w, i] of seedSlots(d)) {
-    const v = w[i] as number, c = w[i + 1]
-    w[i] = c === 'randomize' ? randomSeed() : c === 'increment' ? v + 1 : c === 'decrement' ? Math.max(0, v - 1) : v
-  }
-}
+const nextSeed = (v: number, c: unknown) => c === 'randomize' ? randomSeed() : c === 'increment' ? v + 1 : c === 'decrement' ? Math.max(0, v - 1) : v
 
 function Field({ label, value, choices, onCommit }: { label: string; value: unknown; choices?: Choice[]; onCommit: (v: unknown) => void }) {
   const [bad, setBad] = useState(false)
@@ -600,8 +595,10 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     }
     if (typeof r.prompt_id === 'string') {
       setPending(null); setNote(`キューに登録しました: ${r.prompt_id}`)
-      // Only a seed that actually moves marks the document as changed.
-      if (wf && revision.current === sentAt.current && seedSlots(wf).some(([w, i]) => w[i + 1] !== 'fixed')) edit(d => advanceSeeds(d))
+      // Compute the next seeds once; only a seed that actually changes marks the document as changed.
+      const slots = wf && revision.current === sentAt.current ? seedSlots(wf) : []
+      const next = slots.map(([w, i]) => nextSeed(w[i] as number, w[i + 1]))
+      if (next.some((v, k) => v !== slots[k][0][slots[k][1]])) edit(d => seedSlots(d).forEach(([w, i], k) => { w[i] = next[k] }))
       onJob(r.prompt_id)
       return
     }
