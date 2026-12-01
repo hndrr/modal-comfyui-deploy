@@ -604,10 +604,11 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     throw new Error(problems(r).join('\n') || '不明な応答です')
   }
   const submit = () => run(async () => {
+    // Record before converting: edits made while converting are not part of this run.
+    sentAt.current = revision.current
     setStage('API形式に変換中…')
     const api = await toApi()
     setStage('検証中…')
-    sentAt.current = revision.current
     if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu })
   })
 

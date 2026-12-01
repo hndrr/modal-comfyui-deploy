@@ -150,7 +150,9 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
   }));
   const [mres, setMres] = useState<Listed | null>(tool === 'list_models' && initial !== undefined ? listed(args, initial) : null);
   const [allCategories, setAllCategories] = useState<string[]>([]);
-  const listBase = useRef<Obj | undefined>(undefined);
+  // A list opened from chat reloads with the same filters after add/restore/remove.
+  const listBase = useRef<Obj | undefined>(tool === 'list_models' && initial !== undefined
+    ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'offset' && k !== 'limit')) : undefined);
   const [inspected, setInspected] = useState<Record<string, string>>({});
   const [removed, setRemoved] = useState<{ path: string; removal_id: string }[]>([]);
   const [removalId, setRemovalId] = useState(tool === 'restore_model' ? str(args.removal_id) ?? '' : '');
