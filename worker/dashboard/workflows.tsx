@@ -157,13 +157,18 @@ function toFlow(w: Workflow, g: Graph): { nodes: Node[]; edges: Edge[] } {
 }
 
 /** widgets_values の各値にラベルを付ける。seed の直後にある control_after_generate はウィジェット名の順番から外す。 */
-function widgetEntries(n: UNode): [string | number, string, unknown][] {
+function widgetEntries(n: UNode, order?: unknown): [string | number, string, unknown][] {
   const w = n.widgets_values
   if (!w) return []
   if (!Array.isArray(w)) return Object.entries(w).map(([k, v]) => [k, k, v])
-  const names = (n.inputs ?? []).flatMap(s => (s.widget ? [s.widget.name] : []))
+  const control = (i: number) => i > 0 && typeof w[i - 1] === 'number' && CONTROL.includes(w[i] as string)
+  // The document's own widget entries win when they cover every slot. Graphs converted from API JSON
+  // or saved by older editors list only linked inputs, so the current node definition names the rest.
+  const own = (n.inputs ?? []).flatMap(s => (s.widget ? [s.widget.name] : []))
+  const slots = w.filter((_, i) => !control(i)).length
+  const names = own.length >= slots || !Array.isArray(order) ? own : order as string[]
   let k = 0
-  return w.map((v, i) => [i, i > 0 && typeof w[i - 1] === 'number' && CONTROL.includes(v as string) ? 'control_after_generate' : names[k++] ?? `#${i}`, v])
+  return w.map((v, i) => [i, control(i) ? 'control_after_generate' : names[k++] ?? `#${i}`, v])
 }
 
 function NodeView({ data, selected }: NodeProps<Node<NodeData>>) {
@@ -213,6 +218,7 @@ const nodeTypes = { wfNode: NodeView, wfIo: IoView, wfGroup: GroupView }
 
 type Choice = string | number
 type Choices = Record<string, Record<string, Choice[]>>
+type Order = Record<string, string[]>
 const GPU_LABEL: Record<Gpu, string> = { auto: '自動', 'auto-speed': '自動（速度優先）', CPU: 'CPU', L4: 'L4', L40S: 'L40S', 'RTX-PRO-6000': 'RTX PRO 6000' }
 const CONTROL_LABEL: Record<string, string> = { fixed: '固定', increment: '1ずつ増やす', decrement: '1ずつ減らす', randomize: 'ランダム' }
 const MEDIA_FIELDS = new Set(['image', 'audio', 'video'])
@@ -321,19 +327,19 @@ function sections(g: Graph, show: (n: UNode) => boolean) {
   return out
 }
 
-function ParamsView({ g, choices, filter, isSub, setProp, enter }: {
-  g: Graph; choices: Choices; filter: string; isSub: (type: string) => boolean
+function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
+  g: Graph; choices: Choices; order: Order; filter: string; isSub: (type: string) => boolean
   setProp: (id: Id, f: (n: UNode) => void) => void; enter: (type: string) => void
 }) {
   const [picking, setPicking] = useState<string>()
   const q = filter.trim().toLowerCase()
-  const list = sections(g, n => widgetEntries(n).some(([, label]) => label !== 'upload') || isSub(n.type))
+  const list = sections(g, n => widgetEntries(n, order[n.type]).some(([, label]) => label !== 'upload') || isSub(n.type))
   if (!g.nodes.length) return <p className="empty">ノードがありません。「グラフ」でノードを追加してください。</p>
   const setW = (id: Id, k: string | number, v: unknown) => setProp(id, n => { (n.widgets_values as Record<string | number, unknown>)[k] = v })
 
   const card = (n: UNode) => {
     // "upload" is ComfyUI's file button, not a value to edit.
-    const entries = widgetEntries(n).filter(([, label]) => label !== 'upload')
+    const entries = widgetEntries(n, order[n.type]).filter(([, label]) => label !== 'upload')
     const name = n.title || n.type
     const hit = !q || `${name} ${n.type}`.toLowerCase().includes(q)
     const shown = hit ? entries : entries.filter(([, label]) => label.toLowerCase().includes(q))
@@ -425,6 +431,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [query, setQuery] = useState('')
   const [found, setFound] = useState<{ type: string; label: string }[]>([])
   const [choices, setChoices] = useState<Choices>({})
+  const [order, setOrder] = useState<Order>({})
   const asked = useRef(new Set<string>())
   const [approval, setApproval] = useState('')
   const [operating, setOperating] = useState(false)
@@ -467,7 +474,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     for (let i = 0; i < missing.length; i += 64) {
       const batch = missing.slice(i, i + 64)
       call('read_split_node_choices', { node_types: batch })
-        .then(r => setChoices(c => ({ ...c, ...(obj(obj(r).choices) as Choices) })))
+        .then(r => { setChoices(c => ({ ...c, ...(obj(obj(r).choices) as Choices) })); setOrder(o => ({ ...o, ...(obj(obj(r).widgets) as Order) })) })
         .catch(() => batch.forEach(t => asked.current.delete(t)))
     }
   }, [typesKey])
@@ -816,7 +823,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
         </div>
       ) : view === 'params' ? (
         // Locked while running or saving, so an edit can never land between what was sent and the seed update.
-        cur && <fieldset className="wf-lock" disabled={busy}><ParamsView g={cur} choices={choices} filter={filter} isSub={isSub} setProp={setProp} enter={enter} /></fieldset>
+        cur && <fieldset className="wf-lock" disabled={busy}><ParamsView g={cur} choices={choices} order={order} filter={filter} isSub={isSub} setProp={setProp} enter={enter} /></fieldset>
       ) : (
         <div className="wf-main">
           <div className="wf-canvas" ref={pane}>
@@ -851,7 +858,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
                   </select>
                 </label>
                 {isSub(selN.type) && <button onClick={() => enter(selN.type)}>サブグラフを開く</button>}
-                {widgetEntries(selN).map(([k, label, v]) => (
+                {widgetEntries(selN, order[selN.type]).map(([k, label, v]) => (
                   <Field key={`${String(selN.id)}:${k}`} label={label} value={v} choices={choices[selN.type]?.[label]}
                     onCommit={nv => setProp(selN.id, n => { (n.widgets_values as Record<string | number, unknown>)[k] = nv })} />
                 ))}

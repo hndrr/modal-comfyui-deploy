@@ -12,6 +12,29 @@ const actions=Object.fromEntries(Object.entries(policy).map(([name, rows]) =>
 // Compatibility when the separate saved-data endpoint is not configured.
 // These remain server-side calls; clients only connect to HTTPS /mcp.
 actions.get_history=['list','diagnose'];
+const SCALAR_WIDGETS = ['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO'];
+// Widget names in widgets_values order, as the editor lays them out. control_after_generate
+// slots are recognized by the dashboard from the values themselves.
+function widgetNames(def) {
+  const required = def.input?.required ?? {}, optional = def.input?.optional ?? {};
+  const order = def.input_order ? [...(def.input_order.required ?? []), ...(def.input_order.optional ?? [])]
+    : [...Object.keys(required), ...Object.keys(optional)];
+  const names = [];
+  for (const name of order) {
+    const spec = Object.hasOwn(required, name) ? required[name] : Object.hasOwn(optional, name) ? optional[name] : undefined;
+    if (!Array.isArray(spec)) continue;
+    const [type, cfg = {}] = spec;
+    if (cfg.forceInput === true || (!Object.hasOwn(required, name) && cfg.defaultInput === true)) continue;
+    const widget = Array.isArray(type) || Array.isArray(cfg.options) || SCALAR_WIDGETS.includes(cfg.widgetType) ||
+      (typeof type === 'string' && type.split(',').every(part => SCALAR_WIDGETS.includes(part.trim())));
+    if (!widget) continue;
+    names.push(name);
+    // Loaders serialize their upload button right after the file selector.
+    if (cfg.image_upload === true || cfg.audio_upload === true || cfg.video_upload === true) names.push('upload');
+  }
+  return names;
+}
+
 async function definitions(origin) {
   const response = await fetch(new URL('/object_info', origin), {
     headers: {'X-Modal-Execution-Mode': 'split'}, redirect: 'error', signal: AbortSignal.timeout(45_000),
@@ -27,7 +50,7 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
       throw new Error('Expected node_types');
     }
     // Node types come from the workflow, so read only own definitions and keep the result prototype-free.
-    const defs = await definitions(origin), choices = Object.create(null);
+    const defs = await definitions(origin), choices = Object.create(null), widgets = Object.create(null);
     for (const type of new Set(types)) {
       if (!Object.hasOwn(defs, type)) continue;
       const fields = Object.create(null);
@@ -39,8 +62,9 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
         }
       }
       choices[type] = fields;
+      widgets[type] = widgetNames(defs[type]);
     }
-    return {content: [{type: 'text', text: JSON.stringify({choices})}]};
+    return {content: [{type: 'text', text: JSON.stringify({choices, widgets})}]};
   }
   if (name === 'convert_split_workflow') {
     const { convertApiToUi, convertUiToApi, isApiFormat, isUiFormat } =
