@@ -23,7 +23,7 @@ function widgetNames(def) {
   for (const name of order) {
     const spec = Object.hasOwn(required, name) ? required[name] : Object.hasOwn(optional, name) ? optional[name] : undefined;
     if (!Array.isArray(spec)) continue;
-    const [type, cfg = {}] = spec;
+    const type = spec[0], cfg = spec[1] && typeof spec[1] === 'object' ? spec[1] : {};
     if (cfg.forceInput === true || (!Object.hasOwn(required, name) && cfg.defaultInput === true)) continue;
     const widget = Array.isArray(type) || Array.isArray(cfg.options) || SCALAR_WIDGETS.includes(cfg.widgetType) ||
       (typeof type === 'string' && type.split(',').every(part => SCALAR_WIDGETS.includes(part.trim())));

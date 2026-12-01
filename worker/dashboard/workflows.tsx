@@ -166,7 +166,9 @@ function widgetEntries(n: UNode, order?: unknown): [string | number, string, unk
   // or saved by older editors list only linked inputs, so the current node definition names the rest.
   const own = (n.inputs ?? []).flatMap(s => (s.widget ? [s.widget.name] : []))
   const slots = w.filter((_, i) => !control(i)).length
-  const names = own.length >= slots || !Array.isArray(order) ? own : order as string[]
+  // Graphs converted from API JSON carry no upload-button slot, so drop it when the values are short of the definition.
+  const defined = !Array.isArray(order) ? undefined : slots < order.length ? (order as string[]).filter(x => x !== 'upload') : order as string[]
+  const names = own.length >= slots || !defined ? own : defined
   let k = 0
   return w.map((v, i) => [i, control(i) ? 'control_after_generate' : names[k++] ?? `#${i}`, v])
 }

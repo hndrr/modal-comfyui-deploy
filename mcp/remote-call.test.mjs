@@ -39,7 +39,7 @@ test('unsaved editor conversion uses live node definitions and preserves the sou
 test('node choices list combo values of the requested types only',async t=>{
   const server=createServer((req,res)=>res.end(JSON.stringify({
     Loader:{input:{required:{model:['MODEL'],ckpt_name:[['a.safetensors','b.safetensors']],seed:['INT'],text:['STRING',{forceInput:true}]},optional:{mode:['COMBO',{options:['x','y']}]}}},
-    Image:{input:{required:{image:[['a.png'],{image_upload:true}],size:['FLOAT,INT']}},input_order:{required:['size','image']}},
+    Image:{input:{required:{image:[['a.png'],{image_upload:true}],size:['FLOAT,INT'],count:['INT',null]}},input_order:{required:['size','image','count']}},
     Other:{input:{required:{name:[['hidden']]}}},
   })));
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -47,7 +47,7 @@ test('node choices list combo values of the requested types only',async t=>{
   const read=types=>invoke({name:'read_split_node_choices',arguments:{node_types:types}},tmpdir(),'http://127.0.0.1:'+server.address().port);
   const result=JSON.parse((await read(['Loader','Image','Missing'])).content[0].text);
   assert.deepEqual(result.choices,{Loader:{ckpt_name:['a.safetensors','b.safetensors'],mode:['x','y']},Image:{image:['a.png']}});
-  assert.deepEqual(result.widgets,{Loader:['ckpt_name','seed','mode'],Image:['size','image','upload']});
+  assert.deepEqual(result.widgets,{Loader:['ckpt_name','seed','mode'],Image:['size','image','upload','count']});
   assert.equal((await read(['toString','__proto__','constructor'])).content[0].text,'{"choices":{},"widgets":{}}');
   await assert.rejects(read('Loader'),/node_types/);
 });
