@@ -50,3 +50,4 @@
 .wf-empty{padding:16px 0}
 .wf-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px;margin:8px 0 12px}
 .wf-files button{text-align:left}
+.wf-lock{border:0;padding:0;margin:0;min-width:0}

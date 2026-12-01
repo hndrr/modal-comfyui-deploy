@@ -806,7 +806,8 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
           <button onClick={() => open(structuredClone(EMPTY))}>新規作成</button>
         </div>
       ) : view === 'params' ? (
-        cur && <ParamsView g={cur} choices={choices} filter={filter} isSub={isSub} setProp={setProp} enter={enter} />
+        // Locked while running or saving, so an edit can never land between what was sent and the seed update.
+        cur && <fieldset className="wf-lock" disabled={busy}><ParamsView g={cur} choices={choices} filter={filter} isSub={isSub} setProp={setProp} enter={enter} /></fieldset>
       ) : (
         <div className="wf-main">
           <div className="wf-canvas" ref={pane}>
