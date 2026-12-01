@@ -238,10 +238,12 @@ const nextSeed = (v: number, c: unknown) => c === 'randomize' ? randomSeed() : c
 
 function Field({ label, value, choices, onCommit }: { label: string; value: unknown; choices?: Choice[]; onCommit: (v: unknown) => void }) {
   const [bad, setBad] = useState(false)
+  // Choices can arrive while someone is typing; keep the text box until it is left and committed.
+  const [focused, setFocused] = useState(false)
   if (typeof value === 'boolean') {
     return <label className="field check"><input type="checkbox" checked={value} onChange={e => onCommit(e.target.checked)} />{label}</label>
   }
-  if (Array.isArray(choices) && choices.length && (typeof value === 'string' || typeof value === 'number')) {
+  if (Array.isArray(choices) && choices.length && !focused && (typeof value === 'string' || typeof value === 'number')) {
     return (
       <label className="field">
         <span>{label}</span>
@@ -276,9 +278,9 @@ function Field({ label, value, choices, onCommit }: { label: string; value: unkn
     <label className="field">
       <span>{label}</span>
       {multi
-        ? <textarea key={text} rows={rows} defaultValue={text} className={bad ? 'bad' : ''} onBlur={e => commit(e.target.value)} />
+        ? <textarea key={text} rows={rows} defaultValue={text} className={bad ? 'bad' : ''} onFocus={() => setFocused(true)} onBlur={e => { commit(e.target.value); setFocused(false) }} />
         : <input key={text} type={typeof value === 'number' ? 'number' : 'text'} step="any" defaultValue={text}
-            className={bad ? 'bad' : ''} onBlur={e => commit(e.target.value)} />}
+            className={bad ? 'bad' : ''} onFocus={() => setFocused(true)} onBlur={e => { commit(e.target.value); setFocused(false) }} />}
       {bad && <small className="err">{typeof value === 'number' ? '数値を入力してください' : 'JSONとして読み取れません'}</small>}
     </label>
   )
