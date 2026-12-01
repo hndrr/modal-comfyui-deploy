@@ -539,6 +539,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     setWarnings(converted.warnings); open(converted.workflow)
   })
   const choose = (target: string) => {
+    if (!target) return
     if (dirty) { setDiscard(target); return }
     if (target === NEW) open(structuredClone(EMPTY))
     else if (target) void loadFile(target)
@@ -733,7 +734,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       <div className="wf-bar">
         <label className="wf-label">ワークフロー
           <select value={current} disabled={busy} onChange={e => choose(e.target.value)}>
-            <option value="">{wf ? '未保存のワークフロー' : '選択してください'}</option>
+            <option value="" disabled>{wf ? '未保存のワークフロー' : '選択してください'}</option>
             {files.map(f => <option key={f} value={f}>{f}</option>)}
           </select>
         </label>

@@ -26,17 +26,19 @@ export async function invoke({name, arguments: args}, dir, origin = 'http://127.
     if (!Array.isArray(types) || types.length > 64 || !types.every(t => typeof t === 'string' && t && t.length <= 200)) {
       throw new Error('Expected node_types');
     }
-    const defs = await definitions(origin), choices = {};
+    // Node types come from the workflow, so read only own definitions and keep the result prototype-free.
+    const defs = await definitions(origin), choices = Object.create(null);
     for (const type of new Set(types)) {
-      const fields = {};
+      if (!Object.hasOwn(defs, type)) continue;
+      const fields = Object.create(null);
       for (const section of ['required', 'optional']) {
-        for (const [field, spec] of Object.entries(defs[type]?.input?.[section] ?? {})) {
+        for (const [field, spec] of Object.entries(defs[type].input?.[section] ?? {})) {
           // Legacy combos list values first; COMBO specs keep them in options.
           const values = Array.isArray(spec?.[0]) ? spec[0] : spec?.[0] === 'COMBO' ? spec[1]?.options : undefined;
           if (Array.isArray(values)) fields[field] = values.filter(v => ['string', 'number'].includes(typeof v)).slice(0, 5000);
         }
       }
-      if (defs[type]) choices[type] = fields;
+      choices[type] = fields;
     }
     return {content: [{type: 'text', text: JSON.stringify({choices})}]};
   }

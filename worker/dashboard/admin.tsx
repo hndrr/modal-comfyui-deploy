@@ -511,9 +511,13 @@ export function Admin({ tool, args, result }: { tool: string; args: Record<strin
                 <li>
                   <h4>候補環境を準備</h4>
                   <p className="muted">稼働中の環境を複製して、変更用の候補を作ります。</p>
-                  <button type="button" disabled={envLocked || active === undefined || active === null || candidateStatus === 'failed'}
+                  <button type="button" disabled={envLocked || active === undefined || active === null || (!!candidateStatus && candidateStatus !== 'editing')}
                     onClick={() => ask('候補環境を準備', 'prepare_environment', { active }, <dl className="facts"><dt>元にする版</dt><dd><code>{show(active)}</code></dd></dl>)}>準備…</button>
-                  <span className="muted small">{lockReason || (candidateStatus === 'failed' ? '失敗した候補があります。先に下の「破棄…」で破棄してください。' : candidate ? '候補がすでにあります。準備しても今の候補をそのまま使います。' : '')}</span>
+                  <span className="muted small">{lockReason || (candidateStatus === 'failed' ? '失敗した候補があります。先に下の「破棄…」で破棄してください。'
+                    : candidateStatus === 'creating' ? '候補を作成中です。完了してから操作してください。'
+                    : candidateStatus === 'validating' ? '候補をGPUで検証中です。完了してから操作してください。'
+                    : candidateStatus && candidateStatus !== 'editing' ? '候補が操作できる状態ではありません。「再読み込み」で状態を確認してください。'
+                    : candidate ? '候補がすでにあります。準備しても今の候補をそのまま使います。' : '')}</span>
                 </li>
                 <li>
                   <h4>カスタムノードを追加・更新</h4>

@@ -46,6 +46,7 @@ test('node choices list combo values of the requested types only',async t=>{
   const read=types=>invoke({name:'read_split_node_choices',arguments:{node_types:types}},tmpdir(),'http://127.0.0.1:'+server.address().port);
   assert.deepEqual(JSON.parse((await read(['Loader','Missing'])).content[0].text).choices,
     {Loader:{ckpt_name:['a.safetensors','b.safetensors'],mode:['x','y']}});
+  assert.equal((await read(['toString','__proto__','constructor'])).content[0].text,'{"choices":{}}');
   await assert.rejects(read('Loader'),/node_types/);
 });
 
