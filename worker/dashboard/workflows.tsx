@@ -404,7 +404,8 @@ function ParamsView({ g, choices, filter, isSub, setProp, enter }: {
   )
 }
 
-export function Workflows({ promptId, initial, filename, onJob }: { promptId?: string; initial?: unknown; filename?: string; onJob: (id: string) => void }) {
+// request changes on every "edit workflow" click, so choosing the same job again re-runs the load (or the unsaved-changes prompt).
+export function Workflows({ promptId, initial, filename, request, onJob }: { promptId?: string; initial?: unknown; filename?: string; request: number; onJob: (id: string) => void }) {
   const [wf, setWf] = useState<Workflow | null>(null)
   const [path, setPath] = useState<string[]>([])
   const [files, setFiles] = useState<string[]>([])
@@ -521,7 +522,7 @@ export function Workflows({ promptId, initial, filename, onJob }: { promptId?: s
     }
     void loadSource().catch(e => { if (active) setErrors([errText(e)]) }).finally(() => { if (active) setLoadingSource(false) })
     return () => { active = false }
-  }, [initial, promptId, filename])
+  }, [initial, promptId, filename, request])
 
   const loadFile = (name: string) => run(async () => {
     setStage('読み込み中…')

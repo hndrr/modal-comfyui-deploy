@@ -40,7 +40,7 @@ function Workspace(){
   const initialId=String(launch.args.prompt_id??receipt?.prompt_id??"").toLowerCase()||undefined;
   const [visited,visit]=useState<Section[]>([]);
   useEffect(()=>{visit(prev=>prev.includes(section)?prev:[...prev,section])},[section]);
-  const [chosen,choose]=useState<string>(),[assetJob,out]=useState<string>(),[editJob,edit]=useState<string>();
+  const [chosen,choose]=useState<string>(),[assetJob,out]=useState<string>(),[editJob,edit]=useState<string>(),[editRequest,requestEdit]=useState(0);
   const [jobs,setJobs]=useState<JobsData>({jobs:[],gpu:{containers:null}}),tracked=useRef<string[]>([]),closed=useRef(new Map<string,Job>());
   const [receivedAt,setReceivedAt]=useState(Date.now);
   const [generation,refresh]=useState(0),[err,setErr]=useState("");
@@ -95,10 +95,10 @@ function Workspace(){
     {ownerUrl&&<div className="msg" data-tone="warn">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
     {directReceipt&&initial!=null&&<Receipt tool={tool} value={initial}/>}
     {!launch.ready||!launch.result?(!launch.error&&<p className="msg" data-tone="info" role="status">MCPに接続中…</p>):<>
-      {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);navigate("workflows")}}/>}
+      {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);requestEdit(n=>n+1);navigate("workflows")}}/>}
         <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span className="muted" role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}</div>{err&&<p className="msg" data-tone="error" role="alert">{err}</p>}</>}
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined} onJob={id=>{choose(id);navigate("jobs")}}/>}
-      {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
+      {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows request={editRequest} promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
       {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} result={first==="admin"?launch.result:undefined}/></div>}
     </>}
