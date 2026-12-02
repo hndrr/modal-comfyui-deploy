@@ -44,7 +44,7 @@ MCP Servers の一覧で `comfyui-remote` の Authenticate を押し、ブラウ
 
 **Gemini アプリ**：gemini.google.com の Settings → Connected Apps → Custom apps で Add a custom app を押し、URL に `https://<SPLIT_PUBLIC_HOST>/mcp` を入力します。Access にログインしたあと、元のタブの「Save your custom app」で Connect を押すと保存されます。利用条件（地域・言語・アカウントの種類）は [Gemini のヘルプ](https://support.google.com/gemini/answer/17209137)を確認してください。
 
-**Gemini CLI**：次のコマンドで登録し、`gemini` を起動してから `/mcp auth comfyui-remote` でログインします。画面は表示されず、文字の結果で使います。
+**Gemini CLI**：使いたいプロジェクトのディレクトリで次のコマンドを実行して登録し、同じディレクトリで `gemini` を起動してから `/mcp auth comfyui-remote` でログインします。どのプロジェクトでも使う場合は `--scope user` を付けて登録します。画面は表示されず、文字の結果で使います。
 
 ```bash
 gemini mcp add --transport http comfyui-remote "https://<SPLIT_PUBLIC_HOST>/mcp"
