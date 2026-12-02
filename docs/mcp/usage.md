@@ -1,6 +1,6 @@
 # Split app をチャットから使う（MCP 利用ガイド）
 
-このページは、**CPU/GPU 分離構成の Split app（`splitapp.py`）を、ChatGPT Web・Claude Code・Codex から使う人向け**です。保存済みのワークフローを選び、画像・音源・動画を渡して生成し、結果を受け取るまでを説明します。
+このページは、**CPU/GPU 分離構成の Split app（`splitapp.py`）を、ChatGPT Web・Claude Code・Codex・Antigravity・Gemini から使う人向け**です。保存済みのワークフローを選び、画像・音源・動画を渡して生成し、結果を受け取るまでを説明します。
 
 ## 利用前に確認すること
 
@@ -32,6 +32,22 @@ claude mcp login comfyui-remote
 ```bash
 codex mcp add comfyui-remote --url "https://<SPLIT_PUBLIC_HOST>/mcp"
 codex mcp login comfyui-remote
+```
+
+**Antigravity App**：サイドバーの Customizations → Installed → MCP Servers でセクションヘッダーの Copy Config File Path から `mcp_config.json` を開き、次のエントリを `mcpServers` に追加します。
+
+```json
+"comfyui-remote": {"serverUrl": "https://<SPLIT_PUBLIC_HOST>/mcp"}
+```
+
+MCP Servers の一覧で `comfyui-remote` の Authenticate を押し、ブラウザで Access にログインして表示された認証コードを貼り付けます。制作画面や画像・音声・動画の表示は Antigravity App（v2.34.0 以降）で使えます。Antigravity CLI・IDE では画面を出さず、同じツールを文字の結果で使います。[Antigravity の MCP 設定](https://antigravity.google/docs/mcp)
+
+**Gemini アプリ**：gemini.google.com の Settings → Connected Apps → Custom apps で Add a custom app を押し、URL に `https://<SPLIT_PUBLIC_HOST>/mcp` を入力します。Access にログインしたあと、元のタブの「Save your custom app」で Connect を押すと保存されます。利用条件（地域・言語・アカウントの種類）は [Gemini のヘルプ](https://support.google.com/gemini/answer/17209137)を確認してください。
+
+**Gemini CLI**：次のコマンドで登録し、`gemini` を起動してから `/mcp auth comfyui-remote` でログインします。画面は表示されず、文字の結果で使います。
+
+```bash
+gemini mcp add --transport http comfyui-remote "https://<SPLIT_PUBLIC_HOST>/mcp"
 ```
 
 接続したら、まず「保存済みのワークフローを一覧にして。まだ生成しないで」と頼んでみてください。手元で別の MCP サーバーを起動する必要はありません。
@@ -127,7 +143,7 @@ node mcp/upload.mjs "https://<SPLIT_PUBLIC_HOST>/mcp" photo.png sound.wav clip.m
 ## 困ったとき
 
 - **CPU が起動中**：少し待って同じ操作を再試行してください。「初期化失敗」や実行モードの競合なら、再投入せず管理者に設定を確認してください。
-- **ツールが見当たらない**：ChatGPT の接続設定で「ツールを更新」、CLI では新しいセッションで接続し直してください。
+- **ツールが見当たらない**：ChatGPT の接続設定で「ツールを更新」、Antigravity App では MCP Servers の ⋮ から Restart、CLI では新しいセッションで接続し直してください。
 - **Web 添付が保存できない**：応答に保存済みのファイル名があるか確認してください。配信元が拒否された場合は管理者に確認してください。署名付き URL をチャットやログに貼る必要はありません。
 - **必要なノードやモデルがない**：管理者に追加を依頼してください。追加・更新の手順は[MCP の設定・運用](setup.md#カスタムノードとモデルの管理)にあります。
 
