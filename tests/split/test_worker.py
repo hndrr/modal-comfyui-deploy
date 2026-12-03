@@ -101,8 +101,8 @@ class WorkerProtocolTests(unittest.IsolatedAsyncioTestCase):
 
 class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {**Settings().environment(), REVISION_ENV: "a" * 40,
-            "SPLIT_PREFETCH_GPUS": "RTX-PRO-6000", "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40,
+        self.enterContext(patch.dict(os.environ, {**Settings().environment(),
+            "SPLIT_PREFETCH_GPUS": "RTX-PRO-6000",
             "SPLIT_PREFETCH_ENVIRONMENT": "base"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.volumes = volume_mocks()
@@ -138,6 +138,14 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         with patch("asyncio.create_subprocess_exec") as spawn:
             result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
         spawn.assert_not_awaited()
+        self.assertEqual(result["status"], "completed")
+
+    async def test_cold_prefetch_survives_a_comfyui_update_with_old_settings(self):
+        child = Mock(returncode=0, wait=AsyncMock(return_value=0))
+        with (patch.dict(os.environ, {REVISION_ENV: "b" * 40, "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40}),
+              patch("asyncio.create_subprocess_exec", return_value=child) as spawn):
+            result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
+        spawn.assert_awaited_once()
         self.assertEqual(result["status"], "completed")
 
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):

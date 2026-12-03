@@ -221,7 +221,7 @@ import_model = app.function(image=model_image, min_containers=0, max_containers=
 # Execution pools share code, credentials and the versioned environment.
 worker_options = dict(
     image=image.env({name: os.environ.get(name, "").strip() for name in (
-        "SPLIT_PREFETCH_GPUS", "SPLIT_PREFETCH_COMFY_REVISION", "SPLIT_PREFETCH_ENVIRONMENT")}),
+        "SPLIT_PREFETCH_GPUS", "SPLIT_PREFETCH_ENVIRONMENT")}),
     secrets=provider_secrets + ([modal.Secret.from_name(billing_secret, required_keys=["COMFY_API_KEY"])]
                                if billing_secret else []),
     min_containers=0,

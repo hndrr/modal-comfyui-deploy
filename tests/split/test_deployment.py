@@ -47,8 +47,7 @@ class DeploymentTests(unittest.TestCase):
                 return decorate(fn)
             return register
 
-        prefetch_env = {"SPLIT_PREFETCH_GPUS": "L4", "SPLIT_PREFETCH_COMFY_REVISION": "b" * 40,
-                        "SPLIT_PREFETCH_ENVIRONMENT": "env-test"}
+        prefetch_env = {"SPLIT_PREFETCH_GPUS": "L4", "SPLIT_PREFETCH_ENVIRONMENT": "env-test"}
         with (patch.dict(os.environ, {**PLAIN, **prefetch_env}), patch.object(modal.App, "function", capture),
               patch.object(modal.Image, "env", capture_env),
               patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
