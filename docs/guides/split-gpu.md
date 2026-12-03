@@ -200,6 +200,12 @@ SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
 
 先読みはモデル Volume 内の通常ファイルを読み取り専用で開く。設定やファイルの不備は ComfyUI の起動を妨げず、生成の成否は通常のローダーが決める。ワーカーログの `prefetch_finished` でリーダーの終了を確認できる。終了コード 0 は指定範囲の読み取り完了、-15 は起動確認時点での打ち切りを表す。
 
+### GPU Memory Snapshot との関係
+
+セッション GPU のワーカーは、ComfyUI を起動した状態を GPU Memory Snapshot から復元します（[仕組み](split-internals.md#gpu-memory-snapshotによるコールド生成の短縮)）。先読みは ComfyUI の起動と重ねて読む方式なので、復元したコンテナでは実行しません。Snapshot を作る前の起動、ノード環境が Snapshot と異なる起動、Snapshot を使わない L4・L40S のプールでは、これまでどおり先読みを使います。
+
+コールド生成の効果を比べるときは、デプロイ後に Snapshot が作られるまでの起動を除いてください。`scripts/benchmark_split_generation.py --cold-only` で GPU 0 台からの生成を繰り返し、ワーカーログの `gpu_ready` で ComfyUI の準備時間を確認します。
+
 ### Rust で比較した方式
 
 比較用の Rust 試作は外部クレートを使わず、4スレッドでファイルを開き、`FileExt::read_exact_at` で Python と同じ範囲を先読みした。Modal 上で `rustc` の最適化と LTO を有効にしてビルドした。静止画と短尺動画の比較では Python のほうが成果物取得までの時間が短かった。特に動画は各方式1回で、GPU 割り当て待ちも変動した。実測値と個別の検証記録は Git 管理外に保存する。Split の GPU ワーカーには標準ライブラリだけで動く Python 版を採用した。

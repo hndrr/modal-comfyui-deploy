@@ -14,16 +14,39 @@ import modal
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
 from comfy_split import job_progress, prefetch
+from comfy_split.config import DEPLOYMENT_ENV
+from comfy_split.cpu_snapshot import selected_environment
 from comfy_split.proxy import proxy
 from comfy_split.extensions import run_worker_extensions
 from comfy_split.release import REVISION_ENV
 from comfy_split.runtime import ComfyProcess
 from comfy_split.state import write_json
-from comfy_split.storage import JOBS, STATE, USER
+from comfy_split.storage import ENVIRONMENTS, JOBS, STATE, USER
 
 CPU_WORKER = os.environ.get("SPLIT_WORKER_CPU") == "1"
 process = ComfyProcess("cpu_worker" if CPU_WORKER else "gpu", 8188)
 WORKER_ID = uuid.uuid4().hex
+
+
+async def preload(volumes):
+    """Start ComfyUI before Modal's GPU memory snapshot; jobs start it lazily otherwise."""
+    version = selected_environment()
+    if not version:
+        return
+    started = time.monotonic()
+    try:
+        await process.start(version, isolated_output=True)
+    except Exception as error:
+        print(json.dumps({"event": "gpu_snapshot_skipped", "error": str(error)[-500:]}), flush=True)
+        await process.stop()
+        return
+    # The snapshot keeps this environment's venv open; protect it from cleanup.
+    deployment = os.environ[DEPLOYMENT_ENV]
+    write_json(ENVIRONMENTS / ".cpu-snapshots" / f"{deployment}-{version}.json",
+               {"deployment": deployment, "environment": version, "created_at": time.time()})
+    await volumes["environment"].commit.aio()
+    print(json.dumps({"event": "gpu_snapshot_prepared", "environment": version,
+                      "seconds": time.monotonic() - started}), flush=True)
 
 
 async def run_worker(spec, events, commands, volumes, *, device=None):
@@ -82,8 +105,10 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
     async with ClientSession(timeout=ClientTimeout(total=None), auto_decompress=False) as client:
         try:
             models_revision = spec.get("models_revision")
+            # A snapshot-preloaded process has no models revision and has loaded no weights.
             if process.version is not None and (process.version != spec["environment"] or
-                    (models_revision and models_revision != process.models_revision)):
+                    (models_revision and process.models_revision is not None and
+                     models_revision != process.models_revision)):
                 await process.stop()
             # The mounts are independent. Finish all reloads before retrying a busy
             # mount so process.stop() cannot close handles during another reload.

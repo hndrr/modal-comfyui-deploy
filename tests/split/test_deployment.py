@@ -47,12 +47,26 @@ class DeploymentTests(unittest.TestCase):
                 return decorate(fn)
             return register
 
+        original_cls = modal.App.cls
+
+        def capture_cls(app, *args, **kwargs):
+            decorate = original_cls(app, *args, **kwargs)
+            def register(cls):
+                definitions[cls.__name__] = kwargs
+                return decorate(cls)
+            return register
+
         prefetch_env = {"SPLIT_PREFETCH_GPUS": "L4", "SPLIT_PREFETCH_ENVIRONMENT": "env-test"}
         with (patch.dict(os.environ, {**PLAIN, **prefetch_env}), patch.object(modal.App, "function", capture),
-              patch.object(modal.Image, "env", capture_env),
+              patch.object(modal.App, "cls", capture_cls), patch.object(modal.Image, "env", capture_env),
               patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
             runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
-        cpu, gpu = definitions["cpu_worker"], definitions["gpu_worker"]
+        cpu, gpu = definitions["cpu_worker"], definitions["GpuWorker"]
+        # Only the session GPU pool restores a running ComfyUI from a GPU memory snapshot.
+        self.assertTrue(gpu.pop("enable_memory_snapshot"))
+        self.assertEqual(gpu.pop("experimental_options"), {"enable_gpu_snapshot": True})
+        for name in ("gpu_worker_l4", "gpu_worker_l40s"):
+            self.assertNotIn("enable_memory_snapshot", definitions[name])
         self.assertEqual(image_env[cpu["image"]]["SPLIT_WORKER_CPU"], "1")
         self.assertNotIn("SPLIT_WORKER_CPU", image_env.get(gpu["image"], {}))
         self.assertEqual(image_env[gpu["image"]], prefetch_env)

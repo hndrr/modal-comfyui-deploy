@@ -139,6 +139,40 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         spawn.assert_not_awaited()
         self.assertEqual(result["status"], "completed")
 
+    async def test_snapshot_preloaded_comfy_serves_first_job_without_prefetch(self):
+        # Restored from a GPU memory snapshot: running, but no models revision yet.
+        self.process.version, self.process.models_revision = "base", None
+        with patch("asyncio.create_subprocess_exec") as spawn:
+            result = await self.run_job(models_revision="rev-1", prefetch_candidates=[["model.safetensors"]])
+        self.process.stop.assert_not_awaited()
+        spawn.assert_not_awaited()
+        self.volumes["models"].reload.aio.assert_awaited_once()
+        self.assertEqual(self.process.models_revision, "rev-1")
+        self.assertEqual(result["status"], "completed")
+
+    async def test_warm_comfy_restarts_after_models_change(self):
+        self.process.version, self.process.models_revision = "base", "rev-0"
+        await self.run_job(models_revision="rev-1")
+        self.process.stop.assert_awaited()
+
+    async def test_preload_pins_environment_or_falls_back_to_lazy_start(self):
+        pins = self.root / "environments"
+        with (patch.object(worker_module, "selected_environment", return_value="base"),
+              patch.object(worker_module, "ENVIRONMENTS", pins),
+              patch.dict(os.environ, {worker_module.DEPLOYMENT_ENV: "deploy-1"})):
+            self.process.start.side_effect = RuntimeError("startup failed")
+            await worker_module.preload(self.volumes)
+            self.process.stop.assert_awaited_once()
+            self.assertFalse(pins.exists())
+            self.volumes["environment"].commit.aio.assert_not_awaited()
+
+            self.process.start.side_effect = None
+            await worker_module.preload(self.volumes)
+        self.process.start.assert_awaited_with("base", isolated_output=True)
+        pin = json.loads((pins / ".cpu-snapshots" / "deploy-1-base.json").read_text())
+        self.assertEqual((pin["deployment"], pin["environment"]), ("deploy-1", "base"))
+        self.volumes["environment"].commit.aio.assert_awaited_once()
+
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):
         commands = SimpleNamespace(get=remote_mock("stop"), get_many=remote_mock([]))
         self.assertEqual((await self.run_job(commands=commands, allocation="old"))["status"], "cancelled")

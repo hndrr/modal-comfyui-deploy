@@ -609,7 +609,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 pools[name] = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-test")),
                     get_current_stats=remote_mock(SimpleNamespace(num_total_runners=0, backlog=0)))
                 return pools[name]
-            with patch("modal.Function.from_name", side_effect=lookup):
+            def session(app, name):
+                method = lookup(app, name)
+                return lambda: SimpleNamespace(run=method)
+            with (patch("modal.Function.from_name", side_effect=lookup),
+                  patch("modal.Cls.from_name", side_effect=session)):
                 self.control.workers = gpu.deployed_workers("test", device)
             named_pool = pools[gpu.WORKERS[device]]
             named_pool.get_current_stats.aio.return_value = SimpleNamespace(num_total_runners=1, backlog=0)
@@ -618,7 +622,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             job = self.control.journal.enqueue({"prompt": {"1": {}}})
             job.update(gpu=device, gpu_reason="manual")
             await self.control.spawn(job, "generate")
-            pools["gpu_worker"].spawn.aio.assert_awaited_once()
+            pools[gpu.SESSION_WORKER].spawn.aio.assert_awaited_once()
 
 
     async def test_progress_counts_finished_non_output_nodes_and_preserves_real_outputs(self):
