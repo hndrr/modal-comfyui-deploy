@@ -8,12 +8,10 @@ import sys
 import threading
 import time
 import uuid
-from pathlib import Path
 
 import modal
 
 from comfy_split import gpu, node_packs
-from comfy_split.prefetch import MANIFEST
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -221,12 +219,9 @@ import_model = app.function(image=model_image, min_containers=0, max_containers=
 
 
 # Execution pools share code, credentials and the versioned environment.
-gpu_image = image
-prefetch_manifest = Path(__file__).with_name(".split-prefetch.json")
-if modal.is_local() and prefetch_manifest.is_file():
-    gpu_image = image.add_local_file(prefetch_manifest, str(MANIFEST), copy=True)
 worker_options = dict(
-    image=gpu_image,
+    image=image.env({name: os.environ.get(name, "").strip() for name in (
+        "SPLIT_PREFETCH_GPUS", "SPLIT_PREFETCH_COMFY_REVISION", "SPLIT_PREFETCH_ENVIRONMENT")}),
     secrets=provider_secrets + ([modal.Secret.from_name(billing_secret, required_keys=["COMFY_API_KEY"])]
                                if billing_secret else []),
     min_containers=0,

@@ -47,13 +47,16 @@ class DeploymentTests(unittest.TestCase):
                 return decorate(fn)
             return register
 
-        with (patch.dict(os.environ, PLAIN), patch.object(modal.App, "function", capture),
+        prefetch_env = {"SPLIT_PREFETCH_GPUS": "L4", "SPLIT_PREFETCH_COMFY_REVISION": "b" * 40,
+                        "SPLIT_PREFETCH_ENVIRONMENT": "env-test"}
+        with (patch.dict(os.environ, {**PLAIN, **prefetch_env}), patch.object(modal.App, "function", capture),
               patch.object(modal.Image, "env", capture_env),
               patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
             runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
         cpu, gpu = definitions["cpu_worker"], definitions["gpu_worker"]
         self.assertEqual(image_env[cpu["image"]]["SPLIT_WORKER_CPU"], "1")
         self.assertNotIn("SPLIT_WORKER_CPU", image_env.get(gpu["image"], {}))
+        self.assertEqual(image_env[gpu["image"]], prefetch_env)
         self.assertNotIn("gpu", cpu)
         self.assertEqual((cpu["cpu"], cpu["memory"]), (2, 8192))
         for field in ("secrets", "volumes", "retries", "timeout", "min_containers", "scaledown_window"):

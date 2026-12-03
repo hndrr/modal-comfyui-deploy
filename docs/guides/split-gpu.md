@@ -185,30 +185,19 @@ GPU が 0 台になった後の1件と、同じワーカーで seed を変えた
 
 #### グラフからモデルを自動で選ぶ
 
-リポジトリ直下の `.split-prefetch.json` に対象環境を一度指定する。このファイルは Git 管理外で、通常の Split デプロイ時に GPU イメージに取り込まれる。
+デプロイ時の環境変数か Git 管理外の `.env` に、検証した GPU 機種、ComfyUI の完全な SHA、ノード環境の版を指定する。GPU 機種はカンマ区切りで指定できる。
 
-```json
-{
-  "comfy_revision": "<検証時のComfyUIの完全なSHA>",
-  "environment": "<検証時のノード環境の版>",
-  "gpu": "<検証時のGPU機種>",
-  "auto_models": true
-}
+```dotenv
+SPLIT_PREFETCH_GPUS=<検証したGPU機種>
+SPLIT_PREFETCH_COMFY_REVISION=<検証したComfyUIの完全なSHA>
+SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
 ```
 
 - UI と MCP の生成受付で、実行対象グラフのモデル選択欄に直接指定された重みを拾う。プロンプト、seed、解像度を変えても登録作業は不要。モデルや LoRA を差し替えると、新しく選んだファイルが対象になる。
 - Bridge は CPU 起動時のカタログから、選択肢が一つのモデルカテゴリに対応する入力と、そのカテゴリの検索先を取得する。同じ形式のカスタムローダーも対象になる。本文・出力名、別ノードの実行結果で決まるモデル名、カテゴリが特定できない選択肢はスキップする。
 - GPU のコールド起動時、Python リーダーが ComfyUI のディレクトリ検索順で各ファイルを探す。上限の 8 GiB はテキストエンコーダーから使い、同じパスは一度だけ読む。ログの `prefetch_selected` の `files` は見つけたファイル数を表す。先読みの完了時刻や総生成時間はファイルの構成によって変わる。
 
-`scripts/modal.sh deploy splitapp.py` で反映する。ComfyUI の SHA、ノード環境、GPU 機種が設定と一致する場合だけ先読みする。Manager で環境を更新した後は、新しい条件を確認して設定するまで通常読み込みを使う。CPU、起動済みワーカー、環境検証、従来モードも通常読み込みを使う。設定ファイルを外して再デプロイすると先読みを無効にできる。
-
-#### 既存のグラフ指定を使う場合
-
-`auto_models` を省略した設定では、従来どおり `graphs` に登録したグラフと重みを使う。例えば `"graphs": {"<グラフのダイジェスト>": ["text_encoders/example.safetensors"]}` と指定する。`prompt_inputs` に本文専用の欄を指定した設定も引き続き使える。自動選択へ切り替えるには `"auto_models": true` を指定する。このモードでは `graphs` と `prompt_inputs` は不要。
-
-```sh
-.venv/bin/python -c 'import json, sys; from comfy_split.prefetch import graph_digest; g = json.load(open(sys.argv[1])); fields = json.load(open(".split-prefetch.json")).get("prompt_inputs"); print(graph_digest(g.get("prompt", g), fields))' "$BENCH_GRAPH"
-```
+`scripts/modal.sh deploy splitapp.py` で反映する。3条件がすべて一致する GPU のコールド生成で先読みが有効になる。`SPLIT_PREFETCH_COMFY_REVISION` は照合専用で、再デプロイ時には通常どおり公式の最新安定版を選べる。ComfyUI または Manager のノード環境を更新したときは、新しい組み合わせを検証して設定するまで通常読み込みを使う。先読みを無効にするには `SPLIT_PREFETCH_GPUS` を空にして再デプロイする。
 
 先読みはモデル Volume 内の通常ファイルを読み取り専用で開く。設定やファイルの不備は ComfyUI の起動を妨げず、生成の成否は通常のローダーが決める。ワーカーログの `prefetch_finished` でリーダーの終了を確認できる。終了コード 0 は指定範囲の読み取り完了、-15 は起動確認時点での打ち切りを表す。
 

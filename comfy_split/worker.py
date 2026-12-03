@@ -16,6 +16,7 @@ from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 from comfy_split import job_progress, prefetch
 from comfy_split.proxy import proxy
 from comfy_split.extensions import run_worker_extensions
+from comfy_split.release import REVISION_ENV
 from comfy_split.runtime import ComfyProcess
 from comfy_split.state import write_json
 from comfy_split.storage import JOBS, STATE, USER
@@ -117,7 +118,7 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
                 return result
             write_json(started_path, {"id": session_id, "at": time.time(), "worker_id": WORKER_ID,
                                      "environment": spec["environment"], "operation": spec["operation"],
-                                     "comfy_revision": os.environ.get("SPLIT_COMFYUI_REVISION")})
+                                     "comfy_revision": os.environ.get(REVISION_ENV)})
             await volumes["data"].commit.aio()
             if generating:
                 await report_phase("initializing")

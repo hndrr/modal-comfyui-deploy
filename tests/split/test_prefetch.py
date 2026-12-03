@@ -14,67 +14,25 @@ from comfy_split import prefetch, prefetch_reader
 class PrefetchTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.manifest = self.root / "manifest.json"
-        self.enterContext(patch.object(prefetch, "MANIFEST", self.manifest))
-        self.enterContext(patch.dict(prefetch.os.environ, {prefetch.REVISION_ENV: "a" * 40}))
-        self.model = self.root / "weight.safetensors"
-        self.model.write_bytes(b"example model")
         self.enterContext(patch.dict(prefetch.MOUNTS, models=str(self.root)))
-        self.graph = {"1": {"class_type": "KSampler", "inputs": {"steps": 4, "seed": 100}}}
-        self.spec = {"environment": "env-test", "body": {"prompt": self.graph}}
-        self.manifest.write_text(json.dumps({
-            "comfy_revision": "a" * 40, "environment": "env-test", "gpu": "RTX-PRO-6000",
-            "graphs": {prefetch.graph_digest(self.graph): [self.model.name]},
+        self.enterContext(patch.dict(os.environ, {
+            prefetch.REVISION_ENV: "a" * 40, "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40,
+            "SPLIT_PREFETCH_ENVIRONMENT": "env-test", "SPLIT_PREFETCH_GPUS": "L40S, RTX-PRO-6000",
         }))
-
-    def test_registered_prompt_inputs_accept_new_text_for_any_node_type(self):
-        manifest = json.loads(self.manifest.read_text())
-        for kind, field in (("CLIPTextEncode", "text"), ("MiniMaxH3ImageToVideo", "prompt"),
-                            ("ExampleEncoder", "caption")):
-            with self.subTest(kind=kind):
-                inputs = {"weights": "example.safetensors", field: "first prompt"}
-                self.graph["2"] = {"class_type": kind, "inputs": inputs}
-                fields = {kind: [field]}
-                manifest["prompt_inputs"] = fields
-                manifest["graphs"] = {prefetch.graph_digest(self.graph, fields): [self.model.name]}
-                self.manifest.write_text(json.dumps(manifest))
-                inputs[field] = "a different prompt"
-                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [self.model.name])
-                inputs["weights"] = "other.safetensors"
-                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
-                inputs["weights"] = "example.safetensors"
-                inputs[field] = ["1", 0]
-                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
-
-    def test_existing_manifest_keeps_exact_text_matching(self):
-        self.graph["2"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "first prompt"}}
-        manifest = json.loads(self.manifest.read_text())
-        manifest["graphs"] = {prefetch.graph_digest(self.graph): [self.model.name]}
-        self.manifest.write_text(json.dumps(manifest))
-        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [self.model.name])
-        self.graph["2"]["inputs"]["text"] = "different"
-        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
+        self.spec = {"environment": "env-test", "prefetch_candidates": [["text_encoders/model.gguf"]]}
 
     def test_automatic_selection_tracks_weights_and_prefers_text_encoder(self):
-        manifest = json.loads(self.manifest.read_text())
-        del manifest["graphs"]
-        self.manifest.write_text(json.dumps({**manifest, "auto_models": True}))
         sources = {"Denoiser": {"model": ["diffusion_models"]}, "Encoder": {"clip": ["text_encoders", "clip"]}}
         graph = {str(i): {"class_type": kind, "inputs": inputs} for i, (kind, inputs) in enumerate((
             ("Denoiser", {"model": "nested/model.gguf"}), ("Encoder", {"clip": "one.safetensors"}),
             ("Encoder", {"clip": "one.safetensors"}), ("Encoder", {"clip": "../other.safetensors"}),
             ("Encoder", {"clip": ["1", 0]}), ("Text", {"prompt": "ignored.safetensors"}),
         ))}
-        self.spec["body"]["prompt"] = graph
         for name in ("one.safetensors", "two.safetensors"):
             graph["1"]["inputs"]["clip"] = graph["2"]["inputs"]["clip"] = name
-            groups = self.spec["prefetch_candidates"] = prefetch.graph_candidates(graph, sources)
+            groups = prefetch.graph_candidates(graph, sources)
             expected = [[f"text_encoders/{name}", f"clip/{name}"], ["diffusion_models/nested/model.gguf"]]
             self.assertEqual(groups, expected)
-            self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), ["--candidates", *map(json.dumps, expected)])
-        self.assertEqual(prefetch._reader_args(self.spec, "L4"), [])
-        del self.spec["prefetch_candidates"]
-        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
 
     async def test_bridge_discovers_model_choosers_for_installed_nodes(self):
         with patch.dict(os.environ, SPLIT_INTEGRATION="0"):
@@ -95,13 +53,12 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata["prefetch_sources"], {"CustomLoader": {"encoder": ["text_encoders"], "style": ["loras"]}})
 
     async def test_matching_graph_starts_reader_and_reaps_it_on_startup_failure(self):
-        self.graph["1"]["inputs"]["seed"] += 1
         child = Mock(returncode=None, wait=AsyncMock(return_value=-15))
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=child) as spawn:
             with self.assertRaisesRegex(RuntimeError, "ComfyUI startup failed"):
                 async with prefetch.during_startup(self.spec, "RTX-PRO-6000"):
                     spawn.assert_awaited_once_with(sys.executable, "-m", "comfy_split.prefetch_reader",
-                                                   str(self.root), self.model.name)
+                                                   str(self.root), json.dumps(self.spec["prefetch_candidates"][0]))
                     child.terminate.assert_not_called()
                     raise RuntimeError("ComfyUI startup failed")
         child.terminate.assert_called_once()
@@ -109,18 +66,17 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unverified_conditions_use_standard_startup(self):
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as spawn:
-            for gpu, env, sha, steps in (
-                ("L4", "env-test", "a" * 40, 4), ("RTX-PRO-6000", "env-new", "a" * 40, 4),
-                ("RTX-PRO-6000", "env-test", "b" * 40, 4), ("RTX-PRO-6000", "env-test", "a" * 40, 8),
+            for gpu, environment, overrides in (
+                ("L4", "env-test", {}), ("RTX-PRO-6000", "env-new", {}),
+                ("RTX-PRO-6000", "env-test", {prefetch.REVISION_ENV: "b" * 40}),
+                ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_GPUS": ""}),
+                ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_ENVIRONMENT": ""}),
+                ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_COMFY_REVISION": ""}),
             ):
-                self.spec["environment"] = env
-                self.graph["1"]["inputs"]["steps"] = steps
-                with self.subTest(gpu=gpu, env=env, sha=sha, steps=steps), patch.dict(
-                        prefetch.os.environ, {prefetch.REVISION_ENV: sha}):
-                    async with prefetch.during_startup(self.spec, gpu):
+                with self.subTest(gpu=gpu, environment=environment, overrides=overrides), patch.dict(os.environ, overrides):
+                    async with prefetch.during_startup({**self.spec, "environment": environment}, gpu):
                         spawn.assert_not_awaited()
-            self.manifest.unlink()
-            async with prefetch.during_startup(self.spec, "RTX-PRO-6000"):
+            async with prefetch.during_startup({"environment": "env-test"}, "RTX-PRO-6000"):
                 spawn.assert_not_awaited()
 
 

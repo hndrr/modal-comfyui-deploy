@@ -85,11 +85,8 @@ def read_weights(root, names):
 if __name__ == "__main__":
     try:
         root = Path(sys.argv[1])
-        if sys.argv[2:3] == ["--candidates"]:
-            files = resolve_files(root, map(json.loads, sys.argv[3:]))
-            print(json.dumps({"event": "prefetch_selected", "files": len(files)}), flush=True)
-        else:
-            files = sys.argv[2:]
+        files = resolve_files(root, map(json.loads, sys.argv[2:]))
+        print(json.dumps({"event": "prefetch_selected", "files": len(files)}), flush=True)
         read_weights(root, map(Path, files))
     except (OSError, ValueError, EOFError, RuntimeError) as error:
         sys.exit(f"Skipping model prefetch: {type(error).__name__}")

@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 
 from comfy_split import runtime, worker as worker_module
 from comfy_split.config import Settings
+from comfy_split.release import REVISION_ENV
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -100,7 +101,9 @@ class WorkerProtocolTests(unittest.IsolatedAsyncioTestCase):
 
 class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, Settings().environment()))
+        self.enterContext(patch.dict(os.environ, {**Settings().environment(), REVISION_ENV: "a" * 40,
+            "SPLIT_PREFETCH_GPUS": "RTX-PRO-6000", "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40,
+            "SPLIT_PREFETCH_ENVIRONMENT": "base"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.volumes = volume_mocks()
         self.process = SimpleNamespace(archive_temp=Mock(), durable_outputs=lambda x, *_: x,
@@ -123,9 +126,8 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((self.root / "job.started.json").is_file())
             self.process.start.assert_not_awaited()
             return child
-        with (patch.object(worker_module.prefetch, "_reader_args", return_value=["removed.safetensors"]),
-              patch("asyncio.create_subprocess_exec", side_effect=spawn) as reader):
-            result = await self.run_job()
+        with patch("asyncio.create_subprocess_exec", side_effect=spawn) as reader:
+            result = await self.run_job(prefetch_candidates=[["removed.safetensors"]])
         reader.assert_awaited_once()
         child.wait.assert_awaited_once()
         self.process.start.assert_awaited_once_with("base", cpu=False, isolated_output=True)
@@ -133,9 +135,9 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_warm_gpu_skips_prefetch(self):
         self.process.version = "base"
-        with patch.object(worker_module.prefetch, "_reader_args") as files:
-            result = await self.run_job()
-        files.assert_not_called()
+        with patch("asyncio.create_subprocess_exec") as spawn:
+            result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
+        spawn.assert_not_awaited()
         self.assertEqual(result["status"], "completed")
 
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):
@@ -216,9 +218,9 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_cpu_worker_uses_shared_commit_protocol_without_retry_on_failure(self):
         self.generate.side_effect = RuntimeError("CUDA-only custom node")
         with (patch.object(worker_module, "CPU_WORKER", True),
-              patch.object(worker_module.prefetch, "_reader_args") as files):
-            result = await self.run_job()
-        files.assert_not_called()
+              patch("asyncio.create_subprocess_exec") as spawn):
+            result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
+        spawn.assert_not_awaited()
         self.process.start.assert_awaited_once_with("base", cpu=True, isolated_output=True)
         self.generate.assert_awaited_once()
         self.assertEqual(result["status"], "failed")

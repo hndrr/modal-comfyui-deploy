@@ -127,14 +127,17 @@ def executable_graph(graph, definitions, targets=None):
     if not isinstance(graph, dict) or not graph or len(graph) > 4096:
         raise ValueError("Expected a bounded API workflow.")
     roots = []
+    known_outputs = True
     for node_id, node in graph.items():
         if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
             raise TypeError("Expected API nodes with explicit inputs.")
         output = definitions.get(node.get("class_type"), {}).get("output_node")
         if type(output) is not bool:
-            return graph
-        if output and (targets is None or node_id in targets):
+            known_outputs = False
+        elif output and (targets is None or node_id in targets):
             roots.append(node_id)
+    if not known_outputs:
+        return graph
     if not roots:
         raise ValueError("Workflow has no executable output. Connect a save or preview node.")
     needed = set()

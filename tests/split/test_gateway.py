@@ -181,6 +181,21 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spec["prefetch_candidates"], [["checkpoints/used.safetensors"]])
         self.assertEqual(spec["body"]["prompt"], graph)
 
+    async def test_rejected_prefetch_admission_leaves_no_queued_job(self):
+        self.control.cpu.prefetch_sources = {"Test": {"weights": ["checkpoints"]}}
+        graph = {"1": {"class_type": "Test", "inputs": {}}, "2": {"class_type": "Test"}}
+        with patch("comfy_split.gateway.prefetch.graph_candidates", side_effect=ValueError("invalid candidate")) as candidates:
+            # The test node has a legacy definition with no output_node flag.
+            response = await self.client.post("/api/prompt", json={"prompt": graph})
+            self.assertEqual(response.status, 409)
+            candidates.assert_not_called()
+            graph["2"]["inputs"] = {"weights": "model.safetensors"}
+            response = await self.client.post("/api/prompt", json={"prompt": graph})
+            self.assertEqual(response.status, 409)
+            candidates.assert_called_once()
+        self.assertFalse(self.control.journal.data["jobs"])
+        self.worker.spawn.aio.assert_not_awaited()
+
     async def test_jobs_use_extension_snapshot_without_modifying_comfy_queue(self):
         job = self.control.journal.enqueue({"prompt": {"1": {"class_type": "Test"}}})
         response = await self.client.get("/api/jobs?limit=5&status=pending")

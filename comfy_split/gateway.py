@@ -893,13 +893,13 @@ class Controller:
             for j in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values())
         )
         admissions = [(ext, ext.admit(body, existing)) for ext in self.plugins if hasattr(ext, "admit")]
+        if selection and not existing and selection["gpu"] != "CPU" and self.cpu.prefetch_sources:
+            candidates = prefetch.graph_candidates(body["prompt"] if graph is None else graph, self.cpu.prefetch_sources)
+            if candidates:
+                selection = {**selection, "prefetch_candidates": candidates}
         job = self.journal.enqueue(body, request_id)
         if selection and not existing:
             job.update(selection)
-            if selection["gpu"] != "CPU" and self.cpu.prefetch_sources:
-                candidates = prefetch.graph_candidates(body["prompt"] if graph is None else graph, self.cpu.prefetch_sources)
-                if candidates:
-                    job["prefetch_candidates"] = candidates
         for ext, admission in admissions:
             ext.accepted(job, admission)
         return job
