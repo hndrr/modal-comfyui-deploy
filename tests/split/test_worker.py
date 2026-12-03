@@ -112,10 +112,31 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(worker_module, "JOBS", self.root))
         self.enterContext(patch.object(worker_module, "generate", self.generate))
 
-    async def run_job(self, *, commands=None, **extra):
+    async def run_job(self, *, commands=None, device="RTX-PRO-6000", **extra):
         return await worker_module.run_worker(
             {"id": "job", "environment": "base", "operation": "generate", "body": {"prompt": {}}, **extra},
-            self.events, commands or SimpleNamespace(get_many=remote_mock([])), self.volumes)
+            self.events, commands or SimpleNamespace(get_many=remote_mock([])), self.volumes, device=device)
+
+    async def test_optional_reader_failure_does_not_block_cold_gpu_generation(self):
+        child = Mock(returncode=1, wait=AsyncMock(return_value=1))
+        async def spawn(*args):
+            self.assertTrue((self.root / "job.started.json").is_file())
+            self.process.start.assert_not_awaited()
+            return child
+        with (patch.object(worker_module.prefetch, "_configured_files", return_value=["removed.safetensors"]),
+              patch("asyncio.create_subprocess_exec", side_effect=spawn) as reader):
+            result = await self.run_job()
+        reader.assert_awaited_once()
+        child.wait.assert_awaited_once()
+        self.process.start.assert_awaited_once_with("base", cpu=False, isolated_output=True)
+        self.assertEqual(result["status"], "completed")
+
+    async def test_warm_gpu_skips_prefetch(self):
+        self.process.version = "base"
+        with patch.object(worker_module.prefetch, "_configured_files") as files:
+            result = await self.run_job()
+        files.assert_not_called()
+        self.assertEqual(result["status"], "completed")
 
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):
         commands = SimpleNamespace(get=remote_mock("stop"), get_many=remote_mock([]))
@@ -194,8 +215,10 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cpu_worker_uses_shared_commit_protocol_without_retry_on_failure(self):
         self.generate.side_effect = RuntimeError("CUDA-only custom node")
-        with patch.object(worker_module, "CPU_WORKER", True):
+        with (patch.object(worker_module, "CPU_WORKER", True),
+              patch.object(worker_module.prefetch, "_configured_files") as files):
             result = await self.run_job()
+        files.assert_not_called()
         self.process.start.assert_awaited_once_with("base", cpu=True, isolated_output=True)
         self.generate.assert_awaited_once()
         self.assertEqual(result["status"], "failed")

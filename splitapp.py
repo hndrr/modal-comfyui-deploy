@@ -8,10 +8,12 @@ import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import modal
 
 from comfy_split import gpu, node_packs
+from comfy_split.prefetch import MANIFEST
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -219,8 +221,12 @@ import_model = app.function(image=model_image, min_containers=0, max_containers=
 
 
 # Execution pools share code, credentials and the versioned environment.
+gpu_image = image
+prefetch_manifest = Path(__file__).with_name(".split-prefetch.json")
+if modal.is_local() and prefetch_manifest.is_file():
+    gpu_image = image.add_local_file(prefetch_manifest, str(MANIFEST), copy=True)
 worker_options = dict(
-    image=image,
+    image=gpu_image,
     secrets=provider_secrets + ([modal.Secret.from_name(billing_secret, required_keys=["COMFY_API_KEY"])]
                                if billing_secret else []),
     min_containers=0,
@@ -232,31 +238,31 @@ worker_options = dict(
 )
 
 
-async def run_job(spec):
+async def run_job(spec, device=None):
     from comfy_split.worker import run_worker
 
-    return await run_worker(spec, events, commands, volumes)
+    return await run_worker(spec, events, commands, volumes, device=device)
 
 
 @app.function(gpu=session_gpu, **worker_options)
 async def gpu_worker(spec):
-    return await run_job(spec)
+    return await run_job(spec, session_gpu)
 
 
 if session_gpu != gpu.DEFAULT:
     @app.function(gpu=gpu.DEFAULT, **worker_options)
     async def gpu_worker_rtx(spec):
-        return await run_job(spec)
+        return await run_job(spec, gpu.DEFAULT)
 
 
 @app.function(gpu="L4", **worker_options)
 async def gpu_worker_l4(spec):
-    return await run_job(spec)
+    return await run_job(spec, "L4")
 
 
 @app.function(gpu="L40S", **worker_options)
 async def gpu_worker_l40s(spec):
-    return await run_job(spec)
+    return await run_job(spec, "L40S")
 
 
 @app.function(**{**worker_options, "image": image.env({"SPLIT_WORKER_CPU": "1"}),

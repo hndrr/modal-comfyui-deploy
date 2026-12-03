@@ -179,19 +179,31 @@ GPU が 0 台になった後の1件と、同じワーカーで seed を変えた
 | `observed_events` | ノード ID ごとの実行開始通知。ローダー・サンプラー・デコーダー・保存の所要時間はグラフと照合し、隣り合う通知の差から概算する。遅延ロードはサンプラー等にも含まれる |
 | `execution_end_to_output_commit_seconds` | ComfyUI のグラフ実行終了から、ワーカーが出力 Volume の commit を終えるまで |
 
-### モデル先読みの試作
+### 通常の Split GPU ワーカーで Python 先読みを使う
 
-検証専用の GPU 関数に [先読みアダプター](../../scripts/split_prefetch/probe.py)を組み込める。`probe_image(base, manifest_path, reader)` で実運用と同じ GPU イメージを派生させる。`reader` に `rust` を渡すと Modal 上でコンパイルし、`python` は同じ範囲を読む比較用実装を使う。通常読み込みの対照は同じイメージ構成から従来の `run_worker` を呼ぶ。先読みのある検証関数ではイメージに同梱された `split_prefetch_probe.run(spec, events, commands, volumes, gpu=...)` を呼び、`gpu` にはその関数に割り当てた機種を渡す。
+コールド生成の開始時に、対象の重みを別の Python プロセスで読み、ComfyUI の起動と重ねる。4スレッドが個別のファイルハンドルで 4 MiB ずつ読み、全ファイルで最大 8 GiB を OS のページキャッシュに載せる。ComfyUI は通常のローダーと GPU 転送を使う。ワーカーは起動確認が終わった時点で先読みの残りを止め、子プロセスを回収してからグラフを実行する。
 
-マニフェストは Git 管理外で用意する。`graphs` のキーはアダプターの `graph_digest(prompt)` で計算する。値には対象グラフの最初のモデル読み込みで使うファイルを、読み込み順にモデル Volume 内の相対パスで指定する。
+リポジトリ直下の `.split-prefetch.json` に、検証済みの条件と重みの相対パスを書く。このファイルは Git 管理外で、通常の Split デプロイ時に GPU ワーカーのイメージに取り込まれる。次はテスト用の書式例。
 
 ```json
 {
-  "comfy_revision": "<COMFYUI_SHA>",
-  "environment": "<NODE_ENVIRONMENT>",
-  "gpu": "<GPU_TYPE>",
-  "graphs": {"<GRAPH_DIGEST>": ["text_encoders/<TEST_WEIGHT>.safetensors"]}
+  "comfy_revision": "<検証時のComfyUIの完全なSHA>",
+  "environment": "<検証時のノード環境の版>",
+  "gpu": "<検証時のGPU機種>",
+  "graphs": {"<グラフのダイジェスト>": ["text_encoders/example.safetensors"]}
 }
 ```
 
-一致する GPU・版・グラフの初回に、4本の独立したファイルハンドルで 4 MiB ずつ、合計最大 8 GiB をページキャッシュへ先読みする。ComfyUI の起動が完了した時点で読み手を終了し、通常のモデルローダーが重みを読む。比較時は同じ seed の成果物をデコードして照合し、初回・連続の中央値を別々に評価する。
+グラフのダイジェストは次のコマンドで求める。比較で変更するサンプラーの seed と保存先の接頭辞は照合対象から外す。プロンプト本文、モデル名、ノード ID、ステップ数など実行グラフのほかの入力が変わると通常読み込みに戻る。
+
+```sh
+.venv/bin/python -c 'import json, sys; from comfy_split.prefetch import graph_digest; g = json.load(open(sys.argv[1])); print(graph_digest(g.get("prompt", g)))' "$BENCH_GRAPH"
+```
+
+通常の `scripts/modal.sh deploy splitapp.py` で反映する。ComfyUI の SHA、ノード環境、ワーカーに割り当てた GPU、グラフがすべて一致する場合だけ先読みする。Manager で環境を更新した場合も、新しい版の条件を検証して設定するまで通常読み込みを使う。CPU、起動済みのワーカー、環境検証、従来モードは対象外。設定ファイルを外して再デプロイすると、すべてのグラフで通常読み込みに戻る。
+
+先読みはモデル Volume 内の通常ファイルを読み取り専用で開く。設定やファイルの不備は ComfyUI の起動を妨げず、生成の成否は通常のローダーが決める。ワーカーログの `prefetch_finished` でリーダーの終了を確認できる。終了コード 0 は指定範囲の読み取り完了、-15 は起動確認時点での打ち切りを表す。
+
+### Rust で比較した方式
+
+比較用の Rust 試作は外部クレートを使わず、4スレッドでファイルを開き、`FileExt::read_exact_at` で Python と同じ範囲を先読みした。Modal 上で `rustc` の最適化と LTO を有効にしてビルドした。静止画と短尺動画の比較では Python のほうが成果物取得までの時間が短かった。特に動画は各方式1回で、GPU 割り当て待ちも変動した。実測値と個別の検証記録は Git 管理外に保存する。Split の GPU ワーカーには標準ライブラリだけで動く Python 版を採用した。

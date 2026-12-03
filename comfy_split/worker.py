@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import modal
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
 
-from comfy_split import job_progress
+from comfy_split import job_progress, prefetch
 from comfy_split.proxy import proxy
 from comfy_split.extensions import run_worker_extensions
 from comfy_split.runtime import ComfyProcess
@@ -25,7 +25,7 @@ process = ComfyProcess("cpu_worker" if CPU_WORKER else "gpu", 8188)
 WORKER_ID = uuid.uuid4().hex
 
 
-async def run_worker(spec, events, commands, volumes, *, start_process=None):
+async def run_worker(spec, events, commands, volumes, *, device=None):
     session_id = spec["id"]
     result_path = JOBS / (session_id + ".json")
     started_path = JOBS / (session_id + ".started.json")
@@ -121,7 +121,9 @@ async def run_worker(spec, events, commands, volumes, *, start_process=None):
             await volumes["data"].commit.aio()
             if generating:
                 await report_phase("initializing")
-            await (start_process or process.start)(spec["environment"], cpu=CPU_WORKER, isolated_output=generating)
+            cold_gpu = device if generating and not CPU_WORKER and process.version is None else None
+            async with prefetch.during_startup(spec, cold_gpu):
+                await process.start(spec["environment"], cpu=CPU_WORKER, isolated_output=generating)
             process.models_revision = models_revision
             print(json.dumps({"event": "cpu_worker_ready" if CPU_WORKER else "gpu_ready", "id": session_id,
                               "seconds": time.monotonic() - started}))

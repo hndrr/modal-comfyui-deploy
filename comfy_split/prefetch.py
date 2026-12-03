@@ -1,0 +1,59 @@
+"""Start a bounded, read-only model prefetch alongside cold GPU startup."""
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+from comfy_split.release import REVISION_ENV
+from comfy_split.storage import MOUNTS
+
+MANIFEST = Path("/opt/split-prefetch.json")
+
+
+def graph_digest(prompt):
+    nodes = {}
+    for key, node in prompt.items():
+        kind = node["class_type"]
+        inputs = dict(node["inputs"])
+        if kind in {"RandomNoise", "KSampler"}:
+            inputs.pop("noise_seed" if kind == "RandomNoise" else "seed", None)
+        if kind in {"SaveImage", "SaveVideo"}:
+            inputs.pop("filename_prefix", None)
+        nodes[key] = [kind, inputs]
+    return hashlib.sha256(json.dumps(nodes, sort_keys=True).encode()).hexdigest()
+
+
+def _configured_files(spec, device):
+    manifest = json.loads(MANIFEST.read_text())
+    if (manifest["gpu"] != device or manifest["environment"] != spec["environment"] or
+            manifest["comfy_revision"] != os.environ[REVISION_ENV]):
+        return []
+    names = manifest["graphs"].get(graph_digest(spec["body"]["prompt"]))
+    return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
+
+
+@asynccontextmanager
+async def during_startup(spec, device):
+    reader = None
+    if device is not None:
+        try:
+            files = _configured_files(spec, device)
+            if files:
+                reader = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "comfy_split.prefetch_reader", MOUNTS["models"], *files)
+        except FileNotFoundError:
+            pass  # A deployment without a manifest uses ordinary ComfyUI startup.
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as error:
+            print(f"Skipping model prefetch: {type(error).__name__}", flush=True)
+    try:
+        yield
+    finally:
+        if reader is not None:
+            if reader.returncode is None:
+                with suppress(ProcessLookupError):
+                    reader.terminate()
+            status = await reader.wait()
+            print(json.dumps({"event": "prefetch_finished", "returncode": status}), flush=True)
