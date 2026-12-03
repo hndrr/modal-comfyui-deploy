@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -23,6 +24,34 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
             "comfy_revision": "a" * 40, "environment": "env-test", "gpu": "RTX-PRO-6000",
             "graphs": {prefetch.graph_digest(self.graph): [self.model.name]},
         }))
+
+    def test_registered_prompt_inputs_accept_new_text_for_any_node_type(self):
+        manifest = json.loads(self.manifest.read_text())
+        for kind, field in (("CLIPTextEncode", "text"), ("MiniMaxH3ImageToVideo", "prompt"),
+                            ("ExampleEncoder", "caption")):
+            with self.subTest(kind=kind):
+                inputs = {"weights": "example.safetensors", field: "first prompt"}
+                self.graph["2"] = {"class_type": kind, "inputs": inputs}
+                fields = {kind: [field]}
+                manifest["prompt_inputs"] = fields
+                manifest["graphs"] = {prefetch.graph_digest(self.graph, fields): [self.model.name]}
+                self.manifest.write_text(json.dumps(manifest))
+                inputs[field] = "a different prompt"
+                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [self.model.name])
+                inputs["weights"] = "other.safetensors"
+                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
+                inputs["weights"] = "example.safetensors"
+                inputs[field] = ["1", 0]
+                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
+
+    def test_existing_manifest_keeps_exact_text_matching(self):
+        self.graph["2"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "first prompt"}}
+        manifest = json.loads(self.manifest.read_text())
+        manifest["graphs"] = {prefetch.graph_digest(self.graph): [self.model.name]}
+        self.manifest.write_text(json.dumps(manifest))
+        self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [self.model.name])
+        self.graph["2"]["inputs"]["text"] = "different"
+        self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
 
     async def test_matching_graph_starts_reader_and_reaps_it_on_startup_failure(self):
         self.graph["1"]["inputs"]["seed"] += 1
@@ -55,19 +84,57 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PrefetchReaderTests(unittest.TestCase):
-    def test_reader_leaves_inputs_intact_and_refuses_escape_from_models(self):
+    def test_reader_reads_each_byte_up_to_total_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "models"
             root.mkdir()
             first, second = root / "first", root / "second"
             first.write_bytes(b"12345")
             second.write_bytes(b"abcdefghijk")
-            with patch.multiple(prefetch_reader, CHUNK=2, LIMIT=11):
+            pread = os.pread
+            reads = []
+
+            def record_read(fd, size, offset):
+                data = pread(fd, size, offset)
+                reads.append((os.fstat(fd).st_ino, offset, data))
+                return data
+
+            with patch.multiple(prefetch_reader, CHUNK=1, LIMIT=11), patch.object(os, "pread", record_read):
                 prefetch_reader.read_weights(root, [Path(first.name), Path(second.name), Path("beyond-limit")])
+            self.assertCountEqual(reads, [
+                (path.stat().st_ino, offset, bytes([byte]))
+                for path, data in ((first, b"12345"), (second, b"abcdef"))
+                for offset, byte in enumerate(data)
+            ])
             self.assertEqual((first.read_bytes(), second.read_bytes()), (b"12345", b"abcdefghijk"))
+
+    def test_reader_uses_open_file_after_replacement_and_refuses_escape_from_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            weights = root / "weights"
+            weights.mkdir(parents=True)
+            model = weights / "original"
+            model.write_bytes(b"original")
+            (root / "alias").symlink_to(model)
+
+            def names():
+                yield Path("alias")
+                model.rename(weights / "moved")
+                model.write_bytes(b"replaced")
+
+            data = []
+            pread = os.pread
+
+            def record_read(fd, size, offset):
+                data.append(pread(fd, size, offset))
+                return data[-1]
+
+            with patch.object(os, "pread", record_read):
+                prefetch_reader.read_weights(root, names())
+            self.assertEqual(data, [b"original"])
             outside = Path(tmp) / "outside"
             outside.write_bytes(b"other data")
             (root / "link").symlink_to(outside)
-            for name in (Path("link"), outside, Path("../outside")):
+            for name in (Path("link"), outside, Path("../outside"), Path("weights")):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     prefetch_reader.read_weights(root, [name])

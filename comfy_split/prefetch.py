@@ -13,7 +13,15 @@ from comfy_split.storage import MOUNTS
 MANIFEST = Path("/opt/split-prefetch.json")
 
 
-def graph_digest(prompt):
+def graph_digest(prompt, prompt_inputs=None):
+    """Match registered literal prompt fields while preserving links and other inputs."""
+    if prompt_inputs is None:
+        prompt_inputs = {}
+    if not isinstance(prompt_inputs, dict) or not all(
+        isinstance(fields, list) and all(isinstance(field, str) for field in fields)
+        for fields in prompt_inputs.values()
+    ):
+        raise ValueError("Expected prompt_inputs to map node types to lists of input names")
     nodes = {}
     for key, node in prompt.items():
         kind = node["class_type"]
@@ -22,6 +30,9 @@ def graph_digest(prompt):
             inputs.pop("noise_seed" if kind == "RandomNoise" else "seed", None)
         if kind in {"SaveImage", "SaveVideo"}:
             inputs.pop("filename_prefix", None)
+        for field in prompt_inputs.get(kind, ()):
+            if isinstance(inputs.get(field), str):
+                inputs[field] = ""
         nodes[key] = [kind, inputs]
     return hashlib.sha256(json.dumps(nodes, sort_keys=True).encode()).hexdigest()
 
@@ -31,7 +42,7 @@ def _configured_files(spec, device):
     if (manifest["gpu"] != device or manifest["environment"] != spec["environment"] or
             manifest["comfy_revision"] != os.environ[REVISION_ENV]):
         return []
-    names = manifest["graphs"].get(graph_digest(spec["body"]["prompt"]))
+    names = manifest["graphs"].get(graph_digest(spec["body"]["prompt"], manifest.get("prompt_inputs")))
     return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
 
 

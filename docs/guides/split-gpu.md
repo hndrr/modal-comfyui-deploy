@@ -181,7 +181,7 @@ GPU が 0 台になった後の1件と、同じワーカーで seed を変えた
 
 ### 通常の Split GPU ワーカーで Python 先読みを使う
 
-コールド生成の開始時に、対象の重みを別の Python プロセスで読み、ComfyUI の起動と重ねる。4スレッドが個別のファイルハンドルで 4 MiB ずつ読み、全ファイルで最大 8 GiB を OS のページキャッシュに載せる。ComfyUI は通常のローダーと GPU 転送を使う。ワーカーは起動確認が終わった時点で先読みの残りを止め、子プロセスを回収してからグラフを実行する。
+コールド生成の開始時に、対象の重みを別の Python プロセスで読み、ComfyUI の起動と重ねる。各ファイルを一度開き、4スレッドが同じファイル記述子から別々の位置を 4 MiB ずつ読む。先読みは全ファイルで最大 8 GiB。ComfyUI は通常のローダーと GPU 転送を使う。ワーカーは起動確認が終わった時点で先読みの残りを止め、子プロセスを回収してからグラフを実行する。
 
 リポジトリ直下の `.split-prefetch.json` に、検証済みの条件と重みの相対パスを書く。このファイルは Git 管理外で、通常の Split デプロイ時に GPU ワーカーのイメージに取り込まれる。次はテスト用の書式例。
 
@@ -190,14 +190,17 @@ GPU が 0 台になった後の1件と、同じワーカーで seed を変えた
   "comfy_revision": "<検証時のComfyUIの完全なSHA>",
   "environment": "<検証時のノード環境の版>",
   "gpu": "<検証時のGPU機種>",
+  "prompt_inputs": {"CLIPTextEncode": ["text"], "MiniMaxH3ImageToVideo": ["prompt"]},
   "graphs": {"<グラフのダイジェスト>": ["text_encoders/example.safetensors"]}
 }
 ```
 
-グラフのダイジェストは次のコマンドで求める。比較で変更するサンプラーの seed と保存先の接頭辞は照合対象から外す。プロンプト本文、モデル名、ノード ID、ステップ数など実行グラフのほかの入力が変わると通常読み込みに戻る。
+`prompt_inputs` に、本文を直接入力するノードの種類と入力名を指定する。上の例では、登録したグラフで正・負の `CLIPTextEncode.text` や H3 の `prompt` を書き換えても同じ重みを先読みする。他のモデルやカスタムノードでも、グラフと重みを登録し、本文専用の入力名を指定すれば同じ仕組みを使える。モデル選択にも使う入力はこの設定に含めない。
+
+グラフのダイジェストは次のコマンドで求める。本文欄へのノード接続は照合する。従来どおり、比較で変える seed と保存名の接頭辞は照合から外し、モデル名、LoRA、解像度、ステップ数などが変わると通常読み込みに戻る。`prompt_inputs` を省略した既存設定は本文まで一致する場合に使える。本文変更を許可するときは、この設定を追加し、該当するグラフのダイジェストを計算し直す。
 
 ```sh
-.venv/bin/python -c 'import json, sys; from comfy_split.prefetch import graph_digest; g = json.load(open(sys.argv[1])); print(graph_digest(g.get("prompt", g)))' "$BENCH_GRAPH"
+.venv/bin/python -c 'import json, sys; from comfy_split.prefetch import graph_digest; g = json.load(open(sys.argv[1])); fields = json.load(open(".split-prefetch.json")).get("prompt_inputs"); print(graph_digest(g.get("prompt", g), fields))' "$BENCH_GRAPH"
 ```
 
 通常の `scripts/modal.sh deploy splitapp.py` で反映する。ComfyUI の SHA、ノード環境、ワーカーに割り当てた GPU、グラフがすべて一致する場合だけ先読みする。Manager で環境を更新した場合も、新しい版の条件を検証して設定するまで通常読み込みを使う。CPU、起動済みのワーカー、環境検証、従来モードは対象外。設定ファイルを外して再デプロイすると、すべてのグラフで通常読み込みに戻る。
