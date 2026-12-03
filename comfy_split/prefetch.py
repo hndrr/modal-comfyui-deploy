@@ -7,7 +7,6 @@ from pathlib import Path
 import sys
 
 from comfy_split.model_files import WEIGHTS, components
-from comfy_split.release import REVISION_ENV
 from comfy_split.storage import MOUNTS
 
 
@@ -34,10 +33,8 @@ def graph_candidates(graph, sources):
 async def during_startup(spec, device):
     reader = None
     groups = spec.get("prefetch_candidates")
-    revision = os.environ.get("SPLIT_PREFETCH_COMFY_REVISION")
     if (
-        device and groups and revision
-        and revision == os.environ.get(REVISION_ENV)
+        device and groups
         and spec["environment"] == os.environ.get("SPLIT_PREFETCH_ENVIRONMENT")
         and device in (gpu.strip() for gpu in os.getenv("SPLIT_PREFETCH_GPUS", "").split(","))
     ):

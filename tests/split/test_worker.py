@@ -13,7 +13,6 @@ from aiohttp.test_utils import TestServer
 
 from comfy_split import runtime, worker as worker_module
 from comfy_split.config import Settings
-from comfy_split.release import REVISION_ENV
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -101,8 +100,8 @@ class WorkerProtocolTests(unittest.IsolatedAsyncioTestCase):
 
 class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {**Settings().environment(), REVISION_ENV: "a" * 40,
-            "SPLIT_PREFETCH_GPUS": "RTX-PRO-6000", "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40,
+        self.enterContext(patch.dict(os.environ, {**Settings().environment(),
+            "SPLIT_PREFETCH_GPUS": "RTX-PRO-6000",
             "SPLIT_PREFETCH_ENVIRONMENT": "base"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.volumes = volume_mocks()

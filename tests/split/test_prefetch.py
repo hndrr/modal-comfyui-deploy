@@ -16,7 +16,6 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(prefetch.MOUNTS, models=str(self.root)))
         self.enterContext(patch.dict(os.environ, {
-            prefetch.REVISION_ENV: "a" * 40, "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40,
             "SPLIT_PREFETCH_ENVIRONMENT": "env-test", "SPLIT_PREFETCH_GPUS": "L40S, RTX-PRO-6000",
         }))
         self.spec = {"environment": "env-test", "prefetch_candidates": [["text_encoders/model.gguf"]]}
@@ -68,10 +67,8 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as spawn:
             for gpu, environment, overrides in (
                 ("L4", "env-test", {}), ("RTX-PRO-6000", "env-new", {}),
-                ("RTX-PRO-6000", "env-test", {prefetch.REVISION_ENV: "b" * 40}),
                 ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_GPUS": ""}),
                 ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_ENVIRONMENT": ""}),
-                ("RTX-PRO-6000", "env-test", {"SPLIT_PREFETCH_COMFY_REVISION": ""}),
             ):
                 with self.subTest(gpu=gpu, environment=environment, overrides=overrides), patch.dict(os.environ, overrides):
                     async with prefetch.during_startup({**self.spec, "environment": environment}, gpu):
