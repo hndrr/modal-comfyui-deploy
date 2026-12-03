@@ -4,7 +4,7 @@
 > 本ページは、CPU/GPU 分離構成（`splitapp.py`）の**管理者向けドキュメント**です。MCP の接続先構築、外部サービス連携、環境やモデルの管理手順を説明します。  
 > すでに接続先 URL を案内されている一般の利用者は、[MCP 利用ガイド](usage.md) を参照してください。
 
-クライアント（ChatGPT Web、Claude Code、Codex 等）はすべて HTTPS `/mcp` エンドポイントおよび OAuth 認証を使用して接続します。
+クライアント（ChatGPT Web、Claude Code、Codex、Antigravity、Gemini アプリ、Gemini CLI 等）はすべて HTTPS `/mcp` エンドポイントおよび OAuth 認証を使用して接続します。
 - 操作引数・戻り値: [ツールリファレンス](tools.md)
 - 認証・保存データ・生成・管理の接続先: [経路図](../design/split-mcp-routing.md)
 
@@ -42,6 +42,8 @@
 2. 同じホストの `/mcp` パスに対して、より具体的なパス一致を持つ**別の self-hosted Access アプリ**を作成します。
    - **ポリシー設定**: Include に管理者本人のメール（`<OWNER_EMAIL>`）1 件のみを指定した Allow ポリシーを関連付けます（ブラウザ用共有アプリとは別の AUD を使用）。
    - **Managed OAuth の有効化**: CLI のループバックアドレス、および ChatGPT が表示する**正確なコールバック URI**を許可します。
+     - Antigravity App から接続する場合は `https://antigravity.google/oauth-callback` も許可します（Antigravity は DCR でクライアントを登録します）。Gemini CLI は CLI のループバックアドレスを使います。
+     - Gemini アプリから接続する場合は `https://oauth-redirect.googleusercontent.com`、`https://oauth-redirect-sandbox.googleusercontent.com`、`https://oauth-redirect-test.googleusercontent.com` のそれぞれに `/r/*` と `/a/*` を付けた 6 件を許可します。Gemini は DCR で 6 件をまとめて登録するため、1 件でも欠けると登録が拒否されます。[Google の OAuth 要件](https://developers.google.com/connected-apps/mcp/oauth)
    - ※認証トークンやメールアドレスの実値を Git に記録しないでください。
 
 > [!TIP]
