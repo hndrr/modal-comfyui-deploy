@@ -48,6 +48,33 @@ class BridgeTests(unittest.TestCase):
               self.assertRaisesRegex(RuntimeError, 'signature')):
             guard.install_cpu_guard()
 
+    def test_gpu_restore_reseeds_rgthree_server_seeds(self):
+        import asyncio
+        import types
+        from aiohttp import web
+        state = __import__('random').Random(1).getstate()
+        rgthree = types.ModuleType('rgthree_seed')
+        rgthree.rgthree_seed_random_state = state
+        queue = SimpleNamespace(get_current_queue=lambda: ([], []))
+        fakes = {
+            'folder_paths': SimpleNamespace(filename_list_cache={'checkpoints': 'cached'}),
+            'numpy': SimpleNamespace(random=SimpleNamespace(seed=Mock())),
+            'torch': SimpleNamespace(manual_seed=Mock()),
+            'server': SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue))),
+            'modal_bridge_restore': types.ModuleType('modal_bridge_restore'),
+            'modal_bridge_restore.cpu_guard': SimpleNamespace(cpu_guard_enabled=lambda: False),
+            'rgthree_seed': rgthree,
+        }
+        fakes['modal_bridge_restore'].__path__ = [str(PACK)]
+        with patch.dict(sys.modules, fakes), patch.dict('os.environ', {'SPLIT_CPU': '0'}):
+            spec = importlib.util.spec_from_file_location('modal_bridge_restore.restore', PACK / 'restore.py')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            response = asyncio.run(module.restore(None))
+        self.assertIsInstance(response, web.Response)
+        self.assertNotEqual(rgthree.rgthree_seed_random_state, state)
+        self.assertEqual(fakes['folder_paths'].filename_list_cache, {})
+
     def test_image_validation_rejects_an_incompatible_upstream_job_contract(self):
         """Ensure build validation accepts the expected job API and rejects an incompatible response."""
         class Queue:

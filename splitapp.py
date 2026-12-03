@@ -250,10 +250,10 @@ class GpuWorker:
         await preload(volumes)
 
     @modal.enter(snap=False)
-    def restore(self):
+    async def restore(self):
         from comfy_split.worker import restored
 
-        restored()
+        await restored()
 
     @modal.method()
     async def run(self, spec):

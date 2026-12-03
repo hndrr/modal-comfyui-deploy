@@ -80,7 +80,8 @@
 - デプロイ後の最初の数回の起動でSnapshotが作られます。以降のコールド生成では、起動済みのComfyUIを復元し、そのままジョブを実行します。保存するのはComfyUIの起動までで、モデルは各ジョブで読み込みます。
 - ジョブのノード環境がSnapshotの版と異なる場合は、ComfyUIを再起動します。Manager で環境を切り替えた場合、再デプロイしてSnapshotを作り直すまでは通常の起動と同じ時間がかかります。
 - Snapshotには、作成時点のSecretと、GPU用userディレクトリの写しが入ります。Secretを更新した場合は再デプロイします。
-- 事前の起動に失敗すると `gpu_snapshot_skipped` を記録し、従来どおり最初のジョブでComfyUIを起動します。成功時は `gpu_snapshot_prepared` を記録し、参照する環境を `.cpu-snapshots/` で清掃から保護します。
+- 復元直後に、ワーカー ID、一時出力の名前空間、ComfyUI の乱数（同梱の rgthree Seed ノードがサーバー側で seed を作るときの乱数を含む）、モデル一覧のキャッシュを作り直します。ComfyUI がこの処理に応答しない場合は `gpu_snapshot_restart` を記録し、最初のジョブで ComfyUI を起動し直します。
+- 事前の起動、または清掃保護の記録に失敗すると `gpu_snapshot_skipped` を記録し、従来どおり最初のジョブでComfyUIを起動します。成功時は `gpu_snapshot_prepared` を記録し、参照する環境を `.cpu-snapshots/` で清掃から保護します。
 - 復元したコンテナでは ComfyUI が起動済みのため、`gpu_ready` が短くなり、モデルの先読みは実行されません。
 
 ### ノードパックの自動更新

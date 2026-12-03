@@ -34,26 +34,37 @@ async def preload(volumes):
     if not version:
         return
     started = time.monotonic()
+    deployment = os.environ[DEPLOYMENT_ENV]
+    pin = ENVIRONMENTS / ".cpu-snapshots" / f"{deployment}-{version}.json"
     try:
         await process.start(version, isolated_output=True)
+        # The snapshot keeps this environment's venv open; protect it from cleanup.
+        write_json(pin, {"deployment": deployment, "environment": version, "created_at": time.time()})
+        await volumes["environment"].commit.aio()
     except Exception as error:
         print(json.dumps({"event": "gpu_snapshot_skipped", "error": str(error)[-500:]}), flush=True)
+        pin.unlink(missing_ok=True)
         await process.stop()
         return
-    # The snapshot keeps this environment's venv open; protect it from cleanup.
-    deployment = os.environ[DEPLOYMENT_ENV]
-    write_json(ENVIRONMENTS / ".cpu-snapshots" / f"{deployment}-{version}.json",
-               {"deployment": deployment, "environment": version, "created_at": time.time()})
-    await volumes["environment"].commit.aio()
     print(json.dumps({"event": "gpu_snapshot_prepared", "environment": version,
                       "seconds": time.monotonic() - started}), flush=True)
 
 
-def restored():
-    """Every restored container shares the snapshot's memory; renew per-container identifiers."""
+async def restored():
+    """Every restored container shares the snapshot's memory; renew per-container state."""
     global WORKER_ID
     WORKER_ID = uuid.uuid4().hex
     process.temp_namespace = uuid.uuid4().hex
+    if process.version is None:
+        return
+    try:
+        # Reseeds ComfyUI's random generators and clears its model list cache.
+        async with ClientSession(timeout=ClientTimeout(total=10)) as client:
+            async with client.post(process.url + "/_split/restore") as response:
+                response.raise_for_status()
+    except Exception as error:
+        print(json.dumps({"event": "gpu_snapshot_restart", "error": str(error)[-500:]}), flush=True)
+        await process.stop()
 
 
 async def run_worker(spec, events, commands, volumes, *, device=None):
