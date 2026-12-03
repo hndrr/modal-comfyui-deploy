@@ -173,6 +173,15 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((pin["deployment"], pin["environment"]), ("deploy-1", "base"))
         self.volumes["environment"].commit.aio.assert_awaited_once()
 
+    async def test_restored_containers_get_their_own_receipt_and_temp_identifiers(self):
+        self.process.temp_namespace = "captured"
+        with patch.object(worker_module, "WORKER_ID", "captured"):
+            worker_module.restored()
+            await self.run_job()
+            receipt = json.loads((self.root / "job.started.json").read_text())
+        self.assertNotEqual(receipt["worker_id"], "captured")
+        self.assertNotEqual(self.process.temp_namespace, "captured")
+
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):
         commands = SimpleNamespace(get=remote_mock("stop"), get_many=remote_mock([]))
         self.assertEqual((await self.run_job(commands=commands, allocation="old"))["status"], "cancelled")

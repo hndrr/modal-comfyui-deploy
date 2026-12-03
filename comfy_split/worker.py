@@ -49,6 +49,13 @@ async def preload(volumes):
                       "seconds": time.monotonic() - started}), flush=True)
 
 
+def restored():
+    """Every restored container shares the snapshot's memory; renew per-container identifiers."""
+    global WORKER_ID
+    WORKER_ID = uuid.uuid4().hex
+    process.temp_namespace = uuid.uuid4().hex
+
+
 async def run_worker(spec, events, commands, volumes, *, device=None):
     session_id = spec["id"]
     result_path = JOBS / (session_id + ".json")

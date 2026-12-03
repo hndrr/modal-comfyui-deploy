@@ -249,6 +249,12 @@ class GpuWorker:
 
         await preload(volumes)
 
+    @modal.enter(snap=False)
+    def restore(self):
+        from comfy_split.worker import restored
+
+        restored()
+
     @modal.method()
     async def run(self, spec):
         return await run_job(spec, session_gpu)
