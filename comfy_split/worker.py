@@ -116,7 +116,8 @@ async def run_worker(spec, events, commands, volumes, *, start_process=None):
                 await volumes["data"].commit.aio()
                 return result
             write_json(started_path, {"id": session_id, "at": time.time(), "worker_id": WORKER_ID,
-                                     "environment": spec["environment"], "operation": spec["operation"]})
+                                     "environment": spec["environment"], "operation": spec["operation"],
+                                     "comfy_revision": os.environ.get("SPLIT_COMFYUI_REVISION")})
             await volumes["data"].commit.aio()
             if generating:
                 await report_phase("initializing")

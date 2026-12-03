@@ -153,10 +153,20 @@ SPLIT_COMFYUI_REVISION=<DEPLOYED_COMFYUI_SHA> scripts/modal.sh run -m scripts.ve
 ```sh
 .venv/bin/python scripts/benchmark_split_generation.py \
   --app "$BENCH_APP" --data-volume "$BENCH_DATA_VOLUME" \
+  --comfy-revision "$SPLIT_COMFYUI_REVISION" \
   --graph "$BENCH_GRAPH" --output "docs/validation/$BENCH_RUN/results.jsonl"
 ```
 
 GPU が 0 台になった後の1件と、同じワーカーで seed を変えた次の1件を組にして3回実行する。両方ともサンプラーの実行を WebSocket で確認し、ワーカーの ID を開始記録と照合する。主指標の `seconds` は HTTP 投入直前から保存済み成果物のダウンロード完了まで。ComfyUI が報告した実行時間、ワーカー所要時間、クライアントが各ノードの通知を受けた時刻も比較できる。通知には中継の遅延が含まれる。各成果物と JSONL は Git 管理外の検証記録に保存する。
+
+同一グラフの2条件を `.venv/bin/python scripts/compare_split_generation.py "$BASELINE_JSONL" "$CANDIDATE_JSONL"` で比較する。3組以上の seed・GPU・ノード環境・ComfyUI の SHA を照合し、初回・連続それぞれの中央値と、デコード後の成果物に差が出た seed を返す。MP4 の比較にはローカルの FFmpeg と ffprobe を使う。開始記録に SHA を持たない旧版が比較対象なら、デプロイ済みイメージで SHA を確認してから指定する。この場合、記録の `revision_source` は `deployment_argument` になる。
+
+| 記録 | 含まれる時間 |
+| --- | --- |
+| `queue_and_allocation_seconds` | ゲートウェイがジョブを作成してからワーカー関数の開始まで。別ホストの時刻からの概算 |
+| `receipt_to_execution_seconds` | ワーカーの開始記録作成から ComfyUI のグラフ実行開始まで。起動確認と受付処理を含む |
+| `observed_events` | ノード ID ごとの実行開始通知。ローダー・サンプラー・デコーダー・保存の所要時間はグラフと照合し、隣り合う通知の差から概算する。遅延ロードはサンプラー等にも含まれる |
+| `execution_end_to_output_commit_seconds` | ComfyUI のグラフ実行終了から、ワーカーが出力 Volume の commit を終えるまで |
 
 ### モデル先読みの試作
 
