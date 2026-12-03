@@ -13,7 +13,7 @@ from comfy_split.artifact_scan import require_clean
 from comfy_split.node_scan import require_clean_node
 from comfy_split.storage import MOUNTS
 
-REVIEWED_MANAGERS = ("4.2.2", "4.3", "4.4", "4.4.1", "4.4.2", "4.4.3")
+REVIEWED_MANAGERS = ("4.2.2", "4.3", "4.4", "4.4.1", "4.4.2", "4.4.3", "4.5")
 
 
 def checked_extract(extract, *, native_cleanup=False):
