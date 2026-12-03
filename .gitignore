@@ -19,6 +19,7 @@ uv.lock
 /.codex/config.toml
 # このチェックアウトで使う Modal プロファイル（docs/operations/modal-profiles.md）
 .modal-profile
+/.split-prefetch.json
 comfy-docker
 
 # Asset manager web UI

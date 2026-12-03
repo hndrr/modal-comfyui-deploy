@@ -220,7 +220,8 @@ import_model = app.function(image=model_image, min_containers=0, max_containers=
 
 # Execution pools share code, credentials and the versioned environment.
 worker_options = dict(
-    image=image,
+    image=image.env({name: os.environ.get(name, "").strip() for name in (
+        "SPLIT_PREFETCH_GPUS", "SPLIT_PREFETCH_COMFY_REVISION", "SPLIT_PREFETCH_ENVIRONMENT")}),
     secrets=provider_secrets + ([modal.Secret.from_name(billing_secret, required_keys=["COMFY_API_KEY"])]
                                if billing_secret else []),
     min_containers=0,
@@ -232,31 +233,31 @@ worker_options = dict(
 )
 
 
-async def run_job(spec):
+async def run_job(spec, device=None):
     from comfy_split.worker import run_worker
 
-    return await run_worker(spec, events, commands, volumes)
+    return await run_worker(spec, events, commands, volumes, device=device)
 
 
 @app.function(gpu=session_gpu, **worker_options)
 async def gpu_worker(spec):
-    return await run_job(spec)
+    return await run_job(spec, session_gpu)
 
 
 if session_gpu != gpu.DEFAULT:
     @app.function(gpu=gpu.DEFAULT, **worker_options)
     async def gpu_worker_rtx(spec):
-        return await run_job(spec)
+        return await run_job(spec, gpu.DEFAULT)
 
 
 @app.function(gpu="L4", **worker_options)
 async def gpu_worker_l4(spec):
-    return await run_job(spec)
+    return await run_job(spec, "L4")
 
 
 @app.function(gpu="L40S", **worker_options)
 async def gpu_worker_l40s(spec):
-    return await run_job(spec)
+    return await run_job(spec, "L40S")
 
 
 @app.function(**{**worker_options, "image": image.env({"SPLIT_WORKER_CPU": "1"}),

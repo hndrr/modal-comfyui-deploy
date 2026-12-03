@@ -145,3 +145,62 @@ SPLIT_COMFYUI_REVISION=<DEPLOYED_COMFYUI_SHA> scripts/modal.sh run -m scripts.ve
 - **現在のGPU選択における扱い**:
   - 上記の条件では `L40S` を直接指定して生成できます。
   - 音楽生成については `L4`・`RTX PRO 6000` との同条件での料金比較が未完了のため、自動選択では `RTX PRO 6000` を使用します。
+
+## 通常の Split 経路で初回・連続生成を比較する
+
+検証用のデプロイと対応するデータ Volume を指定する。実機 GPU の利用料金が発生する。静止画には [FLUX.3 Klein](../../scripts/verify_split_gpu_workflow.json)、短い動画には [MiniMax H3 I2V](../../scripts/verify_split_h3_i2v_workflow.json) の API グラフを使う。入力、ComfyUI の SHA、ノード環境、モデル、GPU を変更前後でそろえる。
+
+動画の先読みを少額で試す場合は、各方式で次を1回ずつ、順番に実行する。H3 のグラフは単色の開始画像を使い、512×288、22フレーム、24 fps、公式 Turbo LoRA の8ステップで音声付き MP4 を生成する。この短尺条件で測るのは初回の待ち時間で、通常の長さの生成や画質の評価は別途行う。[ComfyUI の H3 I2V テンプレート](https://github.com/Comfy-Org/workflow_templates/blob/97181282ce2832175ca70e76b5c355c013e3a9a8/templates/video_minimax_h3_i2v.json)
+
+```sh
+.venv/bin/python scripts/benchmark_split_generation.py \
+  --app "$BENCH_APP" --data-volume "$BENCH_DATA_VOLUME" \
+  --comfy-revision "$SPLIT_COMFYUI_REVISION" --pairs 1 --cold-only \
+  --graph scripts/verify_split_h3_i2v_workflow.json --output "docs/validation/$BENCH_RUN/h3-$READER.jsonl"
+```
+
+初回と連続生成の中央値を比較する場合は、次のコマンドを使う。
+
+```sh
+.venv/bin/python scripts/benchmark_split_generation.py \
+  --app "$BENCH_APP" --data-volume "$BENCH_DATA_VOLUME" \
+  --comfy-revision "$SPLIT_COMFYUI_REVISION" \
+  --graph "$BENCH_GRAPH" --output "docs/validation/$BENCH_RUN/results.jsonl"
+```
+
+GPU が 0 台になった後の1件と、同じワーカーで seed を変えた次の1件を組にして3回実行する。両方ともサンプラーの実行を WebSocket で確認し、ワーカーの ID を開始記録と照合する。主指標の `seconds` は HTTP 投入直前から保存済み成果物のダウンロード完了まで。ComfyUI が報告した実行時間、ワーカー所要時間、クライアントが各ノードの通知を受けた時刻も比較できる。通知には中継の遅延が含まれる。各成果物と JSONL は Git 管理外の検証記録に保存する。
+
+同一グラフの2条件を `.venv/bin/python scripts/compare_split_generation.py "$BASELINE_JSONL" "$CANDIDATE_JSONL"` で比較する。3組以上の seed・GPU・ノード環境・ComfyUI の SHA を照合し、初回・連続それぞれの中央値と、デコード後の成果物に差が出た seed を返す。MP4 の比較にはローカルの FFmpeg と ffprobe を使う。開始記録に SHA を持たない旧版が比較対象なら、デプロイ済みイメージで SHA を確認してから指定する。この場合、記録の `revision_source` は `deployment_argument` になる。
+
+| 記録 | 含まれる時間 |
+| --- | --- |
+| `queue_and_allocation_seconds` | ゲートウェイがジョブを作成してからワーカー関数の開始まで。別ホストの時刻からの概算 |
+| `receipt_to_execution_seconds` | ワーカーの開始記録作成から ComfyUI のグラフ実行開始まで。起動確認と受付処理を含む |
+| `observed_events` | ノード ID ごとの実行開始通知。ローダー・サンプラー・デコーダー・保存の所要時間はグラフと照合し、隣り合う通知の差から概算する。遅延ロードはサンプラー等にも含まれる |
+| `execution_end_to_output_commit_seconds` | ComfyUI のグラフ実行終了から、ワーカーが出力 Volume の commit を終えるまで |
+
+### 通常の Split GPU ワーカーで Python 先読みを使う
+
+コールド生成の開始時に、対象の重みを別の Python プロセスで読み、ComfyUI の起動と重ねる。各ファイルを一度開き、4スレッドが同じファイル記述子から別々の位置を 4 MiB ずつ読む。先読みは全ファイルで最大 8 GiB。ComfyUI は通常のローダーと GPU 転送を使う。ワーカーは起動確認が終わった時点で先読みの残りを止め、子プロセスを回収してからグラフを実行する。
+
+#### グラフからモデルを自動で選ぶ
+
+デプロイ時の環境変数か Git 管理外の `.env` に、検証した GPU 機種、ComfyUI の完全な SHA、ノード環境の版を指定する。GPU 機種はカンマ区切りで指定できる。
+
+```dotenv
+SPLIT_PREFETCH_GPUS=<検証したGPU機種>
+SPLIT_PREFETCH_COMFY_REVISION=<検証したComfyUIの完全なSHA>
+SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
+```
+
+- UI と MCP の生成受付で、実行対象グラフのモデル選択欄に直接指定された重みを拾う。プロンプト、seed、解像度を変えても登録作業は不要。モデルや LoRA を差し替えると、新しく選んだファイルが対象になる。
+- Bridge は CPU 起動時のカタログから、選択肢が一つのモデルカテゴリに対応する入力と、そのカテゴリの検索先を取得する。同じ形式のカスタムローダーも対象になる。本文・出力名、別ノードの実行結果で決まるモデル名、カテゴリが特定できない選択肢はスキップする。
+- GPU のコールド起動時、Python リーダーが ComfyUI のディレクトリ検索順で各ファイルを探す。上限の 8 GiB はテキストエンコーダーから使い、同じパスは一度だけ読む。ログの `prefetch_selected` の `files` は見つけたファイル数を表す。先読みの完了時刻や総生成時間はファイルの構成によって変わる。
+
+`scripts/modal.sh deploy splitapp.py` で反映する。3条件がすべて一致する GPU のコールド生成で先読みが有効になる。`SPLIT_PREFETCH_COMFY_REVISION` は照合専用で、再デプロイ時には通常どおり公式の最新安定版を選べる。ComfyUI または Manager のノード環境を更新したときは、新しい組み合わせを検証して設定するまで通常読み込みを使う。先読みを無効にするには `SPLIT_PREFETCH_GPUS` を空にして再デプロイする。
+
+先読みはモデル Volume 内の通常ファイルを読み取り専用で開く。設定やファイルの不備は ComfyUI の起動を妨げず、生成の成否は通常のローダーが決める。ワーカーログの `prefetch_finished` でリーダーの終了を確認できる。終了コード 0 は指定範囲の読み取り完了、-15 は起動確認時点での打ち切りを表す。
+
+### Rust で比較した方式
+
+比較用の Rust 試作は外部クレートを使わず、4スレッドでファイルを開き、`FileExt::read_exact_at` で Python と同じ範囲を先読みした。Modal 上で `rustc` の最適化と LTO を有効にしてビルドした。静止画と短尺動画の比較では Python のほうが成果物取得までの時間が短かった。特に動画は各方式1回で、GPU 割り当て待ちも変動した。実測値と個別の検証記録は Git 管理外に保存する。Split の GPU ワーカーには標準ライブラリだけで動く Python 版を採用した。

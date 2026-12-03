@@ -1,6 +1,8 @@
 """Split storage layout and conservative retention policy (no Modal calls on import)."""
 
+import asyncio
 import json
+from itertools import batched
 import time
 from pathlib import Path
 
@@ -143,28 +145,29 @@ async def snapshot_environments(volume):
         entries = [entry async for entry in volume.iterdir.aio("/.cpu-snapshots", recursive=False)]
     except FileNotFoundError:
         return versions
-    for entry in entries:
-        if entry.path.endswith(".json"):
-            pin = await read_json(volume, entry.path)
-            versions.add(pin["environment"])
+    for batch in batched((e.path for e in entries if e.path.endswith(".json")), 8):
+        pins = await asyncio.gather(*(read_json(volume, path) for path in batch))
+        versions.update(pin["environment"] for pin in pins)
     return versions
 
 
 async def remote_receipts(volume):
-    entries = []
+    async def receipt(entry):
+        try:
+            result = await read_json(volume, entry.path)
+        except (ValueError, FileNotFoundError):
+            result = {}
+        result = result if isinstance(result, dict) else {}
+        return {"path": Path(entry.path).name, "mtime": result.get("finished_at", entry.mtime), "result": result}
+
     try:
-        async for entry in volume.iterdir.aio("/jobs", recursive=False):
-            path = Path(entry.path)
-            if path.suffix != ".json":
-                continue
-            try:
-                result = await read_json(volume, entry.path)
-            except (ValueError, FileNotFoundError):
-                result = {}
-            result = result if isinstance(result, dict) else {}
-            entries.append({"path": path.name, "mtime": result.get("finished_at", entry.mtime), "result": result})
+        files = [entry async for entry in volume.iterdir.aio("/jobs", recursive=False)
+                 if entry.path.endswith(".json")]
     except FileNotFoundError:
-        pass
+        return []
+    entries = []
+    for batch in batched(files, 8):
+        entries.extend(await asyncio.gather(*(receipt(entry) for entry in batch)))
     return entries
 
 
