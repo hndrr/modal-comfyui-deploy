@@ -148,7 +148,18 @@ SPLIT_COMFYUI_REVISION=<DEPLOYED_COMFYUI_SHA> scripts/modal.sh run -m scripts.ve
 
 ## 通常の Split 経路で初回・連続生成を比較する
 
-検証用のデプロイと対応するデータ Volume を指定する。実機 GPU の利用料金が発生する。静止画は既存の検証グラフ、動画は [MAGI-2 の手順](magi2.md)の設定を反映した API 形式のグラフを使う。入力、ComfyUI の SHA、ノード環境、モデル、GPU を変更前後でそろえる。
+検証用のデプロイと対応するデータ Volume を指定する。実機 GPU の利用料金が発生する。静止画には [FLUX.3 Klein](../../scripts/verify_split_gpu_workflow.json)、短い動画には [MiniMax H3 I2V](../../scripts/verify_split_h3_i2v_workflow.json) の API グラフを使う。入力、ComfyUI の SHA、ノード環境、モデル、GPU を変更前後でそろえる。
+
+動画の先読みを少額で試す場合は、各方式で次を1回ずつ、順番に実行する。H3 のグラフは単色の開始画像を使い、512×288、22フレーム、24 fps、公式 Turbo LoRA の8ステップで音声付き MP4 を生成する。この短尺条件で測るのは初回の待ち時間で、通常の長さの生成や画質の評価は別途行う。[ComfyUI の H3 I2V テンプレート](https://github.com/Comfy-Org/workflow_templates/blob/97181282ce2832175ca70e76b5c355c013e3a9a8/templates/video_minimax_h3_i2v.json)
+
+```sh
+.venv/bin/python scripts/benchmark_split_generation.py \
+  --app "$BENCH_APP" --data-volume "$BENCH_DATA_VOLUME" \
+  --comfy-revision "$SPLIT_COMFYUI_REVISION" --pairs 1 --cold-only \
+  --graph scripts/verify_split_h3_i2v_workflow.json --output "docs/validation/$BENCH_RUN/h3-$READER.jsonl"
+```
+
+初回と連続生成の中央値を比較する場合は、次のコマンドを使う。
 
 ```sh
 .venv/bin/python scripts/benchmark_split_generation.py \

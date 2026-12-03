@@ -136,10 +136,11 @@ async def main(args):
             loaders = {key for key, node in graph.items() if node["class_type"] in
                        {"UNETLoader", "CLIPLoader", "VAELoader", "MAGI2TextEncode"}}
             previous_worker = None
+            states = ("cold",) if args.cold_only else ("cold", "warm")
             for rep in range(args.pairs):
                 version = await idle(client)
                 cold = None
-                for offset, state in enumerate(("cold", "warm")):
+                for offset, state in enumerate(states):
                     row = await measure(client, graph, rep * 2 + 100 + offset, args.gpu, directory, volume, args.comfy_revision)
                     if version != row["environment"]:
                         raise RuntimeError("Node environment changed during the benchmark")
@@ -163,6 +164,7 @@ if __name__ == "__main__":
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--comfy-revision", required=True, help="Full SHA of the deployed ComfyUI checkout")
     p.add_argument("--pairs", default=3, type=int, choices=range(1, 11))
+    p.add_argument("--cold-only", action="store_true", help="Skip the warm generation in each pair")
     p.add_argument("--gpu", default="RTX-PRO-6000", choices=["RTX-PRO-6000", "L4", "L40S"])
     p.add_argument("--app", default="comfyui-split")
     p.add_argument("--data-volume", default="comfy-split-data")
