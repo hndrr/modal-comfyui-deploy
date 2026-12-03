@@ -42,8 +42,8 @@ async def preload(volumes):
         write_json(pin, {"deployment": deployment, "environment": version, "created_at": time.time()})
         await volumes["environment"].commit.aio()
     except Exception as error:
+        # Keep any pin: the CPU and other GPU snapshots share it, and an extra pin only delays cleanup.
         print(json.dumps({"event": "gpu_snapshot_skipped", "error": str(error)[-500:]}), flush=True)
-        pin.unlink(missing_ok=True)
         await process.stop()
         return
     print(json.dumps({"event": "gpu_snapshot_prepared", "environment": version,

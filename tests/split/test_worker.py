@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 
 from comfy_split import runtime, worker as worker_module
 from comfy_split.config import Settings
+from comfy_split.state import write_json
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -157,20 +158,23 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preload_pins_environment_or_falls_back_to_lazy_start(self):
         pins = self.root / "environments"
+        # The CPU snapshot (or an earlier GPU snapshot) already pinned this environment.
+        shared = pins / ".cpu-snapshots" / "deploy-1-base.json"
+        write_json(shared, {"deployment": "deploy-1", "environment": "base", "created_at": 1})
         with (patch.object(worker_module, "selected_environment", return_value="base"),
               patch.object(worker_module, "ENVIRONMENTS", pins),
               patch.dict(os.environ, {worker_module.DEPLOYMENT_ENV: "deploy-1"})):
             self.process.start.side_effect = RuntimeError("startup failed")
             await worker_module.preload(self.volumes)
             self.process.stop.assert_awaited_once()
-            self.assertFalse(pins.exists())
+            self.assertTrue(shared.is_file())
             self.volumes["environment"].commit.aio.assert_not_awaited()
 
             self.process.start.side_effect = None
             self.volumes["environment"].commit.aio.side_effect = RuntimeError("commit failed")
             await worker_module.preload(self.volumes)
             self.assertEqual(self.process.stop.await_count, 2)
-            self.assertEqual(list((pins / ".cpu-snapshots").iterdir()), [])
+            self.assertTrue(shared.is_file())
 
             self.volumes["environment"].commit.aio.reset_mock(side_effect=True)
             await worker_module.preload(self.volumes)
