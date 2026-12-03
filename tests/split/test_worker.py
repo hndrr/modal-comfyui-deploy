@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 
 from comfy_split import runtime, worker as worker_module
 from comfy_split.config import Settings
+from comfy_split.state import write_json
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -138,6 +139,77 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
         spawn.assert_not_awaited()
         self.assertEqual(result["status"], "completed")
+
+    async def test_snapshot_preloaded_comfy_serves_first_job_without_prefetch(self):
+        # Restored from a GPU memory snapshot: running, but no models revision yet.
+        self.process.version, self.process.models_revision = "base", None
+        with patch("asyncio.create_subprocess_exec") as spawn:
+            result = await self.run_job(models_revision="rev-1", prefetch_candidates=[["model.safetensors"]])
+        self.process.stop.assert_not_awaited()
+        spawn.assert_not_awaited()
+        self.volumes["models"].reload.aio.assert_awaited_once()
+        self.assertEqual(self.process.models_revision, "rev-1")
+        self.assertEqual(result["status"], "completed")
+
+    async def test_warm_comfy_restarts_after_models_change(self):
+        self.process.version, self.process.models_revision = "base", "rev-0"
+        await self.run_job(models_revision="rev-1")
+        self.process.stop.assert_awaited()
+
+    async def test_preload_pins_environment_or_falls_back_to_lazy_start(self):
+        pins = self.root / "environments"
+        # The CPU snapshot (or an earlier GPU snapshot) already pinned this environment.
+        shared = pins / ".cpu-snapshots" / "deploy-1-base.json"
+        write_json(shared, {"deployment": "deploy-1", "environment": "base", "created_at": 1})
+        with (patch.object(worker_module, "selected_environment", return_value="base"),
+              patch.object(worker_module, "ENVIRONMENTS", pins),
+              patch.dict(os.environ, {worker_module.DEPLOYMENT_ENV: "deploy-1"})):
+            self.process.start.side_effect = RuntimeError("startup failed")
+            await worker_module.preload(self.volumes)
+            self.process.stop.assert_awaited_once()
+            self.assertTrue(shared.is_file())
+            self.volumes["environment"].commit.aio.assert_not_awaited()
+
+            self.process.start.side_effect = None
+            self.volumes["environment"].commit.aio.side_effect = RuntimeError("commit failed")
+            await worker_module.preload(self.volumes)
+            self.assertEqual(self.process.stop.await_count, 2)
+            self.assertTrue(shared.is_file())
+
+            self.volumes["environment"].commit.aio.reset_mock(side_effect=True)
+            await worker_module.preload(self.volumes)
+        self.process.start.assert_awaited_with("base", isolated_output=True)
+        pin = json.loads((pins / ".cpu-snapshots" / "deploy-1-base.json").read_text())
+        self.assertEqual((pin["deployment"], pin["environment"]), ("deploy-1", "base"))
+        self.volumes["environment"].commit.aio.assert_awaited_once()
+
+    async def test_restored_containers_get_their_own_receipt_and_temp_identifiers(self):
+        self.process.temp_namespace = "captured"
+        with patch.object(worker_module, "WORKER_ID", "captured"):
+            await worker_module.restored()
+            await self.run_job()
+            receipt = json.loads((self.root / "job.started.json").read_text())
+        self.assertNotEqual(receipt["worker_id"], "captured")
+        self.assertNotEqual(self.process.temp_namespace, "captured")
+
+    async def test_restored_comfy_is_reseeded_or_restarted(self):
+        calls = []
+        async def restore(request):
+            calls.append(request.path)
+            return web.json_response({"cpu_guard": False}, status=200 if len(calls) == 1 else 409)
+        app = web.Application()
+        app.router.add_post("/_split/restore", restore)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            self.process.version, self.process.url = "base", str(server.make_url("/"))[:-1]
+            await worker_module.restored()
+            self.process.stop.assert_not_awaited()
+            await worker_module.restored()
+            self.process.stop.assert_awaited_once()
+        finally:
+            await server.close()
+        self.assertEqual(calls, ["/_split/restore"] * 2)
 
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):
         commands = SimpleNamespace(get=remote_mock("stop"), get_many=remote_mock([]))

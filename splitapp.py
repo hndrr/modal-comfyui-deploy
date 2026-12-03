@@ -239,9 +239,25 @@ async def run_job(spec, device=None):
     return await run_worker(spec, events, commands, volumes, device=device)
 
 
-@app.function(gpu=session_gpu, **worker_options)
-async def gpu_worker(spec):
-    return await run_job(spec, session_gpu)
+# Restores ComfyUI already started on the GPU; the first jobs after a deploy create the snapshot.
+@app.cls(gpu=session_gpu, **worker_options, enable_memory_snapshot=True,
+         experimental_options={"enable_gpu_snapshot": True})
+class GpuWorker:
+    @modal.enter(snap=True)
+    async def preload(self):
+        from comfy_split.worker import preload
+
+        await preload(volumes)
+
+    @modal.enter(snap=False)
+    async def restore(self):
+        from comfy_split.worker import restored
+
+        await restored()
+
+    @modal.method()
+    async def run(self, spec):
+        return await run_job(spec, session_gpu)
 
 
 if session_gpu != gpu.DEFAULT:

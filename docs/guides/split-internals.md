@@ -73,6 +73,18 @@
 - バージョンが一致しない場合やスナップショットが利用できない場合は通常起動を行います。
 - 復元完了後は、最新のジョブ状態とユーザーデータを再読み込みします（詳細は[CPU復元の詳細](../design/cpu-memory-snapshot.md#本体への組み込み)を参照）。
 
+### GPU Memory Snapshotによるコールド生成の短縮
+
+セッションGPUのワーカー（`GpuWorker`）だけが、有効環境のComfyUIを起動した状態をGPU Memory Snapshotに保存します。L4・L40S、`gpu_worker_rtx`、CPUワーカーは保存しません。
+
+- デプロイ後の最初の数回の起動でSnapshotが作られます。以降のコールド生成では、起動済みのComfyUIを復元し、そのままジョブを実行します。保存するのはComfyUIの起動までで、モデルは各ジョブで読み込みます。
+- ジョブのノード環境がSnapshotの版と異なる場合は、ComfyUIを再起動します。Manager で環境を切り替えた場合、再デプロイしてSnapshotを作り直すまでは通常の起動と同じ時間がかかります。
+- Snapshotには、作成時点のSecretと、GPU用userディレクトリの写しが入ります。Secretを更新した場合は再デプロイします。
+- Snapshot を作る起動では、ジョブを受け取る前に ComfyUI を起動します。この間、ゲートウェイからは GPU の割り当て待ちに見えます。代替 GPU への自動切り替えを短い時間に設定していると、この起動中に別の機種へ切り替わることがあります。
+- 復元直後に、ワーカー ID、一時出力の名前空間、ComfyUI の乱数（同梱の rgthree Seed ノードがサーバー側で seed を作るときの乱数を含む）、モデル一覧のキャッシュを作り直します。ComfyUI がこの処理に応答しない場合は `gpu_snapshot_restart` を記録し、最初のジョブで ComfyUI を起動し直します。
+- 事前の起動、または清掃保護の記録に失敗すると `gpu_snapshot_skipped` を記録し、従来どおり最初のジョブでComfyUIを起動します。成功時は `gpu_snapshot_prepared` を記録し、参照する環境を `.cpu-snapshots/` で清掃から保護します。
+- 復元したコンテナでは ComfyUI が起動済みのため、`gpu_ready` が短くなり、モデルの先読みは実行されません。
+
 ### ノードパックの自動更新
 
 `SPLIT_NODE_PACKS` で指定したノードパックは、デプロイ後の最初のアイドル時（CPU起動時）に更新を確認します。
@@ -107,7 +119,7 @@ Volumeの構成一覧については、[CPU/GPU分離構成ガイドのVolume一
 
 | 対象 | 保護対象 / 保持ルール | 清掃対象 |
 | :--- | :--- | :--- |
-| **環境 Volume**<br>（`comfy-split-environments`） | 初期環境、有効環境、候補環境、未完了処理が参照中の環境、CPU Memory Snapshotが参照中の環境（`.cpu-snapshots/` に記録） | 左記以外の古い環境（無期限には保管しない） |
+| **環境 Volume**<br>（`comfy-split-environments`） | 初期環境、有効環境、候補環境、未完了処理が参照中の環境、CPU/GPU Memory Snapshotが参照中の環境（`.cpu-snapshots/` に記録） | 左記以外の古い環境（無期限には保管しない） |
 | **ジョブ履歴** | 直近7日以内の履歴、および結果不明（`unknown`）ジョブの再実行防止用最小記録 | 完了時刻が記録されてから7日経過した終了済みジョブの詳細履歴 |
 | **一時ファイル**<br>（`.split-temp`） | 通常の生成物、入力ファイル、保存済みワークフロー（自動削除対象外） | 更新から24時間以上経過し、かつ履歴や処理から参照されていない一時ファイル |
 
@@ -214,7 +226,8 @@ Volumeの構成一覧については、[CPU/GPU分離構成ガイドのVolume一
 ### ログとメトリクスの確認
 
 - 構造化ログに含まれる `comfy_ready`、`gpu_ready`、`gpu_finished`（CPU実行は `cpu_worker_ready`、`cpu_worker_finished`） で起動時間および総処理時間を確認できます。
-- モデル読み込みの詳細な所要時間はComfyUI内部ログで、コンテナの停止状況はModal Containers管理画面で確認してください（※GPU Memory Snapshotは本構成では未使用です）。
+- モデル読み込みの詳細な所要時間はComfyUI内部ログで、コンテナの停止状況はModal Containers管理画面で確認してください。
+- セッションGPUのワーカーでは、`gpu_snapshot_prepared`（Snapshot用の事前起動）、`gpu_snapshot_skipped`（事前起動の失敗）で[GPU Memory Snapshot](#gpu-memory-snapshotによるコールド生成の短縮)の状態を確認できます。
 
 ### ローカル単体テスト
 

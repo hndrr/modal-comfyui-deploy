@@ -6,6 +6,7 @@ from collections import defaultdict
 
 DEFAULT = "RTX-PRO-6000"
 WORKERS = {DEFAULT: "gpu_worker_rtx", "L4": "gpu_worker_l4", "L40S": "gpu_worker_l40s"}
+SESSION_WORKER = "GpuWorker"
 CHOICES = ("auto", "auto-speed", "CPU", *WORKERS)
 
 # CPU execution eligibility, independent of MCP's disclosure/approval policy.
@@ -25,13 +26,16 @@ MEDIA_NODES = {
 def deployed_workers(app_name, session_gpu):
     import modal
 
-    names = {**WORKERS, session_gpu: "gpu_worker"}
+    names = dict(WORKERS)
+    names.pop(session_gpu, None)
     if session_gpu in {"L4", "L40S"}:
         # The named pool can still own a container from the previous deployment.
         # Keep it visible even when new jobs route through the session worker.
         name = WORKERS[session_gpu]
         names[name] = name
-    return {device: modal.Function.from_name(app_name, name) for device, name in names.items()}
+    workers = {device: modal.Function.from_name(app_name, name) for device, name in names.items()}
+    workers[session_gpu] = modal.Cls.from_name(app_name, SESSION_WORKER)().run
+    return workers
 
 
 async def pool_stats(workers):
