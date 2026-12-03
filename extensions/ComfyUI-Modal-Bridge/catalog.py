@@ -4,6 +4,12 @@ from pathlib import Path
 from aiohttp import web
 from .cpu_guard import cpu_guard_enabled
 
+
+async def ready(_request):
+    """Generation workers only need to verify that the Bridge loaded in execution mode."""
+    return web.json_response({"cpu_guard": cpu_guard_enabled()})
+
+
 async def catalog(_request):
     import nodes
     import folder_paths

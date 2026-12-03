@@ -332,21 +332,28 @@ class ComfyProcess:
                 stderr=asyncio.subprocess.STDOUT, start_new_session=True)
         started = time.monotonic()
         startup_error = None
+        generation_probe = self.role == "gpu" and isolated_output
+        ready_path = "/_split/ready" if generation_probe else "/object_info"
         async with ClientSession() as client:
             while time.monotonic() - started < 300:
                 if self.process.returncode is not None:
                     break
                 try:
-                    async with client.get(self.url + "/object_info") as response:
+                    async with client.get(self.url + ready_path) as response:
+                        if generation_probe and response.status == 404:
+                            raise RuntimeError("Modal bridge extension did not load")
                         if response.status == 200:
-                            async with client.get(self.url + "/_split/catalog") as catalog_response:
-                                if catalog_response.status != 200:
-                                    raise RuntimeError("Modal bridge extension did not load")
-                                metadata = await catalog_response.json()
-                                if guarded and not metadata.get("cpu_guard"):
-                                    raise RuntimeError("CPU execution guard did not load")
-                                if not guarded and metadata.get("cpu_guard"):
-                                    raise RuntimeError("Execution worker unexpectedly has the CPU guard")
+                            if generation_probe:
+                                metadata = await response.json()
+                            else:
+                                async with client.get(self.url + "/_split/catalog") as catalog_response:
+                                    if catalog_response.status != 200:
+                                        raise RuntimeError("Modal bridge extension did not load")
+                                    metadata = await catalog_response.json()
+                            if metadata.get("cpu_guard") is not guarded:
+                                reason = ("CPU execution guard did not load" if guarded else
+                                          "Execution worker unexpectedly has the CPU guard or cannot verify it")
+                                raise RuntimeError(reason)
                             self.version = version
                             self.dependencies = metadata.get("dependencies", {})
                             print(json.dumps({"event": "comfy_ready", "role": self.role,

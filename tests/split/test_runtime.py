@@ -145,8 +145,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertEqual(config.name, "extension_paths.yaml")
 
-                    if mode == "off" and role in {"candidate", "cpu_worker"}:
-                        for guard in (False, True):
+                    if mode == "off" and role in {"candidate", "cpu_worker", "gpu"}:
+                        for guard in (False, True, None):
                             with self.subTest(role=role, guard=guard):
                                 process.version = None
                                 process.process = None
@@ -166,11 +166,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                    AsyncMock(return_value=SimpleNamespace(returncode=None))),
                                       patch.object(runtime, "ClientSession", return_value=client),
                                       patch.object(process, "stop", AsyncMock())):
-                                    if guard == (role == "candidate"):
-                                        await process.start("env-snapshot", cpu=True)
+                                    if guard is (role == "candidate"):
+                                        await process.start("env-snapshot", cpu=role != "gpu", isolated_output=role == "gpu")
                                         self.assertEqual(process.version, "env-snapshot")
+                                        paths = [c.args[0].removeprefix(process.url) for c in client.get.call_args_list]
+                                        self.assertEqual(paths, ["/_split/ready"] if role == "gpu" else
+                                                         ["/object_info", "/_split/catalog"])
                                     else:
                                         expected = ("CPU execution guard did not load" if role == "candidate"
                                                     else "Execution worker unexpectedly has the CPU guard")
                                         with self.assertRaisesRegex(RuntimeError, expected):
-                                            await process.start("env-snapshot", cpu=True)
+                                            await process.start("env-snapshot", cpu=role != "gpu", isolated_output=role == "gpu")

@@ -6,7 +6,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 
 if os.environ.get("SPLIT_INTEGRATION") == "1":
     from server import PromptServer
-    from .catalog import catalog
+    from .catalog import catalog, ready
     from .jobs import jobs
     from .cpu_guard import install_cpu_guard
 
@@ -14,5 +14,6 @@ if os.environ.get("SPLIT_INTEGRATION") == "1":
         install_cpu_guard()
         from .restore import restore
         PromptServer.instance.routes.post("/_split/restore")(restore)
+    PromptServer.instance.routes.get("/_split/ready")(ready)
     PromptServer.instance.routes.get("/_split/catalog")(catalog)
     PromptServer.instance.routes.post("/_split/jobs")(jobs)

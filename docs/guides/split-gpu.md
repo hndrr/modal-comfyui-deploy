@@ -145,3 +145,32 @@ SPLIT_COMFYUI_REVISION=<DEPLOYED_COMFYUI_SHA> scripts/modal.sh run -m scripts.ve
 - **現在のGPU選択における扱い**:
   - 上記の条件では `L40S` を直接指定して生成できます。
   - 音楽生成については `L4`・`RTX PRO 6000` との同条件での料金比較が未完了のため、自動選択では `RTX PRO 6000` を使用します。
+
+## 通常の Split 経路で初回・連続生成を比較する
+
+検証用のデプロイと対応するデータ Volume を指定する。実機 GPU の利用料金が発生する。静止画は既存の検証グラフ、動画は [MAGI-2 の手順](magi2.md)の設定を反映した API 形式のグラフを使う。入力、ComfyUI の SHA、ノード環境、モデル、GPU を変更前後でそろえる。
+
+```sh
+.venv/bin/python scripts/benchmark_split_generation.py \
+  --app "$BENCH_APP" --data-volume "$BENCH_DATA_VOLUME" \
+  --graph "$BENCH_GRAPH" --output "docs/validation/$BENCH_RUN/results.jsonl"
+```
+
+GPU が 0 台になった後の1件と、同じワーカーで seed を変えた次の1件を組にして3回実行する。両方ともサンプラーの実行を WebSocket で確認し、ワーカーの ID を開始記録と照合する。主指標の `seconds` は HTTP 投入直前から保存済み成果物のダウンロード完了まで。ComfyUI が報告した実行時間、ワーカー所要時間、クライアントが各ノードの通知を受けた時刻も比較できる。通知には中継の遅延が含まれる。各成果物と JSONL は Git 管理外の検証記録に保存する。
+
+### モデル先読みの試作
+
+検証専用の GPU 関数に [先読みアダプター](../../scripts/split_prefetch/probe.py)を組み込める。`probe_image(base, manifest_path, reader)` で実運用と同じ GPU イメージを派生させる。`reader` に `rust` を渡すと Modal 上でコンパイルし、`python` は同じ範囲を読む比較用実装を使う。通常読み込みの対照は同じイメージ構成から従来の `run_worker` を呼ぶ。先読みのある検証関数ではイメージに同梱された `split_prefetch_probe.run(spec, events, commands, volumes, gpu=...)` を呼び、`gpu` にはその関数に割り当てた機種を渡す。
+
+マニフェストは Git 管理外で用意する。`graphs` のキーはアダプターの `graph_digest(prompt)` で計算する。値には対象グラフの最初のモデル読み込みで使うファイルを、読み込み順にモデル Volume 内の相対パスで指定する。
+
+```json
+{
+  "comfy_revision": "<COMFYUI_SHA>",
+  "environment": "<NODE_ENVIRONMENT>",
+  "gpu": "<GPU_TYPE>",
+  "graphs": {"<GRAPH_DIGEST>": ["text_encoders/<TEST_WEIGHT>.safetensors"]}
+}
+```
+
+一致する GPU・版・グラフの初回に、4本の独立したファイルハンドルで 4 MiB ずつ、合計最大 8 GiB をページキャッシュへ先読みする。ComfyUI の起動が完了した時点で読み手を終了し、通常のモデルローダーが重みを読む。比較時は同じ seed の成果物をデコードして照合し、初回・連続の中央値を別々に評価する。

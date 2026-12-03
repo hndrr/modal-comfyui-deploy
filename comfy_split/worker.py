@@ -25,7 +25,7 @@ process = ComfyProcess("cpu_worker" if CPU_WORKER else "gpu", 8188)
 WORKER_ID = uuid.uuid4().hex
 
 
-async def run_worker(spec, events, commands, volumes):
+async def run_worker(spec, events, commands, volumes, *, start_process=None):
     session_id = spec["id"]
     result_path = JOBS / (session_id + ".json")
     started_path = JOBS / (session_id + ".started.json")
@@ -84,23 +84,23 @@ async def run_worker(spec, events, commands, volumes):
             if process.version is not None and (process.version != spec["environment"] or
                     (models_revision and models_revision != process.models_revision)):
                 await process.stop()
-            for name in ("environment", "input", "models", "data", "output"):
-                # Environments are immutable. Native libraries imported from a
-                # venv stay open for the process lifetime and prevent reload.
-                if name == "environment" and process.version == spec["environment"]:
+            # The mounts are independent. Finish all reloads before retrying a busy
+            # mount so process.stop() cannot close handles during another reload.
+            mounts = ["environment", "input", "models", "data", "output"]
+            if process.version == spec["environment"]:
+                mounts.remove("environment")
+            if process.version and models_revision and models_revision == process.models_revision:
+                mounts.remove("models")
+            reloaded = await asyncio.gather(*(volumes[name].reload.aio() for name in mounts),
+                                            return_exceptions=True)
+            for name, error in zip(mounts, reloaded):
+                if not isinstance(error, BaseException):
                     continue
-                if name == "models" and process.version and models_revision and models_revision == process.models_revision:
-                    continue
-                try:
-                    await volumes[name].reload.aio()
-                except RuntimeError as error:
-                    if "open files" not in str(error):
-                        raise
-                    print(json.dumps({"event": "worker_volume_busy", "volume": name, "id": session_id}), flush=True)
-                    # Some nodes keep model/input files mapped after execution.
-                    # Close those handles before refreshing the Volume snapshot.
-                    await process.stop()
-                    await volumes[name].reload.aio()
+                if not isinstance(error, RuntimeError) or "open files" not in str(error):
+                    raise error
+                print(json.dumps({"event": "worker_volume_busy", "volume": name, "id": session_id}), flush=True)
+                await process.stop()
+                await volumes[name].reload.aio()
             journal_path = STATE / "controller.json"
             if journal_path.exists():
                 retired = json.loads(journal_path.read_text()).get("retired_jobs", {})
@@ -120,7 +120,7 @@ async def run_worker(spec, events, commands, volumes):
             await volumes["data"].commit.aio()
             if generating:
                 await report_phase("initializing")
-            await process.start(spec["environment"], cpu=CPU_WORKER, isolated_output=generating)
+            await (start_process or process.start)(spec["environment"], cpu=CPU_WORKER, isolated_output=generating)
             process.models_revision = models_revision
             print(json.dumps({"event": "cpu_worker_ready" if CPU_WORKER else "gpu_ready", "id": session_id,
                               "seconds": time.monotonic() - started}))
