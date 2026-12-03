@@ -202,7 +202,7 @@ SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
 
 ### GPU Memory Snapshot との関係
 
-セッション GPU のワーカーは、ComfyUI を起動した状態を GPU Memory Snapshot から復元します（[仕組み](split-internals.md#gpu-memory-snapshotによるコールド生成の短縮)）。先読みは ComfyUI の起動と重ねて読む方式なので、復元したコンテナでは実行しません。Snapshot を作る前の起動、ノード環境が Snapshot と異なる起動、Snapshot を使わない L4・L40S のプールでは、これまでどおり先読みを使います。
+セッション GPU のワーカーは、ComfyUI を起動した状態を GPU Memory Snapshot から復元します（[仕組み](split-internals.md#gpu-memory-snapshotによるコールド生成の短縮)）。先読みは ComfyUI の起動と重ねて読む方式なので、ジョブの前に ComfyUI が起動している場合は実行しません。Snapshot を作る起動でも、事前の起動で ComfyUI が起動済みのため、先読みは実行しません。事前の起動を省略または失敗した起動、ノード環境が Snapshot と異なり ComfyUI を再起動する起動、Snapshot を使わない L4・L40S のプールでは、これまでどおり先読みを使います。
 
 コールド生成の効果を比べるときは、デプロイ後に Snapshot が作られるまでの起動を除いてください。`scripts/benchmark_split_generation.py --cold-only` で GPU 0 台からの生成を繰り返し、ワーカーログの `gpu_ready` で ComfyUI の準備時間を確認します。
 
