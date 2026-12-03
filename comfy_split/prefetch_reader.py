@@ -1,6 +1,7 @@
 """Warm the page cache for selected model weights without changing them."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import stat
@@ -9,6 +10,26 @@ import sys
 LANES = 4
 CHUNK = 4 << 20
 LIMIT = 8 << 30
+
+
+def resolve_files(root, candidates):
+    """Follow each loader's search order without scanning the Volume."""
+    root = root.resolve()
+    selected = {}
+    for group in candidates:
+        for name in group:
+            try:
+                path = (root / name).resolve(strict=True)
+                if not path.is_relative_to(root):
+                    break
+                if path.is_file():
+                    selected[path.relative_to(root).as_posix()] = None
+                    break
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, RuntimeError):
+                break
+    return list(selected)
 
 
 def _open_model(root, root_fd, name):
@@ -63,6 +84,12 @@ def read_weights(root, names):
 
 if __name__ == "__main__":
     try:
-        read_weights(Path(sys.argv[1]), map(Path, sys.argv[2:]))
+        root = Path(sys.argv[1])
+        if sys.argv[2:3] == ["--candidates"]:
+            files = resolve_files(root, map(json.loads, sys.argv[3:]))
+            print(json.dumps({"event": "prefetch_selected", "files": len(files)}), flush=True)
+        else:
+            files = sys.argv[2:]
+        read_weights(root, map(Path, files))
     except (OSError, ValueError, EOFError, RuntimeError) as error:
         sys.exit(f"Skipping model prefetch: {type(error).__name__}")

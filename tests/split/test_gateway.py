@@ -154,7 +154,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.cpu_server.close)
         await self.cpu_server.start_server()
         self.control.cpu = SimpleNamespace(url=str(self.cpu_server.make_url("/"))[:-1],
-                                           stop=AsyncMock(), start=AsyncMock(), archive_temp=Mock())
+                                           stop=AsyncMock(), start=AsyncMock(), archive_temp=Mock(), prefetch_sources={})
         self.control.client = ClientSession(auto_decompress=False)
         self.addAsyncCleanup(self.control.client.close)
         app = web.Application()
@@ -162,6 +162,24 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.client = TestClient(TestServer(app))
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
+
+    async def test_partial_prompt_dispatches_only_selected_model_inputs(self):
+        self.control.cpu.prefetch_sources = {"ExampleLoader": {"weights": ["checkpoints"]}}
+        graph = {
+            "1": {"class_type": "ExampleLoader", "inputs": {"weights": "used.safetensors"}},
+            "2": {"class_type": "ExampleLoader", "inputs": {"weights": "unused.safetensors"}},
+            "3": {"class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": "output.safetensors"}},
+            "4": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+        }
+        definitions = {"ExampleLoader": {"output_node": False}, "SaveImage": {"output_node": True}}
+        with patch.object(self.control, "objects", AsyncMock(return_value=web.json_response(definitions))):
+            response = await self.client.post("/api/prompt", json={"prompt": graph, "partial_execution_targets": ["3"]})
+        self.assertEqual(response.status, 200, await response.text())
+        job = self.control.journal.data["jobs"][(await response.json())["prompt_id"]]
+        await self.control.spawn(job, "generate")
+        spec = self.worker.spawn.aio.await_args.args[0]
+        self.assertEqual(spec["prefetch_candidates"], [["checkpoints/used.safetensors"]])
+        self.assertEqual(spec["body"]["prompt"], graph)
 
     async def test_jobs_use_extension_snapshot_without_modifying_comfy_queue(self):
         job = self.control.journal.enqueue({"prompt": {"1": {"class_type": "Test"}}})

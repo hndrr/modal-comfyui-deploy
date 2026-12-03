@@ -22,7 +22,7 @@ from comfy_split.extensions import load_extensions, check_requirements, reserved
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files, workflow_scan
+from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files, prefetch, workflow_scan
 from comfy_split.job_progress import waiting_for_gpu
 from comfy_split.state import ACTIVE, Journal, job_history, write_json
 
@@ -362,14 +362,17 @@ class Controller:
         if operation == "generate":
             await self.volumes["input"].commit.aio()
             await self.volumes["models"].reload.aio()
-            extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, Path(storage.MOUNTS["models"]))
+            root = Path(storage.MOUNTS["models"])
+            extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, root)
+            if target != "CPU" and record.get("prefetch_candidates"):
+                extra["prefetch_candidates"] = record["prefetch_candidates"]
         try:
             check_requirements(record.get("body"), record)
             for extension in self.plugins:
                 hook = getattr(extension, "before_dispatch", None)
                 if hook:
                     values = hook(record)
-                    if set(values) & {"id", "operation", "environment", "body", "token", "mcp_guard", "models_revision", "allocation"}:
+                    if set(values) & {"id", "operation", "environment", "body", "token", "mcp_guard", "models_revision", "prefetch_candidates", "allocation"}:
                         raise ValueError("Extension attempted to replace core worker fields")
                     extra.update(values)
         except ValueError as error:
@@ -884,7 +887,7 @@ class Controller:
             return {"gpu": running[0], "gpu_reason": reason}
         return selection
 
-    def admit_prompt(self, body, request_id, selection=None):
+    def admit_prompt(self, body, request_id, selection=None, *, graph=None):
         existing = request_id and any(
             j.get("request_id") == request_id
             for j in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values())
@@ -893,6 +896,10 @@ class Controller:
         job = self.journal.enqueue(body, request_id)
         if selection and not existing:
             job.update(selection)
+            if selection["gpu"] != "CPU" and self.cpu.prefetch_sources:
+                candidates = prefetch.graph_candidates(body["prompt"] if graph is None else graph, self.cpu.prefetch_sources)
+                if candidates:
+                    job["prefetch_candidates"] = candidates
         for ext, admission in admissions:
             ext.accepted(job, admission)
         return job
@@ -1121,7 +1128,7 @@ class Controller:
                     if requested != "auto":
                         body["gpu"] = requested
                     selection = await self.select_gpu(requested, graph, definitions)
-                    job = self.admit_prompt(body, request_id, selection)
+                    job = self.admit_prompt(body, request_id, selection, graph=graph)
                     await self.commit_prompt()
                 await self.status()
                 return web.json_response(self.receipt(job))

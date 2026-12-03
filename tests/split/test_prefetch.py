@@ -1,9 +1,11 @@
+from importlib import import_module
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from comfy_split import prefetch, prefetch_reader
@@ -37,21 +39,60 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
                 manifest["graphs"] = {prefetch.graph_digest(self.graph, fields): [self.model.name]}
                 self.manifest.write_text(json.dumps(manifest))
                 inputs[field] = "a different prompt"
-                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [self.model.name])
+                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [self.model.name])
                 inputs["weights"] = "other.safetensors"
-                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
+                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
                 inputs["weights"] = "example.safetensors"
                 inputs[field] = ["1", 0]
-                self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
+                self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
 
     def test_existing_manifest_keeps_exact_text_matching(self):
         self.graph["2"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "first prompt"}}
         manifest = json.loads(self.manifest.read_text())
         manifest["graphs"] = {prefetch.graph_digest(self.graph): [self.model.name]}
         self.manifest.write_text(json.dumps(manifest))
-        self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [self.model.name])
+        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [self.model.name])
         self.graph["2"]["inputs"]["text"] = "different"
-        self.assertEqual(prefetch._configured_files(self.spec, "RTX-PRO-6000"), [])
+        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
+
+    def test_automatic_selection_tracks_weights_and_prefers_text_encoder(self):
+        manifest = json.loads(self.manifest.read_text())
+        del manifest["graphs"]
+        self.manifest.write_text(json.dumps({**manifest, "auto_models": True}))
+        sources = {"Denoiser": {"model": ["diffusion_models"]}, "Encoder": {"clip": ["text_encoders", "clip"]}}
+        graph = {str(i): {"class_type": kind, "inputs": inputs} for i, (kind, inputs) in enumerate((
+            ("Denoiser", {"model": "nested/model.gguf"}), ("Encoder", {"clip": "one.safetensors"}),
+            ("Encoder", {"clip": "one.safetensors"}), ("Encoder", {"clip": "../other.safetensors"}),
+            ("Encoder", {"clip": ["1", 0]}), ("Text", {"prompt": "ignored.safetensors"}),
+        ))}
+        self.spec["body"]["prompt"] = graph
+        for name in ("one.safetensors", "two.safetensors"):
+            graph["1"]["inputs"]["clip"] = graph["2"]["inputs"]["clip"] = name
+            groups = self.spec["prefetch_candidates"] = prefetch.graph_candidates(graph, sources)
+            expected = [[f"text_encoders/{name}", f"clip/{name}"], ["diffusion_models/nested/model.gguf"]]
+            self.assertEqual(groups, expected)
+            self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), ["--candidates", *map(json.dumps, expected)])
+        self.assertEqual(prefetch._reader_args(self.spec, "L4"), [])
+        del self.spec["prefetch_candidates"]
+        self.assertEqual(prefetch._reader_args(self.spec, "RTX-PRO-6000"), [])
+
+    async def test_bridge_discovers_model_choosers_for_installed_nodes(self):
+        with patch.dict(os.environ, SPLIT_INTEGRATION="0"):
+            bridge = import_module("extensions.ComfyUI-Modal-Bridge.catalog")
+        choices = {"text_encoders": ["encoder.gguf"], "loras": ["style.safetensors"],
+                   "vae": ["shared.bin"], "checkpoints": ["shared.bin"], "custom_nodes": []}
+        roots = {key: [str(self.root / key)] for key in choices}
+        roots["custom_nodes"] = []
+        folders = SimpleNamespace(models_dir=self.root, folder_names_and_paths=choices,
+                                  get_filename_list=choices.__getitem__, get_folder_paths=roots.__getitem__)
+        inputs = {"required": {"encoder": (choices["text_encoders"],), "text": ("STRING",)},
+                  "optional": {"style": ("COMBO", {"options": choices["loras"]}), "ambiguous": (choices["vae"],)}}
+        nodes = SimpleNamespace(NODE_CLASS_MAPPINGS={"CustomLoader": Mock(INPUT_TYPES=lambda: inputs)}, EXTENSION_WEB_DIRS={})
+        with (patch.dict(sys.modules, folder_paths=folders, nodes=nodes), patch.object(bridge, "cpu_guard_enabled", return_value=True),
+              patch.object(Path, "read_text", return_value=""),
+              patch("comfy_split.check_environment.kitchen_report", return_value={})):
+            metadata = json.loads((await bridge.catalog(None)).body)
+        self.assertEqual(metadata["prefetch_sources"], {"CustomLoader": {"encoder": ["text_encoders"], "style": ["loras"]}})
 
     async def test_matching_graph_starts_reader_and_reaps_it_on_startup_failure(self):
         self.graph["1"]["inputs"]["seed"] += 1
@@ -84,6 +125,23 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PrefetchReaderTests(unittest.TestCase):
+    def test_automatic_lookup_uses_loader_order_and_skips_unavailable_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            for folder in ("text_encoders", "clip"):
+                (root / folder).mkdir(parents=True)
+                (root / folder / "model.bin").write_bytes(b"test")
+            (root / "clip/alias.bin").symlink_to(root / "text_encoders/model.bin")
+            (root / "clip/other.bin").write_bytes(b"other")
+            outside = Path(tmp) / "outside.bin"
+            outside.write_bytes(b"outside")
+            (root / "clip/outside.bin").symlink_to(outside)
+            selected = prefetch_reader.resolve_files(root, [
+                ["missing.bin"], ["text_encoders/model.bin", "clip/model.bin"], ["clip/alias.bin"],
+                ["text_encoders/other.bin", "clip/other.bin"], ["clip/outside.bin"],
+            ])
+            self.assertEqual(selected, ["text_encoders/model.bin", "clip/other.bin"])
+
     def test_reader_reads_each_byte_up_to_total_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "models"

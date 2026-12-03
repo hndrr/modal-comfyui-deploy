@@ -123,7 +123,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((self.root / "job.started.json").is_file())
             self.process.start.assert_not_awaited()
             return child
-        with (patch.object(worker_module.prefetch, "_configured_files", return_value=["removed.safetensors"]),
+        with (patch.object(worker_module.prefetch, "_reader_args", return_value=["removed.safetensors"]),
               patch("asyncio.create_subprocess_exec", side_effect=spawn) as reader):
             result = await self.run_job()
         reader.assert_awaited_once()
@@ -133,7 +133,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_warm_gpu_skips_prefetch(self):
         self.process.version = "base"
-        with patch.object(worker_module.prefetch, "_configured_files") as files:
+        with patch.object(worker_module.prefetch, "_reader_args") as files:
             result = await self.run_job()
         files.assert_not_called()
         self.assertEqual(result["status"], "completed")
@@ -216,7 +216,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_cpu_worker_uses_shared_commit_protocol_without_retry_on_failure(self):
         self.generate.side_effect = RuntimeError("CUDA-only custom node")
         with (patch.object(worker_module, "CPU_WORKER", True),
-              patch.object(worker_module.prefetch, "_configured_files") as files):
+              patch.object(worker_module.prefetch, "_reader_args") as files):
             result = await self.run_job()
         files.assert_not_called()
         self.process.start.assert_awaited_once_with("base", cpu=True, isolated_output=True)

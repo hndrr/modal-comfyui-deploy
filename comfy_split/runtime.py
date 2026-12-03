@@ -128,6 +128,7 @@ class ComfyProcess:
         self.version = None
         self.models_revision = None
         self.dependencies = {}
+        self.prefetch_sources = {}
         self.root = Path("/tmp") / ("split-comfy-" + role)
         self.log = Path("/tmp") / ("split-comfy-" + role + ".log")
         self.temp_root = self.root / "temporary"
@@ -226,6 +227,7 @@ class ComfyProcess:
         self.process = None
         self.version = None
         self.dependencies = {}
+        self.prefetch_sources = {}
 
     async def start(self, version, *, cpu=False, manager=False, isolated_output=False):
         output = self.root / "generated" if isolated_output else OUTPUT
@@ -356,6 +358,7 @@ class ComfyProcess:
                                 raise RuntimeError(reason)
                             self.version = version
                             self.dependencies = metadata.get("dependencies", {})
+                            self.prefetch_sources = metadata.get("prefetch_sources", {})
                             print(json.dumps({"event": "comfy_ready", "role": self.role,
                                               "seconds": time.monotonic() - started}), flush=True)
                             return
