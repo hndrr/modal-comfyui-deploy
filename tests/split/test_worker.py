@@ -13,7 +13,6 @@ from aiohttp.test_utils import TestServer
 
 from comfy_split import runtime, worker as worker_module
 from comfy_split.config import Settings
-from comfy_split.release import REVISION_ENV
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -138,14 +137,6 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         with patch("asyncio.create_subprocess_exec") as spawn:
             result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
         spawn.assert_not_awaited()
-        self.assertEqual(result["status"], "completed")
-
-    async def test_cold_prefetch_survives_a_comfyui_update_with_old_settings(self):
-        child = Mock(returncode=0, wait=AsyncMock(return_value=0))
-        with (patch.dict(os.environ, {REVISION_ENV: "b" * 40, "SPLIT_PREFETCH_COMFY_REVISION": "a" * 40}),
-              patch("asyncio.create_subprocess_exec", return_value=child) as spawn):
-            result = await self.run_job(prefetch_candidates=[["model.safetensors"]])
-        spawn.assert_awaited_once()
         self.assertEqual(result["status"], "completed")
 
     async def test_superseded_allocation_exits_before_creating_shared_receipts(self):

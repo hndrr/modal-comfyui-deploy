@@ -196,7 +196,7 @@ SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
 - Bridge は CPU 起動時のカタログから、選択肢が一つのモデルカテゴリに対応する入力と、そのカテゴリの検索先を取得する。同じ形式のカスタムローダーも対象になる。本文・出力名、別ノードの実行結果で決まるモデル名、カテゴリが特定できない選択肢はスキップする。
 - GPU のコールド起動時、Python リーダーが ComfyUI のディレクトリ検索順で各ファイルを探す。上限の 8 GiB はテキストエンコーダーから使い、同じパスは一度だけ読む。ログの `prefetch_selected` の `files` は見つけたファイル数を表す。先読みの完了時刻や総生成時間はファイルの構成によって変わる。
 
-`scripts/modal.sh deploy splitapp.py` で反映する。ComfyUI 本体を更新しても、指定した GPU とノード環境でのコールド生成には先読みが適用される。以前の設定にある `SPLIT_PREFETCH_COMFY_REVISION` は無視される。Manager で新しいノード環境に切り替えた場合は、その環境でも先読みを使うときに `SPLIT_PREFETCH_ENVIRONMENT` を更新する。先読みを無効にするには `SPLIT_PREFETCH_GPUS` を空にして再デプロイする。
+`scripts/modal.sh deploy splitapp.py` で反映する。ComfyUI 本体を更新しても、指定した GPU とノード環境でのコールド生成には先読みが適用される。以前の設定にある `SPLIT_PREFETCH_COMFY_REVISION` は無視される。Manager で新しいノード環境に切り替えた場合や、再デプロイ時の管理ノードの自動更新でノード環境の版が変わった場合は、その環境でも先読みを使うときに `SPLIT_PREFETCH_ENVIRONMENT` を更新する。先読みを無効にするには `SPLIT_PREFETCH_GPUS` を空にして再デプロイする。
 
 先読みはモデル Volume 内の通常ファイルを読み取り専用で開く。設定やファイルの不備は ComfyUI の起動を妨げず、生成の成否は通常のローダーが決める。ワーカーログの `prefetch_finished` でリーダーの終了を確認できる。終了コード 0 は指定範囲の読み取り完了、-15 は起動確認時点での打ち切りを表す。
 
