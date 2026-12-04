@@ -102,6 +102,12 @@ def _is_uuid(value):
         return False
 
 
+async def _disk(lock, function, *args):
+    # The controller reloads the output Volume under the same lock; Modal rejects reloads with open files.
+    async with lock:
+        return await asyncio.to_thread(function, *args)
+
+
 def _stat_output(root, path):
     with regular(root, path) as fd:
         info = os.fstat(fd)
@@ -115,10 +121,10 @@ def _read_chunk(root, path, expected_version, offset, length):
         return os.pread(fd, length, offset)
 
 
-async def _stream_output(root, path, expected_version, size):
+async def _stream_output(root, path, expected_version, size, lock):
     offset = 0
     while offset < size:
-        chunk = await asyncio.to_thread(_read_chunk, root, path, expected_version, offset, min(BLOCK, size - offset))
+        chunk = await _disk(lock, _read_chunk, root, path, expected_version, offset, min(BLOCK, size - offset))
         if not chunk:
             raise OSError("Incomplete saved output")
         offset += len(chunk)
@@ -126,9 +132,12 @@ async def _stream_output(root, path, expected_version, size):
 
 
 async def _read_json(response):
-    raw = await response.content.read(64 * 1024 + 1)
-    if len(raw) > 64 * 1024:
-        return None
+    # StreamReader.read(n) returns what has arrived so far; read until EOF within the limit.
+    raw = bytearray()
+    while chunk := await response.content.read(64 * 1024 + 1 - len(raw)):
+        raw += chunk
+        if len(raw) > 64 * 1024:
+            return None
     try:
         return json.loads(raw)
     except ValueError:
@@ -155,13 +164,13 @@ async def _register(client, config, entry, remix_origin):
     return 400, None, "unknown_field"
 
 
-async def deliver_job(config, output_root, job, *, client=None):
+async def deliver_job(config, output_root, job, lock, *, client=None):
     """Best-effort registration and upload of a completed split job's outputs."""
     if not config or job.get("status") != "completed":
         return 0
     if client is None:
         async with ClientSession(cookie_jar=DummyCookieJar()) as session:
-            return await deliver_job(config, output_root, job, client=session)
+            return await deliver_job(config, output_root, job, lock, client=session)
     prompt_id = job.get("id")
     valid_prompt = _is_uuid(prompt_id)
     delivered = 0
@@ -175,7 +184,7 @@ async def deliver_job(config, output_root, job, *, client=None):
         kind, mime_type = fmt
         output_path = f"{subfolder}/{filename}" if subfolder else filename
         try:
-            file_version, source_etag, size = await asyncio.to_thread(_stat_output, output_root, output_path)
+            file_version, source_etag, size = await _disk(lock, _stat_output, output_root, output_path)
         except OSError as exc:
             log.warning("Auto media delivery skipped unreadable output %s: %s", output_path, exc)
             continue
@@ -218,7 +227,7 @@ async def deliver_job(config, output_root, job, *, client=None):
                     "Content-Length": str(size),
                     "X-Upload-Id": upload_id,
                 },
-                data=_stream_output(output_root, output_path, file_version, size),
+                data=_stream_output(output_root, output_path, file_version, size, lock),
                 allow_redirects=False,
                 timeout=ClientTimeout(total=60),
             ) as put_response:
@@ -231,13 +240,19 @@ async def deliver_job(config, output_root, job, *, client=None):
                             or 300 <= put_response.status < 400 or put_code in STOP_ERROR_CODES):
                         break
                     continue
-                after_version, _, _ = await asyncio.to_thread(_stat_output, output_root, output_path)
+                after_version, _, _ = await _disk(lock, _stat_output, output_root, output_path)
                 if after_version != file_version:
                     log.warning("Auto media delivery source changed after upload for %s (%s)", prompt_id, output_path)
                     continue
                 if isinstance(put_data, dict) and put_data.get("status") == "ready":
                     delivered += 1
         except (ClientError, TimeoutError, OSError) as exc:
-            log.warning("Auto media delivery aborted for %s (%s): %s", prompt_id, output_path, type(exc).__name__)
-            break
+            log.warning("Auto media delivery failed for %s (%s): %s", prompt_id, output_path, type(exc).__name__)
+            # A changed or unreadable source skips only this file; a service or network failure stops the job.
+            try:
+                intact = (await _disk(lock, _stat_output, output_root, output_path))[0] == file_version
+            except OSError:
+                intact = False
+            if intact:
+                break
     return delivered

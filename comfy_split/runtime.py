@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -36,7 +37,7 @@ def output_tag(job_id, at=None):
 
 def published_path(tag, relative):
     """Map a worker-local output path to <YYYY-MM-DD>/<subfolder>/<HHMMSS>_<short_id>_<filename>."""
-    date_dir, prefix = output_tag(tag) if isinstance(tag, str) else tag
+    date_dir, prefix = tag
     relative = Path(relative)
     name = prefix + relative.name
     if len(name.encode()) > 255:
@@ -45,9 +46,12 @@ def published_path(tag, relative):
         if budget < 1:
             suffix = ""
             budget = 255 - len(prefix.encode())
-        stem = relative.stem.encode()[:budget].decode("utf-8", "ignore") or "output"
+        # Keep the tail: ComfyUI's per-batch counter (name_00001_) ends the stem.
+        stem = relative.stem.encode()[-budget:].decode("utf-8", "ignore") or "output"
         name = prefix + stem + suffix
-    base = Path() if len(relative.parts) > 1 and relative.parts[0] == date_dir else Path(date_dir)
+    # A workflow date folder may be UTC (%year%-%month%-%day%) or from queue time; never nest another date.
+    dated = len(relative.parts) > 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", relative.parts[0])
+    base = Path() if dated else Path(date_dir)
     return base / relative.parent / name
 
 
@@ -229,6 +233,10 @@ class ComfyProcess:
                 target = published_path(job_id, subfolder / filename)
                 referenced.add(subfolder / filename)
                 result.update(type="output", subfolder=target.parent.as_posix(), filename=target.name)
+                sibling = result.get("workflow")
+                if isinstance(sibling, str) and sibling and Path(sibling).name == sibling:
+                    # VideoHelperSuite's metadata PNG sits beside the video and is read via the same subfolder.
+                    result["workflow"] = published_path(job_id, subfolder / sibling).name
         return result
 
     @property

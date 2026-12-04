@@ -53,7 +53,15 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
             registered.append(body)
             if body["filename"].endswith("already.png"):
                 return web.json_response({"status": "ready", "media_id": str(uuid.uuid4())})
-            return web.json_response({"status": "upload_required", "media_id": media_id, "upload_id": upload_id})
+            # Split the JSON across chunks: a single StreamReader.read() would only see the first part.
+            payload = json.dumps({"status": "upload_required", "media_id": media_id, "upload_id": upload_id}).encode()
+            response = web.StreamResponse(headers={"Content-Type": "application/json"})
+            await response.prepare(request)
+            await response.write(payload[:10])
+            await asyncio.sleep(0.05)
+            await response.write(payload[10:])
+            await response.write_eof()
+            return response
 
         async def handle_upload(request):
             self.assertEqual(request.headers.get("Authorization"), f"Bearer {TOKEN}")
@@ -95,7 +103,7 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     },
                 }
                 config = media_delivery.DeliveryConfig(str(server.make_url("")).rstrip("/"), "comfy-split", TOKEN)
-                count = await media_delivery.deliver_job(config, root, job)
+                count = await media_delivery.deliver_job(config, root, job, asyncio.Lock())
         self.assertEqual(count, 2)
         self.assertEqual([r["output_path"] for r in registered], [
             "2026-12-04/193000_12345678_new.png",
@@ -130,7 +138,7 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 }
                 config = media_delivery.DeliveryConfig(str(server.make_url("")).rstrip("/"), "comfy-split", TOKEN)
                 with self.assertLogs("comfy_split.media_delivery", level="WARNING"):
-                    count = await media_delivery.deliver_job(config, root, job)
+                    count = await media_delivery.deliver_job(config, root, job, asyncio.Lock())
         self.assertEqual(count, 0)
         self.assertEqual(calls, 1)
 
@@ -139,8 +147,8 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         release = asyncio.Event()
         delivered_jobs = []
 
-        async def fake_deliver(config, output_root, job):
-            delivered_jobs.append((config, output_root, job))
+        async def fake_deliver(config, output_root, job, lock):
+            delivered_jobs.append((config, output_root, job, lock))
             started.set()
             await release.wait()
             return 1
@@ -167,3 +175,4 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(delivered_jobs), 1)
         self.assertEqual(delivered_jobs[0][2]["id"], job["id"])
         self.assertEqual(delivered_jobs[0][2]["status"], "completed")
+        self.assertIs(delivered_jobs[0][3], controller.output_lock)

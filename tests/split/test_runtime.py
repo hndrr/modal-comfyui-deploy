@@ -55,9 +55,15 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 runtime.published_path(tags["first"], Path(date_dir) / "video" / "clip.mp4"),
                 Path(date_dir) / "video" / f"{prefix}clip.mp4",
             )
+            # A workflow date folder from another day (e.g. UTC %year%-%month%-%day%) is not nested either.
+            self.assertEqual(runtime.published_path(tags["first"], Path("2000-01-01/clip.mp4")),
+                             Path("2000-01-01") / f"{prefix}clip.mp4")
             long_target = runtime.published_path(tags["first"], Path("a" * 260 + ".png"))
             self.assertLessEqual(len(long_target.name.encode()), 255)
             self.assertTrue(long_target.name.startswith(prefix) and long_target.name.endswith(".png"))
+            # Truncation keeps ComfyUI's trailing batch counter, so batch outputs stay distinct.
+            batch = {runtime.published_path(tags["first"], Path("あ" * 80 + f"_{i:05}_.png")) for i in (1, 2)}
+            self.assertEqual(len(batch), 2)
 
     async def test_candidate_archive_failure_still_terminates_and_reaps_process(self):
         """Candidate archive errors must still allow forced termination and process reaping."""

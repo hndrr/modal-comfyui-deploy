@@ -58,6 +58,7 @@ class Controller:
         self.model_hash_task = None
         self.delivery_tasks = set()
         self.media_delivery = media_delivery.load_config()
+        self.output_lock = asyncio.Lock()  # Output reloads vs. delivery reads (Modal rejects reloads with open files).
         self.client = None
         self.candidate_relays = {}
         self.gpu_stats_lock = asyncio.Lock()
@@ -489,7 +490,8 @@ class Controller:
                     await hook(record)
                 except Exception:
                     log.warning("Extension cleanup failed for %s", record["id"])
-        await self.volumes["output"].reload.aio()
+        async with self.output_lock:
+            await self.volumes["output"].reload.aio()
         record.update({key: value for key, value in result.items()
                        if key in {"status", "error", "history", "seconds"}})
         record["finished_at"] = time.time()
@@ -509,7 +511,7 @@ class Controller:
 
     async def deliver_outputs(self, job):
         try:
-            await media_delivery.deliver_job(self.media_delivery, Path(storage.MOUNTS["output"]), job)
+            await media_delivery.deliver_job(self.media_delivery, Path(storage.MOUNTS["output"]), job, self.output_lock)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -584,7 +586,8 @@ class Controller:
         await self.revoke_allocation(job)
 
     async def end_legacy(self, result):
-        await self.volumes["output"].reload.aio()
+        async with self.output_lock:
+            await self.volumes["output"].reload.aio()
         await self.volumes["data"].reload.aio()
         for job_id, history in result.get("legacy_history", {}).items():
             if job_id not in self.journal.data["jobs"]:
