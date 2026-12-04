@@ -10,6 +10,9 @@ import sys
 LANES = 4
 CHUNK = 4 << 20
 LIMIT = 8 << 30
+STAGE_LANES = 8
+STAGE_CHUNK = 8 << 20
+STAGE_LIMIT = 24 << 30
 
 
 def resolve_files(root, candidates):
@@ -48,13 +51,16 @@ def _open_model(root, root_fd, name):
         return os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
 
 
-def read_weights(root, names):
+def read_weights(root, names, *, lanes=None, chunk=None, limit=None):
+    lanes = LANES if lanes is None else lanes
+    chunk = CHUNK if chunk is None else chunk
+    limit = LIMIT if limit is None else limit
     root = root.resolve(strict=True)
     with ExitStack() as opened:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         opened.callback(os.close, root_fd)
         files = []
-        remaining = LIMIT
+        remaining = limit
         for name in names:
             if not remaining:
                 break
@@ -69,8 +75,8 @@ def read_weights(root, names):
 
         def read(lane):
             for fd, length in files:
-                for start in range(lane * CHUNK, length, LANES * CHUNK):
-                    end = min(start + CHUNK, length)
+                for start in range(lane * chunk, length, lanes * chunk):
+                    end = min(start + chunk, length)
                     offset = start
                     while offset < end:
                         count = len(os.pread(fd, end - offset, offset))
@@ -78,15 +84,23 @@ def read_weights(root, names):
                             raise EOFError("Model file changed during read")
                         offset += count
 
-        with ThreadPoolExecutor(LANES) as readers:
-            list(readers.map(read, range(LANES)))
+        with ThreadPoolExecutor(lanes) as readers:
+            list(readers.map(read, range(lanes)))
 
 
 if __name__ == "__main__":
     try:
-        root = Path(sys.argv[1])
-        files = resolve_files(root, map(json.loads, sys.argv[2:]))
-        print(json.dumps({"event": "prefetch_selected", "files": len(files)}), flush=True)
-        read_weights(root, map(Path, files))
+        args = sys.argv[1:]
+        stage = bool(args and args[0] == "--stage")
+        if stage:
+            args = args[1:]
+        root = Path(args[0])
+        files = resolve_files(root, map(json.loads, args[1:]))
+        print(json.dumps({"event": "prefetch_selected", "files": len(files), "stage": stage}), flush=True)
+        if stage:
+            limit = min(STAGE_LIMIT, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2)
+            read_weights(root, map(Path, files), lanes=STAGE_LANES, chunk=STAGE_CHUNK, limit=limit)
+        else:
+            read_weights(root, map(Path, files))
     except (OSError, ValueError, EOFError, RuntimeError) as error:
         sys.exit(f"Skipping model prefetch: {type(error).__name__}")

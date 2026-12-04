@@ -108,7 +108,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.volumes = volume_mocks()
         self.process = SimpleNamespace(archive_temp=Mock(), durable_outputs=lambda x, *_: x,
             stage_output_inputs=Mock(), output_snapshot=Mock(return_value={}), publish_outputs=Mock(),
-            url="http://unused.invalid", start=AsyncMock(), stop=AsyncMock(), version=None)
+            url="http://unused.invalid", start=AsyncMock(), stop=AsyncMock(), version=None, has_generated=False)
         self.generate = AsyncMock(return_value={"status": "completed"})
         self.events = SimpleNamespace(put=remote_mock())
         self.enterContext(patch.object(worker_module, "process", self.process))
@@ -150,6 +150,20 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.volumes["models"].reload.aio.assert_awaited_once()
         self.assertEqual(self.process.models_revision, "rev-1")
         self.assertEqual(result["status"], "completed")
+
+    async def test_first_generation_prefetches_non_te_once_then_skips_warm_followup(self):
+        self.process.version, self.process.models_revision = "base", None
+        child = Mock(returncode=0, wait=AsyncMock(return_value=0))
+        candidates = [["text_encoders/te.safetensors"], ["diffusion_models/dit.safetensors"]]
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=child) as spawn:
+            first = await self.run_job(models_revision="rev-1", prefetch_candidates=candidates)
+            second = await self.run_job(models_revision="rev-1", prefetch_candidates=candidates)
+        spawn.assert_awaited_once()
+        self.assertIn("--stage", spawn.await_args.args)
+        self.assertIn(json.dumps(["diffusion_models/dit.safetensors"]), spawn.await_args.args)
+        self.assertNotIn(json.dumps(["text_encoders/te.safetensors"]), spawn.await_args.args)
+        self.assertTrue(self.process.has_generated)
+        self.assertEqual((first["status"], second["status"]), ("completed", "completed"))
 
     async def test_warm_comfy_restarts_after_models_change(self):
         self.process.version, self.process.models_revision = "base", "rev-0"

@@ -29,19 +29,31 @@ def graph_candidates(graph, sources):
     return [list(group) for group in sorted(groups, key=groups.get)]
 
 
-@asynccontextmanager
-async def during_startup(spec, device):
-    reader = None
-    groups = spec.get("prefetch_candidates")
-    if (
-        device and groups
-        and spec["environment"] == os.environ.get("SPLIT_PREFETCH_ENVIRONMENT")
+def _is_text_encoder(group):
+    return any(path.startswith(("clip/", "text_encoders/")) for path in group)
+
+
+def stage_candidates(groups):
+    """Return downstream non-TE weights when a graph also runs a text encoder first."""
+    if not groups or not any(_is_text_encoder(group) for group in groups):
+        return []
+    return [group for group in groups if not _is_text_encoder(group)]
+
+
+def _enabled(spec, device):
+    return (
+        bool(device)
+        and spec.get("environment") == os.environ.get("SPLIT_PREFETCH_ENVIRONMENT")
         and device in (gpu.strip() for gpu in os.getenv("SPLIT_PREFETCH_GPUS", "").split(","))
-    ):
+    )
+
+
+@asynccontextmanager
+async def _run_reader(argv, event):
+    reader = None
+    if argv:
         try:
-            reader = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "comfy_split.prefetch_reader", MOUNTS["models"],
-                *(json.dumps(group) for group in groups))
+            reader = await asyncio.create_subprocess_exec(*argv)
         except OSError as error:
             print(f"Skipping model prefetch: {type(error).__name__}", flush=True)
     try:
@@ -52,4 +64,28 @@ async def during_startup(spec, device):
                 with suppress(ProcessLookupError):
                     reader.terminate()
             status = await reader.wait()
-            print(json.dumps({"event": "prefetch_finished", "returncode": status}), flush=True)
+            print(json.dumps({"event": event, "returncode": status}), flush=True)
+
+
+@asynccontextmanager
+async def during_startup(spec, device):
+    groups = spec.get("prefetch_candidates")
+    argv = (
+        [sys.executable, "-m", "comfy_split.prefetch_reader", MOUNTS["models"],
+         *(json.dumps(group) for group in groups)]
+        if groups and _enabled(spec, device) else None
+    )
+    async with _run_reader(argv, "prefetch_finished"):
+        yield
+
+
+@asynccontextmanager
+async def during_generation(spec, device):
+    groups = stage_candidates(spec.get("prefetch_candidates"))
+    argv = (
+        [sys.executable, "-m", "comfy_split.prefetch_reader", "--stage", MOUNTS["models"],
+         *(json.dumps(group) for group in groups)]
+        if groups and _enabled(spec, device) else None
+    )
+    async with _run_reader(argv, "stage_prefetch_finished"):
+        yield

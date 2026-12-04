@@ -203,10 +203,13 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
             elif spec["operation"] == "legacy":
                 result = await legacy(spec, client, control, emit)
             else:
+                stage_gpu = device if not CPU_WORKER and not process.has_generated else None
                 await asyncio.to_thread(process.stage_output_inputs, spec["body"]["prompt"])
                 before = await asyncio.to_thread(process.output_snapshot)
-                result = await asyncio.wait_for(generate_with_extensions(spec, client, control, emit),
-                    timeout=int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800")))
+                async with prefetch.during_generation(spec, stage_gpu):
+                    result = await asyncio.wait_for(generate_with_extensions(spec, client, control, emit),
+                        timeout=int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800")))
+                process.has_generated = True
                 if result.get("history"):
                     history = result["history"]
                     history["outputs"] = process.durable_outputs(history.get("outputs", {}), session_id, referenced)
