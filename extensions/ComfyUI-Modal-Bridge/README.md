@@ -8,7 +8,8 @@
 - `/_split/jobs`: 外部キューのスナップショットをComfyUIのジョブ形式に変換する。
   ComfyUIのキューは参照・変更しない。`comfy_execution.jobs` の読み取り用整形関数に依存する。
   上流がこの関数を変更した場合、対応箇所は `jobs.py` に限定される。
-- `/_split/restore`: CPU Snapshotの復元時に空のキューとCPUガードを確認し、モデル一覧のキャッシュと乱数状態を更新する。
+- `/_split/restore`: CPU/GPU Snapshotの復元時に空のキューとCPUガードを確認し、モデル一覧のキャッシュと乱数状態を更新する。
+- `/_split/warmup`: GPU Memory Snapshotの作成前に、モデル重みを読み込まず極小ダミーテンソルでCUDA・cuBLAS・カーネル群を初期化する（`SPLIT_CPU=1` では拒否）。
 - `cpu_guard.py`: UI・候補環境の `SPLIT_CPU=1` のプロセスだけ、`PromptQueue.put` を拒否する。
   カスタムノードがHTTPを経由せず直接投入するケースを防ぐために残した唯一の実行時上書き。
   キューの読み取り・履歴・起動スレッド・一時ファイル削除は変更しない。

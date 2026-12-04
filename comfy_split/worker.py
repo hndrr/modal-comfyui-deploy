@@ -46,8 +46,20 @@ async def preload(volumes):
         print(json.dumps({"event": "gpu_snapshot_skipped", "error": str(error)[-500:]}), flush=True)
         await process.stop()
         return
+    warmup_seconds = None
+    try:
+        # Initialize CUDA/cuBLAS and kernel libraries with tiny zero-weight tensors
+        # so restored containers skip the first-op cold-init stall without caching weights.
+        async with ClientSession(timeout=ClientTimeout(total=120)) as client:
+            async with client.post(process.url + "/_split/warmup") as response:
+                response.raise_for_status()
+                payload = await response.json()
+                warmup_seconds = payload.get("seconds")
+    except Exception as error:
+        print(json.dumps({"event": "gpu_snapshot_warmup_skipped", "error": str(error)[-500:]}), flush=True)
     print(json.dumps({"event": "gpu_snapshot_prepared", "environment": version,
-                      "seconds": time.monotonic() - started}), flush=True)
+                      "seconds": time.monotonic() - started,
+                      "warmup_seconds": warmup_seconds}), flush=True)
 
 
 async def restored():

@@ -183,6 +183,52 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((pin["deployment"], pin["environment"]), ("deploy-1", "base"))
         self.volumes["environment"].commit.aio.assert_awaited_once()
 
+    async def test_preload_warms_gpu_and_keeps_snapshot_if_warmup_fails(self):
+        pins = self.root / "environments"
+        calls = []
+        async def warmup_handler(request):
+            calls.append(request.path)
+            if len(calls) == 1:
+                return web.json_response({"seconds": 15.2})
+            return web.Response(status=500, text="warmup error")
+        app = web.Application()
+        app.router.add_post("/_split/warmup", warmup_handler)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            self.process.url = str(server.make_url("/"))[:-1]
+            with (patch.object(worker_module, "selected_environment", return_value="base"),
+                  patch.object(worker_module, "ENVIRONMENTS", pins),
+                  patch.dict(os.environ, {worker_module.DEPLOYMENT_ENV: "deploy-1"})):
+                await worker_module.preload(self.volumes)
+                await worker_module.preload(self.volumes)
+        finally:
+            await server.close()
+        self.assertEqual(calls, ["/_split/warmup", "/_split/warmup"])
+        self.process.stop.assert_not_awaited()
+
+    async def test_bridge_warmup_guards_cpu_and_busy_queue(self):
+        import sys
+        from importlib import import_module
+
+        with patch.dict(os.environ, {"SPLIT_INTEGRATION": "0"}):
+            warmup_mod = import_module("extensions.ComfyUI-Modal-Bridge.warmup")
+
+        fake_queue = SimpleNamespace(get_current_queue=Mock(return_value=([], [])))
+        fake_server = SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=fake_queue)))
+        fake_torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+        with patch.dict(sys.modules, {"server": fake_server, "torch": fake_torch}):
+            with patch.dict(os.environ, {"SPLIT_CPU": "1"}):
+                with self.assertRaises(web.HTTPForbidden):
+                    await warmup_mod.warmup(None)
+            with patch.dict(os.environ, {"SPLIT_CPU": "0"}):
+                fake_queue.get_current_queue.return_value = ([["running"]], [])
+                with self.assertRaises(web.HTTPConflict):
+                    await warmup_mod.warmup(None)
+                fake_queue.get_current_queue.return_value = ([], [])
+                response = await warmup_mod.warmup(None)
+        self.assertEqual(json.loads(response.text), {"skipped": "no_cuda"})
+
     async def test_restored_containers_get_their_own_receipt_and_temp_identifiers(self):
         self.process.temp_namespace = "captured"
         with patch.object(worker_module, "WORKER_ID", "captured"):
