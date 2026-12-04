@@ -55,6 +55,7 @@ async def restored():
     global WORKER_ID
     WORKER_ID = uuid.uuid4().hex
     process.temp_namespace = uuid.uuid4().hex
+    process.has_generated = False
     if process.version is None:
         return
     try:
@@ -179,10 +180,13 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
             elif spec["operation"] == "legacy":
                 result = await legacy(spec, client, control, emit)
             else:
+                stage_gpu = device if not CPU_WORKER and not getattr(process, "has_generated", False) else None
                 await asyncio.to_thread(process.stage_output_inputs, spec["body"]["prompt"])
                 before = await asyncio.to_thread(process.output_snapshot)
-                result = await asyncio.wait_for(generate_with_extensions(spec, client, control, emit),
-                    timeout=int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800")))
+                async with prefetch.during_generation(spec, stage_gpu):
+                    result = await asyncio.wait_for(generate_with_extensions(spec, client, control, emit),
+                        timeout=int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800")))
+                process.has_generated = True
                 if result.get("history"):
                     history = result["history"]
                     history["outputs"] = process.durable_outputs(history.get("outputs", {}), session_id, referenced)

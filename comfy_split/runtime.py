@@ -127,6 +127,7 @@ class ComfyProcess:
         self.process = None
         self.version = None
         self.models_revision = None
+        self.has_generated = False
         self.dependencies = {}
         self.prefetch_sources = {}
         self.root = Path("/tmp") / ("split-comfy-" + role)
@@ -226,6 +227,7 @@ class ComfyProcess:
                 await self.process.wait()
         self.process = None
         self.version = None
+        self.has_generated = False
         self.dependencies = {}
         self.prefetch_sources = {}
 

@@ -202,7 +202,9 @@ SPLIT_PREFETCH_ENVIRONMENT=<検証したノード環境の版>
 
 ### GPU Memory Snapshot との関係
 
-セッション GPU のワーカーは、ComfyUI を起動した状態を GPU Memory Snapshot から復元します（[仕組み](split-internals.md#gpu-memory-snapshotによるコールド生成の短縮)）。先読みは ComfyUI の起動と重ねて読む方式なので、ジョブの前に ComfyUI が起動している場合は実行しません。Snapshot を作る起動でも、事前の起動で ComfyUI が起動済みのため、先読みは実行しません。事前の起動を省略または失敗した起動、ノード環境が Snapshot と異なり ComfyUI を再起動する起動、Snapshot を使わない L4・L40S のプールでは、これまでどおり先読みを使います。
+セッション GPU のワーカーは、ComfyUI を起動した状態を GPU Memory Snapshot から復元します（[仕組み](split-internals.md#gpu-memory-snapshotによるコールド生成の短縮)）。起動時の先読みは ComfyUI の起動と重ねて読む方式なので、ジョブの前に ComfyUI が起動している場合は実行しません。Snapshot を作る起動でも、事前の起動で ComfyUI が起動済みのため、起動時の先読みは実行しません。事前の起動を省略または失敗した起動、ノード環境が Snapshot と異なり ComfyUI を再起動する起動、Snapshot を使わない L4・L40S のプールでは、これまでどおり起動時の先読みを使います。
+
+一方、設定対象（`SPLIT_PREFETCH_GPUS`・`SPLIT_PREFETCH_ENVIRONMENT`）に一致し、実行グラフにテキストエンコーダーと後段の重み（DiT・LoRA・VAE など）の両方が含まれる場合は、コンテナの初回生成時にテキストエンコーダーの実行と並行して後段の重みをページキャッシュへ先読みします（8スレッド・8 MiB 単位・最大 24 GiB、ホストメモリの半分を上限）。同一コンテナの 2 件目以降の生成では先読みを行いません。ワーカーログの `stage_prefetch_finished` で終了を確認できます。
 
 コールド生成の効果を比べるときは、デプロイ後に Snapshot が作られるまでの起動を除いてください。`scripts/benchmark_split_generation.py --cold-only` で GPU 0 台からの生成を繰り返し、ワーカーログの `gpu_ready` で ComfyUI の準備時間を確認します。
 

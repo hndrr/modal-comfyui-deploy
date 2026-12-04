@@ -76,6 +76,38 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
             async with prefetch.during_startup({"environment": "env-test"}, "RTX-PRO-6000"):
                 spawn.assert_not_awaited()
 
+    async def test_stage_prefetch_runs_non_te_only_when_te_precedes_it(self):
+        child = Mock(returncode=None, wait=AsyncMock(return_value=-15))
+        spec = {
+            "environment": "env-test",
+            "prefetch_candidates": [
+                ["text_encoders/te.safetensors", "clip/te.safetensors"],
+                ["diffusion_models/dit.safetensors"],
+                ["vae/vae.safetensors"],
+            ],
+        }
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=child) as spawn:
+            with self.assertRaisesRegex(RuntimeError, "generation interrupted"):
+                async with prefetch.during_generation(spec, "RTX-PRO-6000"):
+                    spawn.assert_awaited_once_with(
+                        sys.executable, "-m", "comfy_split.prefetch_reader", "--stage", str(self.root),
+                        json.dumps(["diffusion_models/dit.safetensors"]),
+                        json.dumps(["vae/vae.safetensors"]),
+                    )
+                    raise RuntimeError("generation interrupted")
+        child.terminate.assert_called_once()
+        child.wait.assert_awaited_once()
+
+        with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as spawn:
+            for candidates in (
+                [["diffusion_models/dit.safetensors"]],
+                [["text_encoders/te.safetensors"]],
+                [],
+            ):
+                async with prefetch.during_generation({"environment": "env-test", "prefetch_candidates": candidates}, "RTX-PRO-6000"):
+                    pass
+            spawn.assert_not_awaited()
+
 
 class PrefetchReaderTests(unittest.TestCase):
     def test_automatic_lookup_uses_loader_order_and_skips_unavailable_weights(self):
