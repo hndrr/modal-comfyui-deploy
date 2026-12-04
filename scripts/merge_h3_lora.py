@@ -199,6 +199,8 @@ def merge_and_quantize_remote(
     loras_dir = Path("/models/loras")
     base_path = _resolve_under(diffusion_dir, base_rel, "--base")
     output_path = _resolve_under(diffusion_dir, output_rel, "--output")
+    if output_path == base_path:
+        raise ValueError("--output must resolve to a different file than --base")
     lora_path = _resolve_under(loras_dir, lora_rel, "--lora") if lora_rel else None
 
     if not base_path.is_file():
@@ -211,7 +213,7 @@ def merge_and_quantize_remote(
         raise FileExistsError(f"Output already exists (pass --overwrite to replace): diffusion_models/{output_rel}")
 
     lora_sd = load_file(str(lora_path), device="cpu") if lora_path is not None else {}
-    lora_layers = parse_lora_layers(lora_sd.keys()) if lora_sd else {}
+    lora_layers = parse_lora_layers(lora_sd.keys()) if lora_path is not None else {}
 
     cq_i8 = torch.tensor(
         list(json.dumps({"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": CONVROT_GROUPSIZE}).encode("utf-8")),

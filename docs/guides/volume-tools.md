@@ -72,7 +72,7 @@ uv run python scripts/move_volume_file.py \
 
 主なオプション:
 
-- `--mode`: `int8_convrot`（既定、全ブロック線形層を INT8 ConvRot 量子化）または `hybrid_nvfp4_no_fc2`（中間ブロックの `fc1`・`qkv_proj`・`out_proj` を Blackwell 向け NVFP4、先頭/末尾 2 ブロックと全 `mlp.fc2` を INT8 ConvRot に残す混在量子化）
+- `--mode`: `int8_convrot`（既定、`blocks.<N>` 配下の `attn.qkv_proj`・`attn.out_proj`・`mlp.fc1`・`mlp.fc2` の 4 投影層を INT8 ConvRot 量子化）または `hybrid_nvfp4_no_fc2`（中間ブロックの `attn.qkv_proj`・`attn.out_proj`・`mlp.fc1` を Blackwell 向け NVFP4、先頭/末尾 2 ブロックと全 `mlp.fc2` を INT8 ConvRot に残す混在量子化）。これら以外の層（`token_refiner` や `adaln_proj` 等）は量子化せず元の dtype のまま保存する
 - `--lora`: 省略可能（省略時はベース重みの量子化のみ実行）
 - `--strength`: LoRA の適用強度（既定 `1.0`）
 - `--overwrite`: 出力先ファイルが既に存在する場合に上書きする
