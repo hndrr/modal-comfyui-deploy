@@ -40,7 +40,7 @@ class MergeH3LoraValidationTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 merge_h3_lora.validate_args(**kwargs)
 
-    def test_parse_lora_layers_supports_diffusers_and_kohya_keys_and_rejects_unsupported(self):
+    def test_parse_lora_layers_supports_dot_separated_ab_and_down_up_keys_and_rejects_unsupported(self):
         parsed_ab = merge_h3_lora.parse_lora_layers([
             "diffusion_model.blocks.0.mlp.fc1.lora_A.weight",
             "diffusion_model.blocks.0.mlp.fc1.lora_B.weight",
@@ -113,8 +113,9 @@ class MergeH3LoraValidationTests(unittest.TestCase):
 
     def test_plan_rejects_already_quantized_base_and_unmatched_lora(self):
         keys = _sample_base_keys(num_blocks=6)
-        with self.assertRaisesRegex(ValueError, "already quantized"):
-            merge_h3_lora.plan_layer_quantization([*keys, "blocks.0.mlp.fc1.comfy_quant"], "int8_convrot")
+        for suffix in (".comfy_quant", ".scale_weight", ".weight_scale"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "already quantized"):
+                merge_h3_lora.plan_layer_quantization([*keys, f"blocks.0.mlp.fc1{suffix}"], "int8_convrot")
 
         unmatched_lora = merge_h3_lora.parse_lora_layers([
             "diffusion_model.blocks.99.mlp.fc1.lora_A.weight",

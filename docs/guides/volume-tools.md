@@ -79,6 +79,7 @@ uv run python scripts/move_volume_file.py \
 
 注意点:
 
-- `--base` と `--output` は `/models/diffusion_models/` からの、`--lora` は `/models/loras/` からの相対パス（`.safetensors`）で指定する（`..` や絶対パス、同一ファイル上書きは拒否）
-- `--base` には量子化済み（`.comfy_quant` を含む）ファイルではなく、浮動小数点（BF16 等）のベース重みを指定する
+- `--base` と `--output` は `/models/diffusion_models/` からの、`--lora` は `/models/loras/` からの相対パス（`.safetensors`）で指定する（`..` や絶対パス、シンボリックリンク経由を含む同一ファイル上書きは拒否）
+- `--base` には量子化済み（`.comfy_quant`・`.scale_weight`・FP8 等）ではなく、BF16 / FP16 / FP32 のベース重みを指定する
+- `--lora` はドット区切りの `lora_A`/`lora_B` または `lora_down`/`lora_up` 形式（`diffusion_model.` プレフィックス有無に対応）を受け付ける。アンダースコア連結（`lora_unet_...`）や DoRA 等の非対応形式はエラーで停止する
 - 1 回の変換で Modal GPU（`RTX-PRO-6000`）が短時間起動し、出力サイズ分の Volume 容量を消費する

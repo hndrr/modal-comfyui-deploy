@@ -22,13 +22,10 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 import modal
 
-from comfy_split.storage import VOLUME_NAMES
-
 APP_NAME = "comfyui-h3-lora-merge"
+MODEL_VOLUME_NAME = "comfy-model"
 COMFY_KITCHEN_VERSION = "0.2.42"
 CONVROT_GROUPSIZE = 256
 MODES = ("int8_convrot", "hybrid_nvfp4_no_fc2")
@@ -42,6 +39,7 @@ _LORA_KEY_RE = re.compile(
 )
 
 if modal.is_local():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from comfyapp import torch_image
 
     image = torch_image.run_commands(
@@ -51,7 +49,7 @@ else:
     image = None
 
 app = modal.App(APP_NAME)
-model_volume = modal.Volume.from_name(VOLUME_NAMES["models"])
+model_volume = modal.Volume.from_name(MODEL_VOLUME_NAME)
 
 
 def validate_relative_safetensors(raw: str, label: str) -> str:
@@ -62,7 +60,7 @@ def validate_relative_safetensors(raw: str, label: str) -> str:
     if "\\" in cleaned:
         raise ValueError(f"{label} must use POSIX forward slashes")
     path = PurePosixPath(cleaned)
-    if path.is_absolute() or ".." in path.parts or "." in path.parts:
+    if path.is_absolute() or ".." in path.parts:
         raise ValueError(f"{label} must be a relative path without parent traversal")
     if path.suffix != ".safetensors":
         raise ValueError(f"{label} must end with .safetensors")
@@ -124,11 +122,8 @@ def plan_layer_quantization(
     lora_layers: dict[str, tuple[str, str, str | None]] | None = None,
 ) -> dict[str, str]:
     """Validate base/LoRA key compatibility and assign per-layer quantization format."""
-    if mode not in MODES:
-        raise ValueError(f"Unsupported quantization mode: {mode}")
-
-    if any(k.endswith(".comfy_quant") for k in base_keys):
-        raise ValueError("Base checkpoint is already quantized; provide a floating-point (e.g. BF16) checkpoint")
+    if any(k.endswith((".comfy_quant", ".scale_weight", ".weight_scale")) for k in base_keys):
+        raise ValueError("Base checkpoint is already quantized; provide a BF16/FP16/FP32 checkpoint")
 
     bare_weight_prefixes = set()
     block_linears: list[tuple[str, int, str]] = []
@@ -242,8 +237,8 @@ def merge_and_quantize_remote(
                 out_sd[key] = tensor.contiguous()
                 continue
 
-            if not tensor.is_floating_point():
-                raise ValueError(f"Expected floating-point weight for {key}, got {tensor.dtype}")
+            if tensor.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+                raise ValueError(f"Expected BF16/FP16/FP32 weight for {key}, got {tensor.dtype}")
             if tensor.ndim != 2:
                 raise ValueError(f"Expected 2D weight for {key}, got shape {tuple(tensor.shape)}")
 
