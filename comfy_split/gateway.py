@@ -22,7 +22,7 @@ from comfy_split.extensions import load_extensions, check_requirements, reserved
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import gpu, job_progress, manager_queue, mcp_policy, model_files, prefetch, workflow_scan
+from comfy_split import gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, workflow_scan
 from comfy_split.job_progress import waiting_for_gpu
 from comfy_split.state import ACTIVE, Journal, job_history, write_json
 
@@ -56,6 +56,9 @@ class Controller:
         self.apply_task = None
         self.prepare_task = None
         self.model_hash_task = None
+        self.delivery_tasks = set()
+        self.media_delivery = media_delivery.load_config()
+        self.output_lock = asyncio.Lock()  # Output reloads vs. delivery reads (Modal rejects reloads with open files).
         self.client = None
         self.candidate_relays = {}
         self.gpu_stats_lock = asyncio.Lock()
@@ -132,7 +135,7 @@ class Controller:
     def background_work(self):
         """Report work that must keep the CPU alive, including candidate preparation."""
         data = self.journal.data
-        return bool(self.prepare_task or self.model_hash_task or data["session"] or any(
+        return bool(self.prepare_task or self.model_hash_task or self.delivery_tasks or data["session"] or any(
             job["status"] in {"queued", "dispatching", "running"}
             for job in data["jobs"].values()) or
             (data["candidate"] and data["candidate"]["status"] in {"creating", "validating"}))
@@ -310,7 +313,7 @@ class Controller:
         for extension in self.plugins:
             await extension.close()
         await self.close_candidate_relays()
-        for task in (self.task, self.apply_task, self.prepare_task):
+        for task in (self.task, self.apply_task, self.prepare_task, *list(self.delivery_tasks)):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -487,7 +490,8 @@ class Controller:
                     await hook(record)
                 except Exception:
                     log.warning("Extension cleanup failed for %s", record["id"])
-        await self.volumes["output"].reload.aio()
+        async with self.output_lock:
+            await self.volumes["output"].reload.aio()
         record.update({key: value for key, value in result.items()
                        if key in {"status", "error", "history", "seconds"}})
         record["finished_at"] = time.time()
@@ -499,6 +503,19 @@ class Controller:
         for notification in job_progress.finished_events(record, deferred):
             await self.broadcast(notification, record.get("body", {}).get("client_id"))
         await self.status()
+        if record["status"] == "completed" and self.media_delivery:
+            snapshot = {"id": record["id"], "status": record["status"], "history": record.get("history")}
+            task = asyncio.create_task(self.deliver_outputs(snapshot))
+            self.delivery_tasks.add(task)
+            task.add_done_callback(self.delivery_tasks.discard)
+
+    async def deliver_outputs(self, job):
+        try:
+            await media_delivery.deliver_job(self.media_delivery, Path(storage.MOUNTS["output"]), job, self.output_lock)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("Auto media delivery failed for %s", job.get("id"), exc_info=True)
 
     async def dispatch(self):
         while True:
@@ -569,7 +586,8 @@ class Controller:
         await self.revoke_allocation(job)
 
     async def end_legacy(self, result):
-        await self.volumes["output"].reload.aio()
+        async with self.output_lock:
+            await self.volumes["output"].reload.aio()
         await self.volumes["data"].reload.aio()
         for job_id, history in result.get("legacy_history", {}).items():
             if job_id not in self.journal.data["jobs"]:

@@ -71,6 +71,10 @@ def version(info):
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def etag(info):
+    return '"' + "-".join(str(v) for v in version(info)) + '"'
+
+
 def read_json(root, name):
     with regular(root, name) as fd:
         with os.fdopen(os.dup(fd), "rb") as stream:
@@ -303,16 +307,16 @@ class MediaServer:
                 await self.refresh()
                 info = await self.disk(file_info)
             original = version(info)
-            etag = ('"' + "-".join(str(v) for v in original) + '"').encode()
+            file_etag = etag(info).encode()
             response_headers = [(b"content-type", fmt[1].encode()), (b"accept-ranges", b"bytes"),
-                (b"etag", etag), (b"cache-control", b"private, no-store"),
+                (b"etag", file_etag), (b"cache-control", b"private, no-store"),
                 (b"x-content-type-options", b"nosniff"),
                 (b"content-security-policy", b"default-src 'none'; sandbox")]
-            if headers.get(b"if-none-match") in (etag, b"*"):
+            if headers.get(b"if-none-match") in (file_etag, b"*"):
                 await send({"type": "http.response.start", "status": 304, "headers": response_headers})
                 return await send({"type": "http.response.body", "body": b""})
             requested = headers.get(b"range", b"").decode()
-            if headers.get(b"if-range", etag) != etag:
+            if headers.get(b"if-range", file_etag) != file_etag:
                 requested = ""
             try:
                 start, end, status = byte_range(requested, info.st_size)

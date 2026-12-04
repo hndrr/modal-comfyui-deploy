@@ -2,9 +2,12 @@
 
 import asyncio
 import configparser
+import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -23,6 +26,40 @@ from comfy_split.storage import ENVIRONMENTS, MOUNTS, TEMP_ARCHIVE, USER
 
 TEMPLATE = Path("/opt/comfy-template")
 OUTPUT = Path(MOUNTS["output"])
+JST = timezone(timedelta(hours=9))
+
+
+def output_tag(job_id, at=None):
+    """Build a per-job (date_dir, filename_prefix) pair for collision-free flat outputs."""
+    moment = datetime.fromtimestamp(time.time() if at is None else at, tz=JST)
+    short_id = "".join(c for c in str(job_id) if c.isalnum())[:8] or "job"
+    return moment.strftime("%Y-%m-%d"), f"{moment.strftime('%H%M%S')}_{short_id}_"
+
+
+def published_path(tag, relative, taken=()):
+    """Map a worker-local output path to <YYYY-MM-DD>/<subfolder>/<HHMMSS>_<short_id>_<filename>."""
+    date_dir, prefix = tag
+    relative = Path(relative)
+    # Reuse a workflow date folder (%date%, or UTC %year%-%month%-%day%) instead of nesting another date.
+    dated = len(relative.parts) > 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", relative.parts[0])
+    folder = (Path() if dated else Path(date_dir)) / relative.parent
+    # ComfyUI counts per folder, so x_00001_.png and <date>/x_00001_.png can meet here: the later
+    # source in this job gets a digest of its own path.
+    digest = hashlib.sha1(relative.as_posix().encode()).hexdigest()[:6]
+    for name_prefix in (prefix, f"{prefix}{digest}_"):
+        name = name_prefix + relative.name
+        if len(name.encode()) > 255:
+            suffix = relative.suffix
+            budget = 255 - len(name_prefix.encode()) - len(suffix.encode())
+            if budget < len("output"):  # leave room for the fallback stem below
+                suffix = ""
+                budget = 255 - len(name_prefix.encode())
+            # Keep the tail: ComfyUI's per-batch counter (name_00001_) ends the stem.
+            stem = relative.stem.encode()[-budget:].decode("utf-8", "ignore") or "output"
+            name = name_prefix + stem + suffix
+        if folder / name not in taken:
+            break
+    return folder / name
 
 
 def identifier(value):
@@ -176,11 +213,13 @@ class ComfyProcess:
 
     def publish_outputs(self, job_id, before, referenced):
         after = self.output_snapshot()
-        files = referenced | {name for name, stamp in after.items() if before.get(name) != stamp}
-        for name in files:
+        targets = dict(referenced)
+        for name in sorted(name for name, stamp in after.items() if before.get(name) != stamp and name not in targets):
+            targets[name] = published_path(job_id, name, targets.values())
+        for name, target in targets.items():
             if name not in after:
                 raise ValueError(f"Missing generated output: {name}")
-            destination = OUTPUT / "jobs" / job_id / name
+            destination = OUTPUT / target
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.output_directory / name, destination)
 
@@ -198,10 +237,23 @@ class ComfyProcess:
                 raise ValueError("Invalid output path")
             if kind == "temp":
                 folder = Path(".split-temp") / self.temp_namespace
+                result.update(type="output", subfolder=(folder / subfolder).as_posix())
             else:
-                folder = Path("jobs") / job_id
-                referenced.add(subfolder / filename)
-            result.update(type="output", subfolder=(folder / subfolder).as_posix())
+                # One published name per worker-local file, shared by events, history and publication.
+                source = subfolder / filename
+                target = referenced.get(source) or published_path(job_id, source, referenced.values())
+                referenced[source] = target
+                result.update(type="output", subfolder=target.parent.as_posix(), filename=target.name)
+                sibling = result.get("workflow")
+                if isinstance(sibling, str) and Path(sibling).name == sibling and sibling not in {"", ".", ".."}:
+                    # VideoHelperSuite's metadata PNG sits beside the video and is read via the same subfolder.
+                    source = subfolder / sibling
+                    target = referenced.get(source) or published_path(job_id, source, referenced.values())
+                    result["workflow"] = target.name
+                    local = self.output_directory / source
+                    # A cached node reuses the earlier PNG; VHS also names one it did not save.
+                    if local.is_file() and not local.is_symlink():
+                        referenced[source] = target
         return result
 
     @property
@@ -317,6 +369,8 @@ class ComfyProcess:
         environment = dict(os.environ)
         environment.pop(node_packs.TOKEN_ENV, None)
         environment.pop("COMFY_API_KEY", None)
+        environment.pop("MEDIA_DELIVERY", None)
+        environment.pop("MEDIA_DELIVERY_API_ORIGIN", None)
         # Custom nodes, including unreviewed candidate packs, must not bypass the gateway boundary.
         environment.pop(GATEWAY_TOKEN_ENV, None)
         # CPU device selection and UI/candidate execution prohibition are separate.

@@ -22,7 +22,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             shared = runtime.OUTPUT
             shared.mkdir()
             (shared / "previous.png").write_bytes(b"previous")
-            for job, content in (("first", b"A"), ("second", b"B")):
+            tags = {}
+            for job, content, ts in (("first", b"A", 1796374800), ("second", b"B", 1796374800)):
+                tag = runtime.output_tag(job, at=ts)
+                tags[job] = tag
                 process = runtime.ComfyProcess("gpu", 8188)
                 process.output_directory = Path(tmp) / job
                 process.output_directory.mkdir()
@@ -33,16 +36,60 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 (folder / "same.png").write_bytes(content)
                 (folder / "sidecar.txt").write_text(job)
                 native = {"type": "output", "filename": "same.png", "subfolder": "nested"}
-                refs = set()
-                output = process.durable_outputs(native, job, refs)
-                process.publish_outputs(job, before, refs)
+                refs = {}
+                output = process.durable_outputs(native, tag, refs)
+                process.publish_outputs(tag, before, refs)
+                self.assertEqual(output["subfolder"], f"{tag[0]}/nested")
+                self.assertEqual(output["filename"], f"{tag[1]}same.png")
                 self.assertEqual((shared / output["subfolder"] / output["filename"]).read_bytes(), content)
-                self.assertFalse((shared / "jobs" / job / "previous.png").exists())
-            process.publish_outputs("cached", process.output_snapshot(), refs)
-            self.assertEqual((shared / "jobs/cached/nested/same.png").read_bytes(), b"B")
-            self.assertFalse((shared / "jobs/cached/nested/sidecar.txt").exists())
-            self.assertEqual((shared / "jobs/first/nested/same.png").read_bytes(), b"A")
-            self.assertEqual((shared / "jobs/second/nested/sidecar.txt").read_text(), "second")
+                self.assertFalse((shared / tag[0] / f"{tag[1]}previous.png").exists())
+            cached_tag, cached_refs = runtime.output_tag("cached", at=1796374801), {}
+            process.durable_outputs(native, cached_tag, cached_refs)
+            process.publish_outputs(cached_tag, process.output_snapshot(), cached_refs)
+            self.assertEqual((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}same.png").read_bytes(), b"B")
+            self.assertFalse((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}sidecar.txt").exists())
+            self.assertEqual((shared / tags["first"][0] / "nested" / f"{tags['first'][1]}same.png").read_bytes(), b"A")
+            self.assertEqual((shared / tags["second"][0] / "nested" / f"{tags['second'][1]}sidecar.txt").read_text(), "second")
+            # A cached VideoHelperSuite node reuses its earlier video and metadata PNG; both are published.
+            (folder / "clip.mp4").write_bytes(b"video")
+            (folder / "clip.png").write_bytes(b"meta")
+            vhs_tag, vhs_refs = runtime.output_tag("vhs", at=1796374802), {}
+            vhs = process.durable_outputs({"type": "output", "subfolder": "nested", "filename": "clip.mp4",
+                                           "workflow": "clip.png"}, vhs_tag, vhs_refs)
+            # VHS names a metadata PNG even when it saved none; that must not fail publication.
+            process.durable_outputs({"type": "output", "subfolder": "nested", "filename": "clip.mp4",
+                                     "workflow": "unsaved.png"}, vhs_tag, vhs_refs)
+            process.publish_outputs(vhs_tag, process.output_snapshot(), vhs_refs)
+            self.assertEqual((shared / vhs["subfolder"] / vhs["workflow"]).read_bytes(), b"meta")
+            # ComfyUI counts per folder, so a root save and a %date% save share a name: both survive,
+            # in one date folder, and the later one carries a digest.
+            same_tag, same_refs = runtime.output_tag("same", at=1796374803), {}
+            date_dir, prefix = same_tag
+            (process.output_directory / date_dir).mkdir()
+            before = process.output_snapshot()
+            (process.output_directory / "ComfyUI_00001_.png").write_bytes(b"root")
+            (process.output_directory / date_dir / "ComfyUI_00001_.png").write_bytes(b"dated")
+            saved = [process.durable_outputs({"type": "output", "subfolder": sub, "filename": "ComfyUI_00001_.png"},
+                                             same_tag, same_refs) for sub in ("", date_dir)]
+            process.publish_outputs(same_tag, before, same_refs)
+            self.assertEqual([s["subfolder"] for s in saved], [date_dir, date_dir])
+            self.assertEqual(saved[0]["filename"], f"{prefix}ComfyUI_00001_.png")
+            self.assertRegex(saved[1]["filename"], rf"^{prefix}[0-9a-f]{{6}}_ComfyUI_00001_\.png$")
+            self.assertEqual([(shared / date_dir / s["filename"]).read_bytes() for s in saved], [b"root", b"dated"])
+            # A workflow date folder from another day (e.g. UTC %year%-%month%-%day%) is reused, not nested.
+            self.assertEqual(runtime.published_path(same_tag, Path("2000-01-01/clip.mp4")),
+                             Path("2000-01-01") / f"{prefix}clip.mp4")
+            prefix = tags["first"][1]
+            long_target = runtime.published_path(tags["first"], Path("a" * 260 + ".png"))
+            self.assertLessEqual(len(long_target.name.encode()), 255)
+            # An extension that leaves no room for the stem is dropped rather than overflowing the limit.
+            # Use a real-length (8-character) job ID so the 16-byte prefix forces truncation.
+            job_tag = runtime.output_tag("12345678", at=1796374800)
+            self.assertLessEqual(len(runtime.published_path(job_tag, Path("あ." + "x" * 237)).name.encode()), 255)
+            self.assertTrue(long_target.name.startswith(prefix) and long_target.name.endswith(".png"))
+            # Truncation keeps ComfyUI's trailing batch counter, so batch outputs stay distinct.
+            batch = {runtime.published_path(tags["first"], Path("あ" * 80 + f"_{i:05}_.png")) for i in (1, 2)}
+            self.assertEqual(len(batch), 2)
 
     async def test_candidate_archive_failure_still_terminates_and_reaps_process(self):
         """Candidate archive errors must still allow forced termination and process reaping."""
@@ -113,6 +160,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                          patch.dict(os.environ, {**selection,
                                                 node_packs.TOKEN_ENV: "not-for-comfy",
                                                 GATEWAY_TOKEN_ENV: "not-for-comfy",
+                                                "MEDIA_DELIVERY": "not-for-comfy",
+                                                "MEDIA_DELIVERY_API_ORIGIN": "https://api.example.invalid",
                                                 **provider_keys}), \
                          patch.object(runtime.asyncio, "create_subprocess_exec", launch), \
                          self.assertRaisesRegex(RuntimeError, "captured launch"):
@@ -131,6 +180,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                      "1" if role in {"cpu", "candidate"} else "0")
                     self.assertNotIn(node_packs.TOKEN_ENV, launch.call_args.kwargs["env"])
                     self.assertNotIn(GATEWAY_TOKEN_ENV, launch.call_args.kwargs["env"])
+                    self.assertNotIn("MEDIA_DELIVERY", launch.call_args.kwargs["env"])
+                    self.assertNotIn("MEDIA_DELIVERY_API_ORIGIN", launch.call_args.kwargs["env"])
                     self.assertEqual({key: launch.call_args.kwargs["env"][key] for key in provider_keys},
                                      provider_keys)
                     config = Path(command[command.index("--extra-model-paths-config") + 1])
