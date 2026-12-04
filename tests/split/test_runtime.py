@@ -83,7 +83,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             long_target = runtime.published_path(tags["first"], Path("a" * 260 + ".png"))
             self.assertLessEqual(len(long_target.name.encode()), 255)
             # An extension that leaves no room for the stem is dropped rather than overflowing the limit.
-            self.assertLessEqual(len(runtime.published_path(tags["first"], Path("あ." + "x" * 237)).name.encode()), 255)
+            # Use a real-length (8-character) job ID so the 16-byte prefix forces truncation.
+            job_tag = runtime.output_tag("12345678", at=1796374800)
+            self.assertLessEqual(len(runtime.published_path(job_tag, Path("あ." + "x" * 237)).name.encode()), 255)
             self.assertTrue(long_target.name.startswith(prefix) and long_target.name.endswith(".png"))
             # Truncation keeps ComfyUI's trailing batch counter, so batch outputs stay distinct.
             batch = {runtime.published_path(tags["first"], Path("あ" * 80 + f"_{i:05}_.png")) for i in (1, 2)}
