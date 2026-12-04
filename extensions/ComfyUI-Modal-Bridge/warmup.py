@@ -80,9 +80,10 @@ def _warmup_cuda():
                 sageattn(q, q, q, tensor_layout="HND", is_causal=False)
 
         def cuda_host_register():
+            cudart = torch.cuda.cudart()
             buf = torch.empty(1024 * 1024, dtype=torch.uint8)
-            torch.cuda.cudart().cudaHostRegister(buf.data_ptr(), buf.numel(), 0)
-            torch.cuda.cudart().cudaHostUnregister(buf.data_ptr())
+            torch.cuda.check_error(cudart.cudaHostRegister(buf.data_ptr(), buf.numel(), 0))
+            torch.cuda.check_error(cudart.cudaHostUnregister(buf.data_ptr()))
 
         _run_step(steps, "cublas_mm", cublas_mm, torch)
         _run_step(steps, "embed_sdpa_conv3d", embed_sdpa_conv3d, torch)

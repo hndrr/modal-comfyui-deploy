@@ -226,11 +226,13 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             await server.close()
         self.assertEqual(calls, ["/_split/warmup", "/_split/warmup"])
         self.process.stop.assert_awaited_once()
-        partial = next(e for e in events if e["event"] == "gpu_snapshot_warmup_skipped" and "failed_steps" in e)
-        self.assertEqual(partial["failed_steps"], {"comfy_kitchen_nvfp4": "NoCapableBackendError: sm90"})
+        warmup_skipped = [e for e in events if e["event"] == "gpu_snapshot_warmup_skipped"]
+        self.assertEqual(len(warmup_skipped), 1)
+        self.assertIn("500", warmup_skipped[0]["error"])
         prepared = [e for e in events if e["event"] == "gpu_snapshot_prepared"]
-        self.assertEqual(prepared[0]["warmup_failed_steps"], ["comfy_kitchen_nvfp4"])
+        self.assertEqual(prepared[0]["warmup_failed_steps"], {"comfy_kitchen_nvfp4": "NoCapableBackendError: sm90"})
         self.assertEqual(prepared[1]["warmup_seconds"], None)
+        self.assertEqual(prepared[1]["warmup_failed_steps"], {})
         skipped = [e for e in events if e["event"] == "gpu_snapshot_skipped"]
         self.assertEqual(len(skipped), 1)
         self.assertIn("warmup timed out", skipped[0]["error"])

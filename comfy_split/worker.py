@@ -47,7 +47,7 @@ async def preload(volumes):
         await process.stop()
         return
     warmup_seconds = None
-    warmup_failed_steps = []
+    warmup_failed_steps = {}
     try:
         # Initialize CUDA/cuBLAS and kernel libraries with tiny zero-weight tensors
         # so restored containers skip the first-op cold-init stall without caching weights.
@@ -56,13 +56,11 @@ async def preload(volumes):
                 response.raise_for_status()
                 payload = await response.json()
                 warmup_seconds = payload.get("seconds")
-                steps = payload.get("steps")
-                if isinstance(steps, dict):
-                    failed = {name: step.get("error") for name, step in steps.items()
-                              if isinstance(step, dict) and not step.get("ok")}
-                    if failed:
-                        warmup_failed_steps = list(failed)
-                        print(json.dumps({"event": "gpu_snapshot_warmup_skipped", "failed_steps": failed}), flush=True)
+                warmup_failed_steps = {
+                    name: step["error"]
+                    for name, step in payload.get("steps", {}).items()
+                    if not step["ok"]
+                }
     except TimeoutError as error:
         # Warmup may still be running on the GPU thread inside ComfyUI; do not snapshot mid-execution.
         print(json.dumps({"event": "gpu_snapshot_skipped", "error": f"warmup timed out: {error}"[-500:]}), flush=True)
