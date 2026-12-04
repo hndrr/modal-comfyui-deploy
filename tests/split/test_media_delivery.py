@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 import uuid
@@ -185,6 +186,24 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(registered, ["a.png", "b.png"])
         self.assertEqual(uploaded, [b"\x89PNG\r\n\x1a\nb"])
         self.assertEqual(count, 1)
+
+    async def test_cancelled_read_keeps_output_lock_until_the_file_is_closed(self):
+        lock = asyncio.Lock()
+        started, release = threading.Event(), threading.Event()
+
+        def slow_read():
+            started.set()
+            release.wait(5)
+
+        task = asyncio.create_task(media_delivery._disk(lock, slow_read))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()  # e.g. aiohttp cancelling the PUT body on timeout
+        await asyncio.sleep(0.05)
+        self.assertTrue(lock.locked())
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(lock.locked())
 
     async def test_controller_finish_schedules_delivery_and_tracks_background_work(self):
         started = asyncio.Event()

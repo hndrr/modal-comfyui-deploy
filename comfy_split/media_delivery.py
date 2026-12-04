@@ -1,6 +1,7 @@
 """Optional automatic push of completed split outputs to an external media delivery service."""
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 import json
 import logging
@@ -105,7 +106,14 @@ def _is_uuid(value):
 async def _disk(lock, function, *args):
     # The controller reloads the output Volume under the same lock; Modal rejects reloads with open files.
     async with lock:
-        return await asyncio.to_thread(function, *args)
+        task = asyncio.create_task(asyncio.to_thread(function, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A cancelled PUT (e.g. timeout) must not release the lock while the thread holds the file.
+            with contextlib.suppress(Exception):
+                await task
+            raise
 
 
 def _stat_output(root, path):

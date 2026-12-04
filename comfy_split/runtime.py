@@ -51,7 +51,7 @@ def published_path(tag, relative, taken=()):
         if len(name.encode()) > 255:
             suffix = relative.suffix
             budget = 255 - len(name_prefix.encode()) - len(suffix.encode())
-            if budget < 1:
+            if budget < len("output"):  # leave room for the fallback stem below
                 suffix = ""
                 budget = 255 - len(name_prefix.encode())
             # Keep the tail: ComfyUI's per-batch counter (name_00001_) ends the stem.
