@@ -108,7 +108,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.volumes = volume_mocks()
         self.process = SimpleNamespace(archive_temp=Mock(), durable_outputs=lambda x, *_: x,
             stage_output_inputs=Mock(), output_snapshot=Mock(return_value={}), publish_outputs=Mock(),
-            url="http://unused.invalid", start=AsyncMock(), stop=AsyncMock(), version=None)
+            url="http://unused.invalid", start=AsyncMock(), stop=AsyncMock(), version=None, has_generated=False)
         self.generate = AsyncMock(return_value={"status": "completed"})
         self.events = SimpleNamespace(put=remote_mock())
         self.enterContext(patch.object(worker_module, "process", self.process))
@@ -151,8 +151,8 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.process.models_revision, "rev-1")
         self.assertEqual(result["status"], "completed")
 
-    async def test_snapshot_first_generation_prefetches_non_te_once_then_skips_warm_followup(self):
-        self.process.version, self.process.models_revision, self.process.has_generated = "base", None, False
+    async def test_first_generation_prefetches_non_te_once_then_skips_warm_followup(self):
+        self.process.version, self.process.models_revision = "base", None
         child = Mock(returncode=0, wait=AsyncMock(return_value=0))
         candidates = [["text_encoders/te.safetensors"], ["diffusion_models/dit.safetensors"]]
         with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=child) as spawn:

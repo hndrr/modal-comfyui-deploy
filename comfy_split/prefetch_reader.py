@@ -15,16 +15,6 @@ STAGE_CHUNK = 8 << 20
 STAGE_LIMIT = 24 << 30
 
 
-def _bounded_stage_limit():
-    try:
-        host_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        if host_bytes > 0:
-            return min(STAGE_LIMIT, host_bytes // 2)
-    except (AttributeError, OSError, ValueError):
-        pass
-    return STAGE_LIMIT
-
-
 def resolve_files(root, candidates):
     """Follow each loader's search order without scanning the Volume."""
     root = root.resolve()
@@ -108,7 +98,8 @@ if __name__ == "__main__":
         files = resolve_files(root, map(json.loads, args[1:]))
         print(json.dumps({"event": "prefetch_selected", "files": len(files), "stage": stage}), flush=True)
         if stage:
-            read_weights(root, map(Path, files), lanes=STAGE_LANES, chunk=STAGE_CHUNK, limit=_bounded_stage_limit())
+            limit = min(STAGE_LIMIT, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2)
+            read_weights(root, map(Path, files), lanes=STAGE_LANES, chunk=STAGE_CHUNK, limit=limit)
         else:
             read_weights(root, map(Path, files))
     except (OSError, ValueError, EOFError, RuntimeError) as error:
