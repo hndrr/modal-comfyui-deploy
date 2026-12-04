@@ -77,7 +77,7 @@
 
 セッションGPUのワーカー（`GpuWorker`）だけが、有効環境のComfyUIを起動した状態をGPU Memory Snapshotに保存します。L4・L40S、`gpu_worker_rtx`、CPUワーカーは保存しません。
 
-- デプロイ後の最初の数回の起動でSnapshotが作られます。以降のコールド生成では、起動済みのComfyUIを復元し、そのままジョブを実行します。保存するのはComfyUIの起動までで、モデルは各ジョブで読み込みます。
+- デプロイ後の最初の数回の起動でSnapshotが作られます。以降のコールド生成では、起動済みのComfyUIを復元し、そのままジョブを実行します。保存するのはComfyUIの起動と、モデル重みを読み込まない極小ダミー演算によるCUDA・cuBLAS・カーネル群の初期化までで、モデルは各ジョブで読み込みます（ウォームアップの各ステップ失敗は `gpu_snapshot_prepared` の `warmup_failed_steps` に、エンドポイント自体のエラーは `gpu_snapshot_warmup_skipped` に記録してSnapshotを継続し、タイムアウト時はGPU処理中のSnapshot作成を避けるためComfyUIを停止して `gpu_snapshot_skipped` を記録します）。
 - ジョブのノード環境がSnapshotの版と異なる場合は、ComfyUIを再起動します。Manager で環境を切り替えた場合、再デプロイしてSnapshotを作り直すまでは通常の起動と同じ時間がかかります。
 - Snapshotには、作成時点のSecretと、GPU用userディレクトリの写しが入ります。Secretを更新した場合は再デプロイします。
 - Snapshot を作る起動では、ジョブを受け取る前に ComfyUI を起動します。この間、ゲートウェイからは GPU の割り当て待ちに見えます。代替 GPU への自動切り替えを短い時間に設定していると、この起動中に別の機種へ切り替わることがあります。

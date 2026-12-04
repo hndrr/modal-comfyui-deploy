@@ -46,8 +46,32 @@ async def preload(volumes):
         print(json.dumps({"event": "gpu_snapshot_skipped", "error": str(error)[-500:]}), flush=True)
         await process.stop()
         return
+    warmup_seconds = None
+    warmup_failed_steps = {}
+    try:
+        # Initialize CUDA/cuBLAS and kernel libraries with tiny zero-weight tensors
+        # so restored containers skip the first-op cold-init stall without caching weights.
+        async with ClientSession(timeout=ClientTimeout(total=120)) as client:
+            async with client.post(process.url + "/_split/warmup") as response:
+                response.raise_for_status()
+                payload = await response.json()
+                warmup_seconds = payload.get("seconds")
+                warmup_failed_steps = {
+                    name: step["error"]
+                    for name, step in payload.get("steps", {}).items()
+                    if not step["ok"]
+                }
+    except TimeoutError as error:
+        # Warmup may still be running on the GPU thread inside ComfyUI; do not snapshot mid-execution.
+        print(json.dumps({"event": "gpu_snapshot_skipped", "error": f"warmup timed out: {error}"[-500:]}), flush=True)
+        await process.stop()
+        return
+    except Exception as error:
+        print(json.dumps({"event": "gpu_snapshot_warmup_skipped", "error": str(error)[-500:]}), flush=True)
     print(json.dumps({"event": "gpu_snapshot_prepared", "environment": version,
-                      "seconds": time.monotonic() - started}), flush=True)
+                      "seconds": time.monotonic() - started,
+                      "warmup_seconds": warmup_seconds,
+                      "warmup_failed_steps": warmup_failed_steps}), flush=True)
 
 
 async def restored():
