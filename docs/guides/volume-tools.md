@@ -58,3 +58,27 @@ uv run python scripts/move_volume_file.py \
 - `..` や絶対パスは受け付けない
 - 移動先に既存ファイルがある場合は `--overwrite` が必要
 - 移動先パスが既存ディレクトリなら、その配下へ元ファイル名のまま移動する
+
+## H3 DiT へ LoRA を事前マージして量子化保存する
+
+`scripts/merge_h3_lora.py` は、`comfy-model` Volume 上の浮動小数点（BF16 等）MiniMax H3 DiT と LoRA を Modal GPU 上で 1 回だけマージ・量子化し、単一の `.safetensors` ファイルとして `diffusion_models/` へ書き出します。実行時の `LoraLoaderModelOnly`（量子化重みの復号・パッチ・再量子化）を省き、ワークフローでは `UNETLoader` だけで読み込めます。
+
+```bash
+./scripts/modal.sh run scripts/merge_h3_lora.py \
+  --base <BASE_BF16.safetensors> \
+  --lora <LORA.safetensors> \
+  --output <MERGED_INT8.safetensors>
+```
+
+主なオプション:
+
+- `--mode`: `int8_convrot`（既定、全ブロック線形層を INT8 ConvRot 量子化）または `hybrid_nvfp4_no_fc2`（中間ブロックの `fc1`・`qkv_proj`・`out_proj` を Blackwell 向け NVFP4、先頭/末尾 2 ブロックと全 `mlp.fc2` を INT8 ConvRot に残す混在量子化）
+- `--lora`: 省略可能（省略時はベース重みの量子化のみ実行）
+- `--strength`: LoRA の適用強度（既定 `1.0`）
+- `--overwrite`: 出力先ファイルが既に存在する場合に上書きする
+
+注意点:
+
+- `--base` と `--output` は `/models/diffusion_models/` からの、`--lora` は `/models/loras/` からの相対パス（`.safetensors`）で指定する（`..` や絶対パス、同一ファイル上書きは拒否）
+- `--base` には量子化済み（`.comfy_quant` を含む）ファイルではなく、浮動小数点（BF16 等）のベース重みを指定する
+- 1 回の変換で Modal GPU（`RTX-PRO-6000`）が短時間起動し、出力サイズ分の Volume 容量を消費する
