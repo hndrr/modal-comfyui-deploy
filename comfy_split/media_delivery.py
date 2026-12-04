@@ -121,14 +121,19 @@ def _read_chunk(root, path, expected_version, offset, length):
         return os.pread(fd, length, offset)
 
 
-async def _stream_output(root, path, expected_version, size, lock):
+async def _stream_output(root, path, expected_version, size, lock, failures):
     offset = 0
-    while offset < size:
-        chunk = await _disk(lock, _read_chunk, root, path, expected_version, offset, min(BLOCK, size - offset))
-        if not chunk:
-            raise OSError("Incomplete saved output")
-        offset += len(chunk)
-        yield chunk
+    try:
+        while offset < size:
+            chunk = await _disk(lock, _read_chunk, root, path, expected_version, offset, min(BLOCK, size - offset))
+            if not chunk:
+                raise OSError("Incomplete saved output")
+            offset += len(chunk)
+            yield chunk
+    except OSError as exc:
+        # aiohttp reports body errors as ClientOSError; record that the original was at fault.
+        failures.append(exc)
+        raise
 
 
 async def _read_json(response):
@@ -144,6 +149,12 @@ async def _read_json(response):
         return None
 
 
+def _error_code(data):
+    error = data.get("error") if isinstance(data, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
+
+
 async def _register(client, config, entry, remix_origin):
     headers = {"Authorization": f"Bearer {config.token}"}
     body = {**entry, "remix_origin": remix_origin} if remix_origin else entry
@@ -156,7 +167,7 @@ async def _register(client, config, entry, remix_origin):
             timeout=ClientTimeout(total=30),
         ) as response:
             data = await _read_json(response)
-            code = (data or {}).get("error", {}).get("code") if isinstance(data, dict) else None
+            code = _error_code(data)
             if response.status == 400 and code == "unknown_field" and remix_origin and attempt == 0:
                 body = entry
                 continue
@@ -200,6 +211,7 @@ async def deliver_job(config, output_root, job, lock, *, client=None):
             "size_bytes": size,
         }
         remix_origin = {"prompt_id": prompt_id, "index": row["index"]} if valid_prompt else None
+        source_errors = []
         try:
             status, data, code = await _register(client, config, entry, remix_origin)
             if not 200 <= status < 300 or not isinstance(data, dict):
@@ -227,12 +239,12 @@ async def deliver_job(config, output_root, job, lock, *, client=None):
                     "Content-Length": str(size),
                     "X-Upload-Id": upload_id,
                 },
-                data=_stream_output(output_root, output_path, file_version, size, lock),
+                data=_stream_output(output_root, output_path, file_version, size, lock, source_errors),
                 allow_redirects=False,
                 timeout=ClientTimeout(total=60),
             ) as put_response:
                 put_data = await _read_json(put_response)
-                put_code = (put_data or {}).get("error", {}).get("code") if isinstance(put_data, dict) else None
+                put_code = _error_code(put_data)
                 if not 200 <= put_response.status < 300:
                     log.warning("Auto media delivery upload failed for %s (%s): HTTP %s %s",
                                 prompt_id, output_path, put_response.status, put_code or "error")
@@ -248,11 +260,8 @@ async def deliver_job(config, output_root, job, lock, *, client=None):
                     delivered += 1
         except (ClientError, TimeoutError, OSError) as exc:
             log.warning("Auto media delivery failed for %s (%s): %s", prompt_id, output_path, type(exc).__name__)
-            # A changed or unreadable source skips only this file; a service or network failure stops the job.
-            try:
-                intact = (await _disk(lock, _stat_output, output_root, output_path))[0] == file_version
-            except OSError:
-                intact = False
-            if intact:
+            # A changed or unreadable original (streamed or re-checked) skips only this file;
+            # a service or network failure stops the job.
+            if not source_errors and isinstance(exc, (ClientError, TimeoutError)):
                 break
     return delivered

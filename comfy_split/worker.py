@@ -98,7 +98,7 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
     started = time.monotonic()
     generating = spec["operation"] == "generate"
     job_output_tag = output_tag(session_id) if generating else None
-    referenced = set()
+    referenced = {}  # worker-local output -> published path
 
     # Only the gateway can grant the current attempt. A late allocation from
     # a cancelled or replaced call must never touch this prompt's receipts.

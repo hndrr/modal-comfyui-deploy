@@ -142,6 +142,50 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(count, 0)
         self.assertEqual(calls, 1)
 
+    async def test_deliver_job_skips_only_an_unreadable_original(self):
+        registered = []
+        uploaded = []
+
+        async def handle_register(request):
+            registered.append((await request.json())["output_path"])
+            return web.json_response({"status": "upload_required", "media_id": str(uuid.uuid4()),
+                                      "upload_id": str(uuid.uuid4())})
+
+        async def handle_upload(request):
+            uploaded.append(await request.read())
+            return web.json_response({"status": "ready"})
+
+        read_chunk = media_delivery._read_chunk
+
+        def failing_read(root, path, *args):
+            if path == "a.png":
+                raise OSError(5, "Input/output error")
+            return read_chunk(root, path, *args)
+
+        app = web.Application()
+        app.router.add_post("/v1/media", handle_register)
+        app.router.add_put("/v1/media/{media_id}/content", handle_upload)
+        with tempfile.TemporaryDirectory() as tmp:
+            async with TestServer(app) as server:
+                root = Path(tmp)
+                (root / "a.png").write_bytes(b"\x89PNG\r\n\x1a\na")
+                (root / "b.png").write_bytes(b"\x89PNG\r\n\x1a\nb")
+                job = {
+                    "id": str(uuid.uuid4()),
+                    "status": "completed",
+                    "history": {"outputs": {"1": {"images": [
+                        {"type": "output", "subfolder": "", "filename": "a.png"},
+                        {"type": "output", "subfolder": "", "filename": "b.png"},
+                    ]}}},
+                }
+                config = media_delivery.DeliveryConfig(str(server.make_url("")).rstrip("/"), "comfy-split", TOKEN)
+                with patch.object(media_delivery, "_read_chunk", failing_read), \
+                     self.assertLogs("comfy_split.media_delivery", level="WARNING"):
+                    count = await media_delivery.deliver_job(config, root, job, asyncio.Lock())
+        self.assertEqual(registered, ["a.png", "b.png"])
+        self.assertEqual(uploaded, [b"\x89PNG\r\n\x1a\nb"])
+        self.assertEqual(count, 1)
+
     async def test_controller_finish_schedules_delivery_and_tracks_background_work(self):
         started = asyncio.Event()
         release = asyncio.Event()

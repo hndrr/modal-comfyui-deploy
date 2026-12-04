@@ -36,28 +36,50 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 (folder / "same.png").write_bytes(content)
                 (folder / "sidecar.txt").write_text(job)
                 native = {"type": "output", "filename": "same.png", "subfolder": "nested"}
-                refs = set()
+                refs = {}
                 output = process.durable_outputs(native, tag, refs)
                 process.publish_outputs(tag, before, refs)
                 self.assertEqual(output["subfolder"], f"{tag[0]}/nested")
                 self.assertEqual(output["filename"], f"{tag[1]}same.png")
                 self.assertEqual((shared / output["subfolder"] / output["filename"]).read_bytes(), content)
                 self.assertFalse((shared / tag[0] / f"{tag[1]}previous.png").exists())
-            cached_tag = runtime.output_tag("cached", at=1796374801)
-            process.publish_outputs(cached_tag, process.output_snapshot(), refs)
+            cached_tag, cached_refs = runtime.output_tag("cached", at=1796374801), {}
+            process.durable_outputs(native, cached_tag, cached_refs)
+            process.publish_outputs(cached_tag, process.output_snapshot(), cached_refs)
             self.assertEqual((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}same.png").read_bytes(), b"B")
             self.assertFalse((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}sidecar.txt").exists())
             self.assertEqual((shared / tags["first"][0] / "nested" / f"{tags['first'][1]}same.png").read_bytes(), b"A")
             self.assertEqual((shared / tags["second"][0] / "nested" / f"{tags['second'][1]}sidecar.txt").read_text(), "second")
-            # Avoid duplicating the date directory when the workflow already puts files under it.
-            date_dir, prefix = tags["first"]
-            self.assertEqual(
-                runtime.published_path(tags["first"], Path(date_dir) / "video" / "clip.mp4"),
-                Path(date_dir) / "video" / f"{prefix}clip.mp4",
-            )
-            # A workflow date folder from another day (e.g. UTC %year%-%month%-%day%) is not nested either.
-            self.assertEqual(runtime.published_path(tags["first"], Path("2000-01-01/clip.mp4")),
+            # A cached VideoHelperSuite node reuses its earlier video and metadata PNG; both are published.
+            (folder / "clip.mp4").write_bytes(b"video")
+            (folder / "clip.png").write_bytes(b"meta")
+            vhs_tag, vhs_refs = runtime.output_tag("vhs", at=1796374802), {}
+            vhs = process.durable_outputs({"type": "output", "subfolder": "nested", "filename": "clip.mp4",
+                                           "workflow": "clip.png"}, vhs_tag, vhs_refs)
+            # VHS names a metadata PNG even when it saved none; that must not fail publication.
+            process.durable_outputs({"type": "output", "subfolder": "nested", "filename": "clip.mp4",
+                                     "workflow": "unsaved.png"}, vhs_tag, vhs_refs)
+            process.publish_outputs(vhs_tag, process.output_snapshot(), vhs_refs)
+            self.assertEqual((shared / vhs["subfolder"] / vhs["workflow"]).read_bytes(), b"meta")
+            # ComfyUI counts per folder, so a root save and a %date% save share a name: both survive,
+            # in one date folder, and the later one carries a digest.
+            same_tag, same_refs = runtime.output_tag("same", at=1796374803), {}
+            date_dir, prefix = same_tag
+            (process.output_directory / date_dir).mkdir()
+            before = process.output_snapshot()
+            (process.output_directory / "ComfyUI_00001_.png").write_bytes(b"root")
+            (process.output_directory / date_dir / "ComfyUI_00001_.png").write_bytes(b"dated")
+            saved = [process.durable_outputs({"type": "output", "subfolder": sub, "filename": "ComfyUI_00001_.png"},
+                                             same_tag, same_refs) for sub in ("", date_dir)]
+            process.publish_outputs(same_tag, before, same_refs)
+            self.assertEqual([s["subfolder"] for s in saved], [date_dir, date_dir])
+            self.assertEqual(saved[0]["filename"], f"{prefix}ComfyUI_00001_.png")
+            self.assertRegex(saved[1]["filename"], rf"^{prefix}[0-9a-f]{{6}}_ComfyUI_00001_\.png$")
+            self.assertEqual([(shared / date_dir / s["filename"]).read_bytes() for s in saved], [b"root", b"dated"])
+            # A workflow date folder from another day (e.g. UTC %year%-%month%-%day%) is reused, not nested.
+            self.assertEqual(runtime.published_path(same_tag, Path("2000-01-01/clip.mp4")),
                              Path("2000-01-01") / f"{prefix}clip.mp4")
+            prefix = tags["first"][1]
             long_target = runtime.published_path(tags["first"], Path("a" * 260 + ".png"))
             self.assertLessEqual(len(long_target.name.encode()), 255)
             self.assertTrue(long_target.name.startswith(prefix) and long_target.name.endswith(".png"))
