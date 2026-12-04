@@ -408,13 +408,15 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
             raise TimeoutError("sampling timed out")
 
         self.generate.side_effect = fail_after_save
-        with patch.object(runtime, "OUTPUT", self.root / "output"):
+        fixed_tag = ("2026-12-04", "193000_job_")
+        with patch.object(runtime, "OUTPUT", self.root / "output"), \
+             patch.object(worker_module, "output_tag", return_value=fixed_tag):
             result = await self.run_job()
         self.assertEqual(result["status"], "failed")
         self.assertIn("sampling timed out", result["error"])
-        published = self.root / "output/jobs/job"
-        self.assertEqual((published / "partial.png").read_bytes(), b"saved")
-        self.assertFalse((published / "previous.png").exists())
+        published = self.root / "output" / "2026-12-04"
+        self.assertEqual((published / "193000_job_partial.png").read_bytes(), b"saved")
+        self.assertFalse((published / "193000_job_previous.png").exists())
         self.volumes["output"].commit.aio.assert_awaited_once()
 
     async def test_generation_and_output_publication_errors_are_both_reported(self):

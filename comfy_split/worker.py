@@ -19,7 +19,7 @@ from comfy_split.cpu_snapshot import selected_environment
 from comfy_split.proxy import proxy
 from comfy_split.extensions import run_worker_extensions
 from comfy_split.release import REVISION_ENV
-from comfy_split.runtime import ComfyProcess
+from comfy_split.runtime import ComfyProcess, output_tag
 from comfy_split.state import write_json
 from comfy_split.storage import ENVIRONMENTS, JOBS, STATE, USER
 
@@ -97,6 +97,7 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
     started_path = JOBS / (session_id + ".started.json")
     started = time.monotonic()
     generating = spec["operation"] == "generate"
+    job_output_tag = output_tag(session_id) if generating else None
     referenced = set()
 
     # Only the gateway can grant the current attempt. A late allocation from
@@ -118,7 +119,7 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
         event = value.get("event", {})
         if generating and event.get("type") == "executed":
             detail = event["data"]
-            detail["output"] = process.durable_outputs(detail.get("output", {}), session_id, referenced)
+            detail["output"] = process.durable_outputs(detail.get("output", {}), job_output_tag, referenced)
         try:
             await events.put.aio(value, block=False, partition=session_id)
         except queue.Full:
@@ -212,14 +213,14 @@ async def run_worker(spec, events, commands, volumes, *, device=None):
                 process.has_generated = True
                 if result.get("history"):
                     history = result["history"]
-                    history["outputs"] = process.durable_outputs(history.get("outputs", {}), session_id, referenced)
+                    history["outputs"] = process.durable_outputs(history.get("outputs", {}), job_output_tag, referenced)
         except Exception as error:
             result = {"status": "failed", "error": await stop_after_error(str(error) or type(error).__name__)}
         if before is not None:
             # Earlier nodes may have saved files before a later node raised or timed out.
             await report_phase("saving")
             try:
-                await asyncio.to_thread(process.publish_outputs, session_id, before, referenced)
+                await asyncio.to_thread(process.publish_outputs, job_output_tag, before, referenced)
             except Exception as publish_error:
                 message = f"Output publication failed: {publish_error}"
                 if result.get("error"):

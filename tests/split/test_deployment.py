@@ -271,3 +271,39 @@ print(json.dumps({'standalone': True}))
         for source in INTEGRATIONS.values():
             if source in NODE_SOURCES.values():
                 self.assertEqual(node_revision(source["repository"]), source["revision"])
+
+    def test_media_delivery_secret_is_attached_only_to_ui(self):
+        import modal
+        import comfyapp
+
+        definitions = {}
+        original = modal.App.function
+        original_cls = modal.App.cls
+
+        def capture(app, *args, **kwargs):
+            decorate = original(app, *args, **kwargs)
+            def register(fn):
+                raw = fn._get_raw_f() if hasattr(fn, "_get_raw_f") else fn
+                if hasattr(raw, "__name__"):
+                    definitions[raw.__name__] = kwargs
+                return decorate(fn)
+            return register
+
+        def capture_cls(app, *args, **kwargs):
+            decorate = original_cls(app, *args, **kwargs)
+            def register(cls):
+                definitions[cls.__name__] = kwargs
+                return decorate(cls)
+            return register
+
+        with (patch.dict(os.environ, {**PLAIN, "SPLIT_MEDIA_DELIVERY_SECRET": "media-delivery-secret"}),
+              patch.object(modal.App, "function", capture),
+              patch.object(modal.App, "cls", capture_cls),
+              patch.object(modal.Secret, "from_name", wraps=modal.Secret.from_name) as named,
+              patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
+            runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
+        self.assertEqual([(c.args[0], c.kwargs["required_keys"]) for c in named.call_args_list],
+                         [("media-delivery-secret", ["MEDIA_DELIVERY"])])
+        self.assertEqual([s.name for s in definitions["ui"]["secrets"]], ["media-delivery-secret"])
+        for worker_name in ("GpuWorker", "gpu_worker_l4", "gpu_worker_l40s", "cpu_worker"):
+            self.assertEqual(definitions[worker_name]["secrets"], [])

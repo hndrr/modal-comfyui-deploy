@@ -171,6 +171,7 @@
 - 設定後はMCPツール一覧を読み直します。画像・音声・動画・GLB/SPZの取得と、生成completed時の最大4出力に配信用コピーを準備します。現在の契約は1ファイル25 MiBまでで、本人用リンクの設定では超過・非対応形式は原本経路を使います。
 - 本人用URLは配信側へのログインが必要です。MCP内の表示データは本体Workerがサービス認証で取得します。利用者のCookieやModal認証は配信側へ渡しません。
 - 切り戻しは `MEDIA_DELIVERY` の削除です。新しい応答は既存経路に戻り、外部への通信も止まります。配信側のコピー・リンクは残ります。
+- **ブラウザ UI からの分離モード生成も自動転送する場合**: Worker の `MEDIA_DELIVERY` と同じ JSON を `MEDIA_DELIVERY` キー（API オリジンを分ける場合は任意の `MEDIA_DELIVERY_API_ORIGIN` キーも同居）に入れた Modal Secret を作成し、`.env` に `SPLIT_MEDIA_DELIVERY_SECRET=<Secret名>` を設定して `splitapp.py` を再デプロイします。この Secret は CPU コントローラーのみに割り当てられ、GPU ワーカーや ComfyUI サブプロセスへは渡しません。分離モードのジョブ完了時に対応形式・25 MiB 以下の全出力をバックグラウンドで登録・転送し、転送失敗時も ComfyUI の生成結果は維持します。切り戻しは `SPLIT_MEDIA_DELIVERY_SECRET` を空にして再デプロイします。
 
 [API契約と失敗時の動作](../design/media-delivery-adapter-plan.md)、[独立したローカル検証](../../tests/README.md#外部配信アダプタのローカル連携確認)を参照してください。
 

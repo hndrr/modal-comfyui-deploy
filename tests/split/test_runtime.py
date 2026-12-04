@@ -22,7 +22,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             shared = runtime.OUTPUT
             shared.mkdir()
             (shared / "previous.png").write_bytes(b"previous")
-            for job, content in (("first", b"A"), ("second", b"B")):
+            tags = {}
+            for job, content, ts in (("first", b"A", 1796374800), ("second", b"B", 1796374800)):
+                tag = runtime.output_tag(job, at=ts)
+                tags[job] = tag
                 process = runtime.ComfyProcess("gpu", 8188)
                 process.output_directory = Path(tmp) / job
                 process.output_directory.mkdir()
@@ -34,15 +37,27 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 (folder / "sidecar.txt").write_text(job)
                 native = {"type": "output", "filename": "same.png", "subfolder": "nested"}
                 refs = set()
-                output = process.durable_outputs(native, job, refs)
-                process.publish_outputs(job, before, refs)
+                output = process.durable_outputs(native, tag, refs)
+                process.publish_outputs(tag, before, refs)
+                self.assertEqual(output["subfolder"], f"{tag[0]}/nested")
+                self.assertEqual(output["filename"], f"{tag[1]}same.png")
                 self.assertEqual((shared / output["subfolder"] / output["filename"]).read_bytes(), content)
-                self.assertFalse((shared / "jobs" / job / "previous.png").exists())
-            process.publish_outputs("cached", process.output_snapshot(), refs)
-            self.assertEqual((shared / "jobs/cached/nested/same.png").read_bytes(), b"B")
-            self.assertFalse((shared / "jobs/cached/nested/sidecar.txt").exists())
-            self.assertEqual((shared / "jobs/first/nested/same.png").read_bytes(), b"A")
-            self.assertEqual((shared / "jobs/second/nested/sidecar.txt").read_text(), "second")
+                self.assertFalse((shared / tag[0] / f"{tag[1]}previous.png").exists())
+            cached_tag = runtime.output_tag("cached", at=1796374801)
+            process.publish_outputs(cached_tag, process.output_snapshot(), refs)
+            self.assertEqual((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}same.png").read_bytes(), b"B")
+            self.assertFalse((shared / cached_tag[0] / "nested" / f"{cached_tag[1]}sidecar.txt").exists())
+            self.assertEqual((shared / tags["first"][0] / "nested" / f"{tags['first'][1]}same.png").read_bytes(), b"A")
+            self.assertEqual((shared / tags["second"][0] / "nested" / f"{tags['second'][1]}sidecar.txt").read_text(), "second")
+            # Avoid duplicating the date directory when the workflow already puts files under it.
+            date_dir, prefix = tags["first"]
+            self.assertEqual(
+                runtime.published_path(tags["first"], Path(date_dir) / "video" / "clip.mp4"),
+                Path(date_dir) / "video" / f"{prefix}clip.mp4",
+            )
+            long_target = runtime.published_path(tags["first"], Path("a" * 260 + ".png"))
+            self.assertLessEqual(len(long_target.name.encode()), 255)
+            self.assertTrue(long_target.name.startswith(prefix) and long_target.name.endswith(".png"))
 
     async def test_candidate_archive_failure_still_terminates_and_reaps_process(self):
         """Candidate archive errors must still allow forced termination and process reaping."""
@@ -113,6 +128,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                          patch.dict(os.environ, {**selection,
                                                 node_packs.TOKEN_ENV: "not-for-comfy",
                                                 GATEWAY_TOKEN_ENV: "not-for-comfy",
+                                                "MEDIA_DELIVERY": "not-for-comfy",
+                                                "MEDIA_DELIVERY_API_ORIGIN": "https://api.example.invalid",
                                                 **provider_keys}), \
                          patch.object(runtime.asyncio, "create_subprocess_exec", launch), \
                          self.assertRaisesRegex(RuntimeError, "captured launch"):
@@ -131,6 +148,8 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                      "1" if role in {"cpu", "candidate"} else "0")
                     self.assertNotIn(node_packs.TOKEN_ENV, launch.call_args.kwargs["env"])
                     self.assertNotIn(GATEWAY_TOKEN_ENV, launch.call_args.kwargs["env"])
+                    self.assertNotIn("MEDIA_DELIVERY", launch.call_args.kwargs["env"])
+                    self.assertNotIn("MEDIA_DELIVERY_API_ORIGIN", launch.call_args.kwargs["env"])
                     self.assertEqual({key: launch.call_args.kwargs["env"][key] for key in provider_keys},
                                      provider_keys)
                     config = Path(command[command.index("--extra-model-paths-config") + 1])

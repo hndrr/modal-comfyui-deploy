@@ -2,6 +2,7 @@
 
 import asyncio
 import configparser
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -23,6 +24,31 @@ from comfy_split.storage import ENVIRONMENTS, MOUNTS, TEMP_ARCHIVE, USER
 
 TEMPLATE = Path("/opt/comfy-template")
 OUTPUT = Path(MOUNTS["output"])
+JST = timezone(timedelta(hours=9))
+
+
+def output_tag(job_id, at=None):
+    """Build a per-job (date_dir, filename_prefix) pair for collision-free flat outputs."""
+    moment = datetime.fromtimestamp(time.time() if at is None else at, tz=JST)
+    short_id = "".join(c for c in str(job_id) if c.isalnum())[:8] or "job"
+    return moment.strftime("%Y-%m-%d"), f"{moment.strftime('%H%M%S')}_{short_id}_"
+
+
+def published_path(tag, relative):
+    """Map a worker-local output path to <YYYY-MM-DD>/<subfolder>/<HHMMSS>_<short_id>_<filename>."""
+    date_dir, prefix = output_tag(tag) if isinstance(tag, str) else tag
+    relative = Path(relative)
+    name = prefix + relative.name
+    if len(name.encode()) > 255:
+        suffix = relative.suffix
+        budget = 255 - len(prefix.encode()) - len(suffix.encode())
+        if budget < 1:
+            suffix = ""
+            budget = 255 - len(prefix.encode())
+        stem = relative.stem.encode()[:budget].decode("utf-8", "ignore") or "output"
+        name = prefix + stem + suffix
+    base = Path() if len(relative.parts) > 1 and relative.parts[0] == date_dir else Path(date_dir)
+    return base / relative.parent / name
 
 
 def identifier(value):
@@ -180,7 +206,7 @@ class ComfyProcess:
         for name in files:
             if name not in after:
                 raise ValueError(f"Missing generated output: {name}")
-            destination = OUTPUT / "jobs" / job_id / name
+            destination = OUTPUT / published_path(job_id, name)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.output_directory / name, destination)
 
@@ -198,10 +224,11 @@ class ComfyProcess:
                 raise ValueError("Invalid output path")
             if kind == "temp":
                 folder = Path(".split-temp") / self.temp_namespace
+                result.update(type="output", subfolder=(folder / subfolder).as_posix())
             else:
-                folder = Path("jobs") / job_id
+                target = published_path(job_id, subfolder / filename)
                 referenced.add(subfolder / filename)
-            result.update(type="output", subfolder=(folder / subfolder).as_posix())
+                result.update(type="output", subfolder=target.parent.as_posix(), filename=target.name)
         return result
 
     @property
@@ -317,6 +344,8 @@ class ComfyProcess:
         environment = dict(os.environ)
         environment.pop(node_packs.TOKEN_ENV, None)
         environment.pop("COMFY_API_KEY", None)
+        environment.pop("MEDIA_DELIVERY", None)
+        environment.pop("MEDIA_DELIVERY_API_ORIGIN", None)
         # Custom nodes, including unreviewed candidate packs, must not bypass the gateway boundary.
         environment.pop(GATEWAY_TOKEN_ENV, None)
         # CPU device selection and UI/candidate execution prohibition are separate.

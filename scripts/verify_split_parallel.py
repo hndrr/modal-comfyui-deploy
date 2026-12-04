@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 
@@ -68,7 +69,9 @@ async def main(gpu):
             events = dict(status["messages"])
             times.append((events["execution_start"]["timestamp"], events["execution_success"]["timestamp"]))
             image = item["outputs"]["9"]["images"][0]
-            assert image["subfolder"] == f"jobs/{job_id}/split-verification", image
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}/split-verification", image["subfolder"]), image
+            short_id = job_id.replace("-", "")[:8]
+            assert re.match(rf"^\d{{6}}_{short_id}_", image["filename"]), image
             async with client.get("/api/view", params={k: image[k] for k in ("type", "filename", "subfolder")}) as response:
                 data = await response.read()
             with Image.open(io.BytesIO(data)) as rendered:
