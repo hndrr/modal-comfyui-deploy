@@ -43,6 +43,9 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
+動画の2倍アップスケール用 L40S worker も同じ Split デプロイに含まれます。初回の Modal イメージビルドでモデルごとに固定リビジョンのエンジンと重みを取得し、生成中は外向き通信を遮断します。Split を先に、次に Cloudflare Worker を反映して MCP のツール一覧を更新すると `upscale_video` を使えます。FlashVSR+ Turbo と SeedVR2 3B はそれぞれ別のイメージで実行します。[動画のアップスケール手順](../mcp/usage.md#動画を縦横2倍にアップスケールする)
+
+
 ### 2. ブラウザからの接続（Cloudflare Access）
 
 デプロイ出力に表示される `ui` URL が接続先です。

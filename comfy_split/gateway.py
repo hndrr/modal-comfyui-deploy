@@ -18,11 +18,12 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from comfy_split.proxy import proxy
 from comfy_split import storage
 from comfy_split import node_packs
+from comfy_split.dedicated import require_existing_file
 from comfy_split.extensions import load_extensions, check_requirements, reserved_route
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, tela, workflow_scan
+from comfy_split import flashvsr, gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, tela, workflow_scan
 from comfy_split.job_progress import waiting_for_gpu
 from comfy_split.state import ACTIVE, Journal, body_digest, job_history, write_json
 
@@ -40,12 +41,14 @@ def manager_path(path):
 
 class Controller:
     def __init__(self, worker, events, commands, volumes, root=storage.STATE, *, ui_function=None,
-                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None):
+                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None):
         """Create the controller's journal, locks and background-task state."""
         self.worker = worker  # Default worker exposed to existing controller extensions.
         self.session_gpu = os.environ.get("SPLIT_SESSION_GPU", gpu.DEFAULT)
         self.workers = {self.session_gpu: worker, **(other_workers or {})}
         self.tela_workers = dict(tela_workers or {})
+        self.upscale_workers = dict(upscale_workers or {})
+        self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values()]
         self.cpu_worker = cpu_worker
         self.events, self.commands, self.volumes = events, commands, volumes
         self.journal = Journal(root)
@@ -82,7 +85,7 @@ class Controller:
         if time.monotonic() < self.cleanup_due:
             return
         self.cleanup_due = time.monotonic() + 5
-        stats = await gpu.pool_stats([*self.workers.values(), *self.tela_workers.values(),
+        stats = await gpu.pool_stats([*self.workers.values(), *self.dedicated_workers,
                                       *([self.cpu_worker] if self.cpu_worker else [])])
         if any(s.num_total_runners or s.backlog for s in stats):
             return
@@ -175,7 +178,7 @@ class Controller:
         async with self.gpu_stats_lock:
             if time.monotonic() >= self.gpu_stats_expiry:
                 try:
-                    stats = await gpu.pool_stats([*self.workers.values(), *self.tela_workers.values()])
+                    stats = await gpu.pool_stats([*self.workers.values(), *self.dedicated_workers])
                     self.gpu_stats = {"containers": sum(s.num_total_runners for s in stats),
                                       "checked_at": time.time()}
                 except Exception:
@@ -363,22 +366,25 @@ class Controller:
         # while it scales down so cancellation and status stay responsive.
         if operation != "generate" and target != "CPU":
             others = await gpu.pool_stats([*(w for device, w in self.workers.items() if device != target),
-                                           *self.tela_workers.values()])
+                                           *self.dedicated_workers])
             if any(s.num_total_runners or s.backlog for s in others):
                 return
-        is_tela = operation == "generate" and record.get("backend") == "tela"
+        backend = record.get("backend") if operation == "generate" else None
+        upscaling = backend in flashvsr.NODE_TYPES
+        dedicated = backend == "tela" or upscaling
         extra = {}
         if operation == "generate":
             await self.volumes["input"].commit.aio()
-            await self.volumes["models"].reload.aio()
-            root = Path(storage.MOUNTS["models"])
-            extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, root)
-            if not is_tela and target != "CPU" and record.get("prefetch_candidates"):
+            if not upscaling:
+                await self.volumes["models"].reload.aio()
+                root = Path(storage.MOUNTS["models"])
+                extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, root)
+            if not dedicated and target != "CPU" and record.get("prefetch_candidates"):
                 extra["prefetch_candidates"] = record["prefetch_candidates"]
-        if is_tela:
-            worker = self.tela_workers.get(target)
+        if dedicated:
+            worker = self.upscale_workers.get(backend) if upscaling else self.tela_workers.get(target)
             if worker is None:
-                await self.finish(record, {"status": "failed", "error": f"H3専用ワーカー（{target}）が利用できません。"})
+                await self.finish(record, {"status": "failed", "error": f"{backend} 専用ワーカー（{target}）が利用できません。"})
                 return
         else:
             try:
@@ -402,9 +408,9 @@ class Controller:
             record.update(allocation=extra["allocation"], submitted_at=time.time(), allocation_granted=False)
         record["status"] = "dispatching"
         await self.persist()
-        if is_tela:
-            spec = {"id": record["id"], "operation": "generate", "backend": "tela",
-                    "tela": record["body"]["tela"], **extra}
+        if dedicated:
+            spec = {"id": record["id"], "operation": "generate", "backend": backend,
+                    backend: record["body"][backend], **extra}
         else:
             spec = {"id": record["id"], "operation": operation,
                     "environment": record["environment"]}
@@ -575,6 +581,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
+                      and job.get("backend") not in flashvsr.NODE_TYPES
                       and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
@@ -1006,6 +1013,8 @@ class Controller:
                     job = self.journal.data["jobs"].get(path.removeprefix("/split/jobs/").removesuffix("/gpu"))
                     if not job or not waiting_for_gpu(job) or device == job.get("gpu", self.session_gpu):
                         return web.json_response({"error": "割り当て待ちのジョブに別のGPUを指定してください。"}, status=409)
+                    if job.get("backend") in flashvsr.NODE_TYPES:
+                        return web.json_response({"error": "動画アップスケールは L40S 専用です。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
@@ -1041,7 +1050,7 @@ class Controller:
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
                     return await submit(self, body, key)
-            if path == "/_remote_mcp/h3":
+            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
                 authorize(request, self.journal.data["mode"])
@@ -1051,8 +1060,14 @@ class Controller:
                 body = await request.clone(client_max_size=MAX_BODY + 1).json()
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
-                    tela_spec, selected_gpu, gpu_reason = tela.normalize_request(body)
-                    digest = body_digest({"backend": "tela", "gpu": selected_gpu, "tela": tela_spec})
+                    if path.endswith("/h3"):
+                        backend, node_type = "tela", tela.TELA_NODE_TYPE
+                        arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
+                    else:
+                        backend, arguments = flashvsr.normalize_request(body)
+                        node_type = flashvsr.NODE_TYPES[backend]
+                        selected_gpu, gpu_reason = flashvsr.GPU, f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
+                    digest = body_digest({"backend": backend, "gpu": selected_gpu, backend: arguments})
                     for row in self.journal.data.get("mcp_reviews", {}).values():
                         if row.get("key") == key:
                             raise ValueError("request_id was already used with different content.")
@@ -1065,24 +1080,31 @@ class Controller:
                                 await self.persist()
                             return web.json_response(self.receipt(existing))
                     from comfy_split import input_media
-                    await self.volumes["models"].reload.aio()
-                    async with input_media._lock:
-                        await self.volumes["input"].reload.aio()
-                        tela.verify_request_files(
-                            tela_spec,
-                            models_root=Path(storage.MOUNTS["models"]),
-                            input_root=Path(storage.MOUNTS["input"]),
-                        )
-                        await self.volumes["input"].commit.aio()
-                    if tela_spec["seed"] == -1:
-                        tela_spec["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
+                    if backend in flashvsr.NODE_TYPES and "source_prompt_id" in arguments:
+                        worker_args = flashvsr.resolve_output(arguments, self.journal.data["jobs"])
+                    else:
+                        if backend == "tela":
+                            await self.volumes["models"].reload.aio()
+                        async with input_media._lock:
+                            await self.volumes["input"].reload.aio()
+                            input_root = Path(storage.MOUNTS["input"])
+                            if backend == "tela":
+                                tela.verify_request_files(arguments, models_root=Path(storage.MOUNTS["models"]),
+                                                          input_root=input_root)
+                                if arguments["seed"] == -1:
+                                    arguments["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
+                                worker_args = arguments
+                            else:
+                                require_existing_file(input_root, arguments["filename"], "video")
+                                worker_args = {"volume": "input", **arguments}
+                            await self.volumes["input"].commit.aio()
                     prompt_body = {
-                        "prompt": {"1": {"class_type": tela.TELA_NODE_TYPE, "inputs": tela_spec}},
+                        "prompt": {"1": {"class_type": node_type, "inputs": arguments}},
                         "client_id": "remote-mcp",
-                        "tela": tela_spec,
+                        backend: worker_args,
                     }
                     job = self.journal.enqueue(prompt_body, key)
-                    job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend="tela", mcp_digest=digest)
+                    job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend=backend, mcp_digest=digest)
                     self._uncommitted_jobs.add(job["id"])
                     await self.persist()
                 await self.status()
@@ -1392,7 +1414,8 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         modal.Queue.from_name(app_name + "-commands", create_if_missing=True), volumes,
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
-        tela_workers=tela.deployed_workers(app_name))
+        tela_workers=tela.deployed_workers(app_name),
+        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.NODE_TYPES})
 
 
 if __name__ == "__main__":
