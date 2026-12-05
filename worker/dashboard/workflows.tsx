@@ -29,6 +29,7 @@ type Workflow = Graph & {
 type Link = { id: number; o: Id; os: number; t: Id; ts: number }
 type Gpu = (typeof GPUS)[number]
 type Frozen = { request_id: string; workflow: unknown; gpu: Gpu }
+type PendingRun = Frozen & { doc: number }
 type NodeData = { n: UNode; sub: boolean }
 type IoData = { label: string; slots: IO[]; kind: 'in' | 'out' }
 type GroupData = { title: string; color: string }
@@ -434,7 +435,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [saving, setSaving] = useState(false)
   const [saveName, setSaveName] = useState('')
   const [gpu, setGpu] = useState<Gpu>('auto')
-  const [pending, setPending] = useState<Frozen | null>(null)
+  const [pending, setPending] = useState<PendingRun | null>(null)
   // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
   const revision = useRef(0)
   const docId = useRef(0)
@@ -624,12 +625,13 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
 
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
-  const send = async (req: Frozen, doc = docId.current) => {
-    setPending(req)
+  const send = async (req: Frozen, doc: number) => {
+    const payload: Frozen = { request_id: req.request_id, workflow: req.workflow, gpu: req.gpu }
+    setPending({ ...payload, doc })
     setStage('送信中…')
     let r: Record<string, unknown>
     try {
-      r = obj(await call('enqueue_workflow', req))
+      r = obj(await call('enqueue_workflow', payload))
     } catch (e) {
       setErrors([`送信結果を確認できませんでした。同じリクエストで再送できます: ${errText(e)}`])
       return
@@ -813,7 +815,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       {pending && !busy && (
         <div className="msg" data-tone="warn">
           送信結果を確認できていない実行があります（実行先: {GPU_LABEL[pending.gpu]}）。
-          <button onClick={() => run(() => send(pending))}>同じ内容で再送</button>
+          <button onClick={() => run(() => send(pending, pending.doc))}>同じ内容で再送</button>
           <button onClick={() => setPending(null)}>破棄</button>
         </div>
       )}
