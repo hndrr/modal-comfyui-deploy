@@ -1076,6 +1076,10 @@ class Controller:
                     except Exception:
                         self.journal.data["jobs"].pop(job["id"], None)
                         self.journal.data["next_number"] = prev_next
+                        try:
+                            self.journal.save()
+                        except Exception:
+                            log.warning("Could not revert journal on disk after failed H3 commit", exc_info=True)
                         raise
                 await self.status()
                 return web.json_response(self.receipt(job))

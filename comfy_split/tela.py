@@ -46,6 +46,13 @@ DEFAULT_CHECKPOINTS = {
     "image": "minimax_h3_image_pruned_int8_convrot.safetensors",
 }
 REQUIRED_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+VIDEO_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
+VIDEO_VAE_INT8 = "minimax_h3_video_vae_int8_convrot.safetensors"
+AUDIO_VAE_FP32 = "minimax_h3_audio_vae_fp32.safetensors"
+IMAGE_VAES = (
+    "ostris_h3_image_vae_fp16.safetensors",
+    "minimax_h3_image_vae_fp16.safetensors",
+)
 
 FL2VA_8STEP_KNOTS = "1,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0"
 PRESETS = {
@@ -157,10 +164,13 @@ def job_workflow_payload(job: dict) -> dict | None:
         and node.get("class_type") == TELA_NODE_TYPE
         and isinstance(node.get("inputs"), dict)
     ):
+        arguments = dict(node["inputs"])
+        if job.get("gpu") in TELA_GPUS:
+            arguments["gpu"] = job["gpu"]
         return {
             "backend": "tela",
             "tool": "generate_h3",
-            "arguments": node["inputs"],
+            "arguments": arguments,
             "workflow": None,
             "note": "Generated via generate_h3 (tela); edit arguments and resubmit with generate_h3, not enqueue_workflow.",
         }
@@ -188,6 +198,15 @@ def _require_existing_file(root: Path, rel: str, label: str) -> Path:
     if not target.is_file():
         raise ValueError(f"{label} not found: {rel}")
     return target
+
+
+def _require_any_existing_file(root: Path, rels: tuple[str, ...], label: str) -> Path:
+    root_resolved = root.resolve()
+    for rel in rels:
+        target = (root_resolved / rel).resolve()
+        if target.is_relative_to(root_resolved) and target.is_file():
+            return target
+    raise ValueError(f"{label} not found (expected one of: {', '.join(rels)})")
 
 
 def _validate_size(raw: str, label: str, *, allow_wh: bool = True) -> str:
@@ -564,18 +583,31 @@ def normalize_request(raw) -> tuple[dict, str, str]:
 
 
 def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
-    """Confirm all referenced model and input files exist under their Volume roots."""
+    """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
     _require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
     _require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
     for idx, lora in enumerate(spec.get("loras") or ()):
         _require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
     if spec.get("dwd_adapter"):
         _require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
+    vae_root = models_root / "vae"
+    refs = spec.get("refs") or ()
+    has_visual_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in (IMAGE_EXTS | VIDEO_EXTS) for ref in refs)
+    has_audio_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in AUDIO_EXTS for ref in refs)
+    if spec.get("first_frame") or spec.get("last_frame") or has_visual_ref:
+        _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
+    if spec["mode"] == "image":
+        _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
+    else:
+        if not spec.get("dwd_adapter"):
+            _require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
+        if spec.get("audio", "generate") in {"generate", "forced"} or has_audio_ref:
+            _require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
     if spec.get("first_frame"):
         _require_existing_file(input_root, spec["first_frame"], "first_frame")
     if spec.get("last_frame"):
         _require_existing_file(input_root, spec["last_frame"], "last_frame")
-    for idx, ref in enumerate(spec.get("refs") or ()):
+    for idx, ref in enumerate(refs):
         _require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
 
 

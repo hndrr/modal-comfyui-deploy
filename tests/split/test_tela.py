@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import AioHTTPTestCase
 
-from comfy_split import gateway, media_server, production, saved_catalog, storage, tela
+from comfy_split import gateway, media_server, production, saved_catalog, state, storage, tela
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -22,6 +22,7 @@ def _seed_models(models_root: Path, input_root: Path) -> None:
     (models_root / "diffusion_models").mkdir(parents=True, exist_ok=True)
     (models_root / "text_encoders").mkdir(parents=True, exist_ok=True)
     (models_root / "loras").mkdir(parents=True, exist_ok=True)
+    (models_root / "vae").mkdir(parents=True, exist_ok=True)
     input_root.mkdir(parents=True, exist_ok=True)
     for name in (
         tela.DEFAULT_CHECKPOINTS["fl2va"],
@@ -31,6 +32,12 @@ def _seed_models(models_root: Path, input_root: Path) -> None:
     ):
         (models_root / "diffusion_models" / name).write_bytes(b"dit")
     (models_root / "text_encoders" / tela.REQUIRED_TEXT_ENCODER).write_bytes(b"te")
+    for name in (
+        tela.VIDEO_VAE_INT8,
+        tela.AUDIO_VAE_FP32,
+        tela.IMAGE_VAES[1],
+    ):
+        (models_root / "vae" / name).write_bytes(b"vae")
     for name in (
         "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
         "pika_h3_flex_ref2va_v1_bf16.safetensors",
@@ -191,6 +198,52 @@ class TelaValidationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "22 or 39"):
             tela.normalize_request({"mode": "fl2va", "prompt": "ok", "frames": 24})
+
+    def test_verify_request_files_checks_required_vaes(self):
+        vae = self.models / "vae"
+        # Missing video decoder VAE rejects default video job before GPU allocation.
+        (vae / tela.VIDEO_VAE_INT8).unlink()
+        with self.assertRaisesRegex(ValueError, "video_vae_decode"):
+            tela.validate_request({"mode": "fl2va", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
+
+        # DWD + audio="none" without visual refs needs no VAE at all.
+        (vae / tela.AUDIO_VAE_FP32).unlink()
+        (vae / tela.IMAGE_VAES[1]).unlink()
+        tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "audio": "none"},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+
+        # Adding first_frame with DWD requires video encoder VAE (fp16 or int8).
+        with self.assertRaisesRegex(ValueError, "video_vae"):
+            tela.validate_request(
+                {"mode": "fl2va", "prompt": "ok", "first_frame": "start.png",
+                 "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "audio": "none"},
+                models_root=self.models,
+                input_root=self.inputs,
+            )
+        (vae / tela.VIDEO_VAE_FP16).write_bytes(b"vae")
+        tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "first_frame": "start.png",
+             "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "audio": "none"},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+
+        # Image mode rejects when neither image VAE nor video_vae_decode exists; accepts ostris image VAE.
+        with self.assertRaisesRegex(ValueError, "image_vae"):
+            tela.validate_request({"mode": "image", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
+        (vae / tela.IMAGE_VAES[0]).write_bytes(b"img-vae")
+        tela.validate_request({"mode": "image", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
+
+        # Video with video_vae_decode restored still rejects when audio_vae is missing for audio="generate".
+        (vae / tela.VIDEO_VAE_INT8).write_bytes(b"vae")
+        with self.assertRaisesRegex(ValueError, "audio_vae"):
+            tela.validate_request({"mode": "fl2va", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
+        # audio="none" succeeds without audio_vae.
+        tela.validate_request({"mode": "fl2va", "prompt": "ok", "audio": "none"},
+                              models_root=self.models, input_root=self.inputs)
 
 
 class TelaServerTests(unittest.IsolatedAsyncioTestCase):
@@ -545,15 +598,21 @@ class TelaGatewayTests(AioHTTPTestCase):
             status = await self.control.gpu_status()
             self.assertEqual(status["containers"], 1)
 
-            # A failed commit_prompt rolls back in-memory journal state so no ghost job can be replayed.
+            # A failed data Volume commit rolls back both memory and on-disk journal/saved-jobs state.
             fail_headers = {**headers, "Idempotency-Key": "remote-mcp:h3-fail"}
             next_before = self.control.journal.data["next_number"]
-            with patch.object(self.control, "commit_prompt", side_effect=RuntimeError("volume commit failed")):
+            jobs_before = set(self.control.journal.data["jobs"])
+            with patch.object(self.volumes["data"].commit, "aio", side_effect=RuntimeError("data volume commit failed")):
                 failed = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
                                                 json={"mode": "image", "prompt": "rollback test"})
             self.assertEqual(failed.status, 500)
             self.assertEqual(self.control.journal.data["next_number"], next_before)
-            self.assertFalse(any(j.get("request_id") == "remote-mcp:h3-fail" for j in self.control.journal.data["jobs"].values()))
+            self.assertEqual(set(self.control.journal.data["jobs"]), jobs_before)
+            reopened = state.Journal(self.state)
+            self.assertEqual(set(reopened.data["jobs"]), jobs_before)
+            self.assertEqual(reopened.data["next_number"], next_before)
+            saved_dir = self.state / "saved-jobs"
+            self.assertEqual({p.stem for p in saved_dir.glob("*.json")}, jobs_before)
 
             # Retrying after transient commit failure succeeds cleanly.
             recovered = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
@@ -596,20 +655,24 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertEqual(ok.status, 200)
             self.assertEqual(self.control.journal.data["jobs"][int8_id]["gpu"], "L40S")
 
-        # get_job_workflow returns generate_h3 arguments (not a ComfyUI graph) in both production and saved_catalog.
-        prod = production.production("get_job_workflow", {"prompt_id": nvfp4_id}, self.control.journal.data["jobs"])
+        # get_job_workflow returns generate_h3 arguments (preserving gpu) in both production and saved_catalog.
+        prod = production.production("get_job_workflow", {"prompt_id": int8_id}, self.control.journal.data["jobs"])
         self.assertEqual(prod["backend"], "tela")
         self.assertEqual(prod["tool"], "generate_h3")
         self.assertIsNone(prod["workflow"])
-        self.assertEqual(prod["arguments"]["prompt"], "nvfp4 clip")
+        self.assertEqual(prod["arguments"]["prompt"], "int8 still")
+        self.assertEqual(prod["arguments"]["gpu"], "L40S")
 
         self.control.journal.save()
         catalog = saved_catalog.SavedCatalog(self.state.parent, self.models)
-        saved = catalog.job_workflow({"prompt_id": nvfp4_id})
+        saved = catalog.job_workflow({"prompt_id": int8_id})
         self.assertEqual(saved["backend"], "tela")
         self.assertEqual(saved["tool"], "generate_h3")
         self.assertIsNone(saved["workflow"])
-        self.assertEqual(saved["arguments"]["prompt"], "nvfp4 clip")
+        self.assertEqual(saved["arguments"]["prompt"], "int8 still")
+        self.assertEqual(saved["arguments"]["gpu"], "L40S")
+        _, replayed_gpu, _ = tela.normalize_request(saved["arguments"])
+        self.assertEqual(replayed_gpu, "L40S")
 
 
 if __name__ == "__main__":
