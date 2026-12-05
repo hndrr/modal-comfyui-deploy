@@ -63,6 +63,16 @@ gemini mcp add --transport http comfyui-remote "https://<SPLIT_PUBLIC_HOST>/mcp"
 
 生成の受付で通信が切れたときは、「同じ `request_id` と同じワークフローで再試行して」と伝えてください。`request_id` は二重投入を防ぐためのキーです。結果の確認には、受け付けたジョブの `prompt_id` を使います。
 
+## MiniMax-H3 で短い動画を生成する
+
+H3 のモデルと Turbo LoRA を用意した Split 環境では、チャットから次のように依頼できます。
+
+> MiniMax-H3 で赤い風車が回る短い動画を1本作って。fl2va_turbo8、512×320、56フレーム、音声なし。完成したら動画を開いて。
+
+クライアントは `generate_h3` に `mode: fl2va` と生成条件を渡し、返された `prompt_id` で `get_job_progress` を照会します。受付の再試行には同じ `request_id` と同じ生成条件を使います。完了後は `get_video` に同じ `prompt_id` を渡して再生します。
+
+24時間の共有リンクを設定した環境では、`get_video` がリンクと有効期限を返します。`list_outputs` は用意済みのリンクを照会するだけなので、最初の共有リンクが必要なときは `get_video` を使ってください。[外部メディア配信の設定](setup.md#任意の外部メディア配信)
+
 ## 外部サービスを使うときの承認
 
 生成には Modal の通常の実行料金がかかります。さらに Comfy Cloud や外部 API にプロンプト・歌詞・素材を送るワークフローでは、本人が送信内容と課金先を確認して承認します。同じ「MiniMax Music 3」で曲を作る場合でも、Split app 内でモデルを動かす方法と、Comfy Cloud に送信する方法があります。

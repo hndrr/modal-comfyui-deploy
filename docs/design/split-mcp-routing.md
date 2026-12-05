@@ -167,13 +167,15 @@ flowchart TD
 - Workerは本人・対象アプリ用の署名済みJWTを検証し、固定した転送先だけへ接続します。Modalへ渡すのは専用のProxy Authで、本人のCookie・JWT・Authorizationは取り除きます。Modalの直接URLもProxy Auth必須です。
 - 配信用CPUは保存先内の読み取りだけを受け付けます。読み取り失敗から生成・ComfyUIへの自動切替は行いません。明示的な画面用JSON→API形式の変換要求だけは上の分岐を使います。
 
-R2は現在の経路に含みません。[将来案](split-media-delivery.md#将来案r2-に配信用コピーを置く未実装)として、原本をModalに置いたまま配信用コピーを持つかを整理しています。
+原本は Modal Volume に保存します。外部配信を設定した環境では、配信サービスがコピーを管理し、MCP はその API からリンクを取得します。[外部配信アダプタの仕様](media-delivery-adapter-plan.md)
 
 ## 実装との対応
 
 | 担当 | ファイル |
 | --- | --- |
 | MCP登録、起動待ち、実行先の振り分け | [remote-mcp.ts](../../worker/src/remote-mcp.ts) |
+| H3 の入力検証、Tela ワーカーの起動と生成結果の保存 | [splitapp.py](../../splitapp.py)、[tela.py](../../comfy_split/tela.py) |
+| 完了時の自動転送、MCP からの配信リンク取得 | [media_delivery.py](../../comfy_split/media_delivery.py)、[media-delivery.ts](../../worker/src/media-delivery.ts) |
 | 保存ファイルのMCP呼び出し | [saved-catalog.ts](../../worker/src/saved-catalog.ts)、[saved-media.ts](../../worker/src/saved-media.ts) |
 | 配信用CPUの定義、Volume読取・配信 | [mediaapp.py](../../comfy_split/mediaapp.py)、[saved_catalog.py](../../comfy_split/saved_catalog.py)、[media_server.py](../../comfy_split/media_server.py) |
 | 上流artokunへの限定した呼び出し | [remote-call.mjs](../../mcp/remote-call.mjs)、[surface.json](../../mcp/surface.json) |

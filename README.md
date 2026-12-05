@@ -60,7 +60,8 @@ cp .env.example .env
 ## 主な機能とツール
 
 ### MCP（Model Context Protocol）連携
-CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web、Claude Code、Codex などの AI チャットから自然言語で画像生成を指示できます。
+CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex などから ComfyUI のワークフローを実行できます。MiniMax-H3 の画像・動画は、ワークフローを組まずに専用ツール `generate_h3` で生成できます。[H3 で短い動画を生成する](docs/mcp/usage.md#minimax-h3-で短い動画を生成する)
+
 - 利用者向け: [Split app の MCP 利用ガイド](docs/mcp/usage.md)
 - 管理者向け: [MCP 設定・運用ガイド](docs/mcp/setup.md)
 - ツール仕様: [MCP ツールリファレンス](docs/mcp/tools.md) / [上流ツール対応表](docs/mcp/upstream.md)
@@ -98,7 +99,7 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 | --- | --- |
 | [MCP の経路図](docs/design/split-mcp-routing.md) | 操作ごとの実行先と CPU・GPU を起動する条件 |
 | [メディア配信](docs/design/split-media-delivery.md) | 現在の参照用 CPU による原本の取得・配信 |
-| [メディア配信アダプタ](docs/design/media-delivery-adapter-plan.md) | 外部配信先との任意の API 連携と、MCP の照会・生成結果への組み込み（実装・ローカル連携確認済み。本番反映は別作業） |
+| [メディア配信アダプタ](docs/design/media-delivery-adapter-plan.md) | 生成したファイルの外部配信サービスへの転送と、MCP での配信リンク取得 |
 | [split のストレージ](docs/design/split-storage.md) | 保存先の役割と当時の一度限りの移行方針 |
 | [split の実行環境とストレージ](docs/design/runtime-and-storage.md) | Volume とイメージの使い分け |
 | [Access と Worker](docs/design/cloudflare-access.md) | 認証・WebSocket 中継・迂回経路の遮断 |
@@ -124,10 +125,12 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 │
 ├── comfy_split/                    # split 構成のバックエンド実装
 │   ├── mediaapp.py                 # 保存済みメディア配信専用 CPU アプリ
+│   ├── media_delivery.py           # 完了したジョブの出力を外部配信サービスへ転送
 │   ├── split_guis.py               # /models・/assets 用 Web GUI
 │   ├── gateway.py                  # HTTP/WebSocket 受付とリクエスト中継
 │   ├── modal_proxy.py              # ASGI パス再エンコードと認証付きプロキシ
-│   ├── worker.py                   # オンデマンド GPU ワーカーの実行処理
+│   ├── worker.py                   # ComfyUI ワークフローの実行処理
+│   ├── tela.py                     # MiniMax-H3 の入力検証・専用 GPU ワーカー・出力保存
 │   ├── runtime.py / startup.py     # コンテナライフサイクルと初期化画面制御
 │   ├── cpu_snapshot.py             # CPU Memory Snapshot による復元
 │   ├── storage.py / state.py       # Volume ストレージ・ジョブ状態台帳の管理
@@ -143,6 +146,8 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 │
 ├── worker/                         # Cloudflare Worker（認証・中継・MCP 入口）
 │   ├── src/                        # Access 認証・WebSocket 中継・MCP ハンドラー
+│   ├── dashboard/                  # ワークフロー編集・ジョブ履歴・H3 生成条件の表示
+│   ├── viewer/                     # チャット内で生成結果を表示するビューアー
 │   ├── tests/                      # Worker の自動テストスイート
 │   └── wrangler.jsonc              # Cloudflare Worker 設定ファイル
 │
