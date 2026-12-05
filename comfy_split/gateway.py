@@ -73,6 +73,7 @@ class Controller:
         self.starting = False
         self.startup_phase = "initializing"
         self.snapshot_status = None
+        self._uncommitted_jobs = set()
 
     async def cleanup_storage(self):
         """Caller holds the controller lock; metadata reads never start a GPU."""
@@ -210,6 +211,7 @@ class Controller:
             await self.pin_cpu(True)
         self.journal.save()
         await self.volumes["data"].commit.aio()
+        self._uncommitted_jobs.clear()
 
     async def start(self, app):
         """Recover durable state and interrupted preparations before starting CPU services."""
@@ -579,6 +581,12 @@ class Controller:
             except Exception:
                 log.exception("Could not reconcile job %s; will retry", job["id"])
         while job := self.journal.next_job():
+            if job["id"] in self._uncommitted_jobs:
+                try:
+                    await self.persist()
+                except Exception:
+                    log.exception("Could not commit queued job %s; will retry", job["id"])
+                    break
             await self.spawn(job, "generate")
             await self.status()
 
@@ -1053,6 +1061,8 @@ class Controller:
                             previous = existing.get("mcp_digest") or existing.get("body_digest") or body_digest(existing.get("body"))
                             if previous != digest:
                                 raise ValueError("request_id was already used with different content.")
+                            if existing["id"] in self._uncommitted_jobs:
+                                await self.persist()
                             return web.json_response(self.receipt(existing))
                     await self.volumes["models"].reload.aio()
                     await self.volumes["input"].reload.aio()
@@ -1068,19 +1078,11 @@ class Controller:
                         "client_id": "remote-mcp",
                         "tela": tela_spec,
                     }
-                    prev_next = self.journal.data["next_number"]
+                    await self.volumes["input"].commit.aio()
                     job = self.journal.enqueue(prompt_body, key)
                     job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend="tela", mcp_digest=digest)
-                    try:
-                        await self.commit_prompt()
-                    except Exception:
-                        self.journal.data["jobs"].pop(job["id"], None)
-                        self.journal.data["next_number"] = prev_next
-                        try:
-                            self.journal.save()
-                        except Exception:
-                            log.warning("Could not revert journal on disk after failed H3 commit", exc_info=True)
-                        raise
+                    self._uncommitted_jobs.add(job["id"])
+                    await self.persist()
                 await self.status()
                 return web.json_response(self.receipt(job))
             if path == "/_remote_mcp/operations":

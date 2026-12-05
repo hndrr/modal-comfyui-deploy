@@ -592,16 +592,16 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         _require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
     vae_root = models_root / "vae"
     refs = spec.get("refs") or ()
-    has_visual_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in (IMAGE_EXTS | VIDEO_EXTS) for ref in refs)
-    has_audio_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in AUDIO_EXTS for ref in refs)
-    if spec.get("first_frame") or spec.get("last_frame") or has_visual_ref:
+    has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
+    has_video_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in VIDEO_EXTS for ref in refs)
+    if spec.get("first_frame") or spec.get("last_frame") or has_image_ref or (has_video_ref and spec["mode"] != "image"):
         _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
     if spec["mode"] == "image":
         _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
     else:
         if not spec.get("dwd_adapter"):
             _require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
-        if spec.get("audio", "generate") in {"generate", "forced"} or has_audio_ref:
+        if spec.get("audio", "generate") in {"generate", "forced"}:
             _require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
     if spec.get("first_frame"):
         _require_existing_file(input_root, spec["first_frame"], "first_frame")

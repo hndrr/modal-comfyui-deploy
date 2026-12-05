@@ -584,3 +584,25 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(policy.billing_account("Google Gemini アカウント"), labels["SPLIT_GEMINI_BILLING_LABEL"])
             calls, _ = policy.plan({"1": {"class_type": "OpenRouterText", "inputs": {}}}, DEFS)
             self.assertEqual(calls[0]["account"], labels["SPLIT_OPENROUTER_BILLING_LABEL"])
+
+    async def test_submit_does_not_replay_uncommitted_job_as_200(self):
+        local_graph = {"1": {"class_type": "EmptyImage", "inputs": {"width": 64, "height": 64, "batch_size": 1}}}
+        # Input Volume commit failure happens before admission, leaving 0 jobs in memory.
+        with patch.object(self.control.volumes["input"].commit, "aio", side_effect=RuntimeError("input commit failed")):
+            failed_input = await self.send("input-fail", local_graph)
+        self.assertEqual(failed_input.status, 500)
+        self.assertEqual(self.control.journal.data["jobs"], {})
+
+        # Data Volume commit failure keeps the job uncommitted so replay retries persist instead of returning 200.
+        with patch.object(self.control.volumes["data"].commit, "aio", side_effect=RuntimeError("data commit failed")):
+            failed_data = await self.send("data-fail", local_graph)
+            self.assertEqual(failed_data.status, 500)
+            retry_while_down = await self.send("data-fail", local_graph)
+            self.assertEqual(retry_while_down.status, 500)
+        self.assertEqual(len(self.control.journal.data["jobs"]), 1)
+        expected_id = next(iter(self.control.journal.data["jobs"]))
+
+        recovered = await self.send("data-fail", local_graph)
+        self.assertEqual(recovered.status, 200)
+        self.assertEqual((await recovered.json())["prompt_id"], expected_id)
+        self.assertNotIn(expected_id, self.control._uncommitted_jobs)

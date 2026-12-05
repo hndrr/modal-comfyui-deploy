@@ -231,18 +231,21 @@ class TelaValidationTests(unittest.TestCase):
             input_root=self.inputs,
         )
 
-        # Image mode rejects when neither image VAE nor video_vae_decode exists; accepts ostris image VAE.
+        # Image mode rejects when neither image VAE nor video_vae_decode exists; accepts ostris image VAE
+        # even when a guide video is passed in refs (tela ignores guide videos for 1-frame image output).
+        (vae / tela.VIDEO_VAE_FP16).unlink()
         with self.assertRaisesRegex(ValueError, "image_vae"):
             tela.validate_request({"mode": "image", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
         (vae / tela.IMAGE_VAES[0]).write_bytes(b"img-vae")
-        tela.validate_request({"mode": "image", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
+        tela.validate_request({"mode": "image", "prompt": "ok", "refs": ["guide.mp4"]},
+                              models_root=self.models, input_root=self.inputs)
 
         # Video with video_vae_decode restored still rejects when audio_vae is missing for audio="generate".
         (vae / tela.VIDEO_VAE_INT8).write_bytes(b"vae")
         with self.assertRaisesRegex(ValueError, "audio_vae"):
             tela.validate_request({"mode": "fl2va", "prompt": "ok"}, models_root=self.models, input_root=self.inputs)
-        # audio="none" succeeds without audio_vae.
-        tela.validate_request({"mode": "fl2va", "prompt": "ok", "audio": "none"},
+        # audio="none" succeeds without audio_vae even if an audio ref remains in refs (tela drops it).
+        tela.validate_request({"mode": "fl2va", "prompt": "ok", "audio": "none", "refs": ["voice.wav"]},
                               models_root=self.models, input_root=self.inputs)
 
 
@@ -598,26 +601,53 @@ class TelaGatewayTests(AioHTTPTestCase):
             status = await self.control.gpu_status()
             self.assertEqual(status["containers"], 1)
 
-            # A failed data Volume commit rolls back both memory and on-disk journal/saved-jobs state.
-            fail_headers = {**headers, "Idempotency-Key": "remote-mcp:h3-fail"}
+            # Input Volume commit failure happens before enqueue and leaves the journal untouched.
+            input_fail_headers = {**headers, "Idempotency-Key": "remote-mcp:h3-input-fail"}
             next_before = self.control.journal.data["next_number"]
             jobs_before = set(self.control.journal.data["jobs"])
-            with patch.object(self.volumes["data"].commit, "aio", side_effect=RuntimeError("data volume commit failed")):
-                failed = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
-                                                json={"mode": "image", "prompt": "rollback test"})
-            self.assertEqual(failed.status, 500)
-            self.assertEqual(self.control.journal.data["next_number"], next_before)
+            with patch.object(self.volumes["input"].commit, "aio", side_effect=RuntimeError("input commit failed")):
+                input_failed = await self.client.post("/_remote_mcp/h3", headers=input_fail_headers,
+                                                      json={"mode": "image", "prompt": "input fail"})
+            self.assertEqual(input_failed.status, 500)
             self.assertEqual(set(self.control.journal.data["jobs"]), jobs_before)
-            reopened = state.Journal(self.state)
-            self.assertEqual(set(reopened.data["jobs"]), jobs_before)
-            self.assertEqual(reopened.data["next_number"], next_before)
-            saved_dir = self.state / "saved-jobs"
-            self.assertEqual({p.stem for p in saved_dir.glob("*.json")}, jobs_before)
+            self.assertEqual(self.control.journal.data["next_number"], next_before)
 
-            # Retrying after transient commit failure succeeds cleanly.
+            # Data Volume commit failing after remote upload (e.g. post-commit reload error):
+            # - first request and retries while failing return 500 (never an unpersisted 200)
+            # - dispatch_jobs will not spawn while commit is failing
+            # - once commit recovers, retry returns the exact prompt_id already persisted remotely.
+            fail_headers = {**headers, "Idempotency-Key": "remote-mcp:h3-fail"}
+            persisted_snapshot = {}
+
+            async def commit_uploads_then_fails_reload():
+                persisted_snapshot["data"] = json.loads((self.state / "controller.json").read_text())
+                raise RuntimeError("reload failed after remote volume commit")
+
+            with patch.object(self.volumes["data"].commit, "aio", side_effect=commit_uploads_then_fails_reload):
+                failed = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
+                                                json={"mode": "image", "prompt": "persist retry test"})
+                self.assertEqual(failed.status, 500)
+                still_failing = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
+                                                       json={"mode": "image", "prompt": "persist retry test"})
+                self.assertEqual(still_failing.status, 500)
+                await self.control.dispatch_jobs()
+                # Existing job1 was already spawned once earlier; the uncommitted job must not spawn.
+                self.assertEqual(self.tela_rtx.spawn.aio.await_count, 1)
+
+            persisted_ids = [
+                jid for jid, row in persisted_snapshot["data"]["jobs"].items()
+                if row.get("request_id") == "remote-mcp:h3-fail"
+            ]
+            self.assertEqual(len(persisted_ids), 1)
+            reopened = state.Journal(self.state)
+            self.assertIn(persisted_ids[0], reopened.data["jobs"])
+
+            # Retrying after transient failure persists cleanly and returns the exact persisted prompt_id.
             recovered = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
-                                               json={"mode": "image", "prompt": "rollback test"})
+                                               json={"mode": "image", "prompt": "persist retry test"})
             self.assertEqual(recovered.status, 200)
+            self.assertEqual((await recovered.json())["prompt_id"], persisted_ids[0])
+            self.assertNotIn(persisted_ids[0], self.control._uncommitted_jobs)
 
     async def test_gpu_switching_and_get_job_workflow_for_tela_jobs(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}
