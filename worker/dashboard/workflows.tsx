@@ -639,6 +639,12 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
   const send = async (req: Frozen, doc: WorkflowSource) => {
     const payload: Frozen = { request_id: req.request_id, workflow: req.workflow, gpu: req.gpu }
+    setApprovals(previous => {
+      if (!previous.has(doc)) return previous
+      const next = new Map(previous)
+      next.delete(doc)
+      return next
+    })
     setPending({ ...payload, doc })
     setStage('送信中…')
     let r: Record<string, unknown>
