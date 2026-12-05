@@ -9,25 +9,12 @@ from pathlib import Path
 
 from comfy_split.artifact_scan import require_clean
 from comfy_split import model_provenance
+from comfy_split.storage import catalog_revision
 
 CATEGORIES = frozenset(
     "checkpoints diffusion_models loras text_encoders audio_encoders clip clip_vision controlnet vae embeddings latent_upscale_models upscale_models detection".split()
 )
 WEIGHTS = {".safetensors", ".gguf", ".onnx", ".bin", ".pt", ".pth", ".ckpt"}
-
-
-def catalog_revision(root):
-    """Fingerprint metadata on the gateway's freshly reloaded model mount."""
-    digest = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
-        info = path.lstat()
-        if stat.S_ISDIR(info.st_mode):
-            continue
-        digest.update(os.fsencode(path.relative_to(root)) + b"\0")
-        digest.update(f"{info.st_size}:{info.st_mtime_ns}\n".encode())
-        if stat.S_ISLNK(info.st_mode):
-            digest.update(os.fsencode(os.readlink(path)) + b"\0")
-    return digest.hexdigest()
 
 
 def checked(value, msg):

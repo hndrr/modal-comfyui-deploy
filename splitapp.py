@@ -309,6 +309,8 @@ tela_image = (
         {
             "PATH": "/opt/tela/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "PYTHONPATH": "/opt/split",
+            "SPLIT_APP": APP_NAME,
+            "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
             "TELA_MODELS": MOUNTS["models"],
             "TELA_CACHE": "/tmp/tela-cache",
             "TELA_OVERWRITE": "1",
@@ -333,19 +335,10 @@ tela_worker_options = dict(
     volumes={MOUNTS[key]: volumes[key] for key in ("models", "input", "output", "data")},
 )
 
-
-@app.function(gpu="RTX-PRO-6000", **tela_worker_options)
-async def tela_worker_rtx(spec):
-    from comfy_split.tela import run_tela_worker
-
-    return await run_tela_worker(spec, events, commands, volumes, device="RTX-PRO-6000")
-
-
-@app.function(gpu="L40S", **tela_worker_options)
-async def tela_worker_l40s(spec):
-    from comfy_split.tela import run_tela_worker
-
-    return await run_tela_worker(spec, events, commands, volumes, device="L40S")
+# Register functions from comfy_split.tela directly (like import_model) so the
+# lightweight container never imports splitapp.py or comfyapp.py at startup.
+tela_worker_rtx = app.function(gpu="RTX-PRO-6000", **tela_worker_options)(tela.tela_worker_rtx)
+tela_worker_l40s = app.function(gpu="L40S", **tela_worker_options)(tela.tela_worker_l40s)
 
 
 @app.function(

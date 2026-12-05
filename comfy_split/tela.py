@@ -4,22 +4,29 @@ import asyncio
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
 import uuid
-import queue
 from pathlib import Path, PurePosixPath
 
-import modal
-
-from comfy_split.runtime import OUTPUT, output_tag, published_path
 from comfy_split.state import write_json
-from comfy_split.storage import JOBS, MOUNTS, STATE
+from comfy_split.storage import (
+    JOBS,
+    MOUNTS,
+    OUTPUT,
+    STATE,
+    VOLUME_NAMES,
+    catalog_revision,
+    output_tag,
+    published_path,
+)
 
 TELA_VERSION = "v0.4.10"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
@@ -27,7 +34,6 @@ TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}
 TELA_SHA256 = "5f376da79a7da933414d2941827d11227e3ec7de366342522011a6bdfbaed671"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
-TELA_DEFAULT_GPU = "RTX-PRO-6000"
 TELA_WORKERS = {
     "RTX-PRO-6000": "tela_worker_rtx",
     "L40S": "tela_worker_l40s",
@@ -41,7 +47,7 @@ DEFAULT_CHECKPOINTS = {
 }
 REQUIRED_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
 
-FL2VA_8STEP_KNOTS = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
+FL2VA_8STEP_KNOTS = "1,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0"
 PRESETS = {
     "fl2va_turbo8": {
         "mode": "fl2va",
@@ -68,19 +74,26 @@ PRESETS = {
 }
 
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
-REF_EXTS = IMAGE_EXTS | frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".wav", ".mp3", ".flac", ".ogg", ".m4a"})
+VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
+AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a"})
+REF_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
+
 IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
 AUDIO_MODES = ("generate", "forced", "none")
 SAMPLERS = ("lcm", "euler", "piflow")
 LORA_MODES = ("fold", "branch", "ref")
 DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
+ADA_ONLY_DIT_QUANTS = frozenset({"w4a4"})
 VAE_DEC_QUANTS = ("int8", "int4", "int8:tile", "int4:tile")
+ADA_ONLY_VAE_DEC_QUANTS = frozenset({"int4", "int4:tile"})
 TEXT_QUANTS = ("int8", "int4")
 STEP_CACHES = ("off", "reuse", "tea", "taylor")
 CUDA_GRAPHS = ("off", "on", "auto")
 WINDOW_BLENDS = ("auto", "average", "pin")
 WINDOW_ROPES = ("local", "global")
+MAX_VIDEO_FRAMES = 719  # 17 * 42 + 5 (largest 17k + 5 <= 720)
+TELA_NODE_TYPE = "TelaMiniMaxH3"
 
 _SIZE_MP_RE = re.compile(r"^(\d+(?:\.\d+)?)mp$", re.IGNORECASE)
 _SIZE_WH_RE = re.compile(r"^(\d+)[xX](\d+)$")
@@ -91,14 +104,9 @@ WORKER_ID = uuid.uuid4().hex
 
 
 def deployed_workers(app_name):
+    import modal
+
     return {device: modal.Function.from_name(app_name, name) for device, name in TELA_WORKERS.items()}
-
-
-def allowed_gpus(record_or_spec) -> tuple[str, ...]:
-    spec = record_or_spec.get("body", {}).get("tela") if isinstance(record_or_spec, dict) and "body" in record_or_spec else record_or_spec
-    if isinstance(spec, dict) and _requires_blackwell(spec):
-        return ("RTX-PRO-6000",)
-    return TELA_GPUS
 
 
 def _requires_blackwell(spec: dict) -> bool:
@@ -109,7 +117,57 @@ def _requires_blackwell(spec: dict) -> bool:
     return "nvfp4" in checkpoint
 
 
-def _validate_relpath(raw: str, label: str, *, exts: frozenset[str] | None = None) -> str:
+def _requires_ada(spec: dict) -> bool:
+    quant = spec.get("quant") or {}
+    if quant.get("dit") in ADA_ONLY_DIT_QUANTS:
+        return True
+    if spec.get("mode") != "image" and not spec.get("dwd_adapter"):
+        if quant.get("vae_video_dec") in ADA_ONLY_VAE_DEC_QUANTS:
+            return True
+    return False
+
+
+def allowed_gpus(record_or_spec) -> tuple[str, ...]:
+    """Return Modal GPU names compatible with the quantization settings of this H3 job."""
+    spec = (
+        record_or_spec.get("body", {}).get("tela")
+        if isinstance(record_or_spec, dict) and "body" in record_or_spec
+        else record_or_spec
+    )
+    if not isinstance(spec, dict):
+        return TELA_GPUS
+    needs_blackwell = _requires_blackwell(spec)
+    needs_ada = _requires_ada(spec)
+    if needs_blackwell and needs_ada:
+        return ()
+    if needs_blackwell:
+        return ("RTX-PRO-6000",)
+    if needs_ada:
+        return ("L40S",)
+    return TELA_GPUS
+
+
+def job_workflow_payload(job: dict) -> dict | None:
+    """Return a generate_h3-specific payload for get_job_workflow when the job used tela."""
+    prompt = job.get("body", {}).get("prompt")
+    if (
+        isinstance(prompt, dict)
+        and len(prompt) == 1
+        and isinstance(node := next(iter(prompt.values())), dict)
+        and node.get("class_type") == TELA_NODE_TYPE
+        and isinstance(node.get("inputs"), dict)
+    ):
+        return {
+            "backend": "tela",
+            "tool": "generate_h3",
+            "arguments": node["inputs"],
+            "workflow": None,
+            "note": "Generated via generate_h3 (tela); edit arguments and resubmit with generate_h3, not enqueue_workflow.",
+        }
+    return None
+
+
+def _validate_relpath(raw, label: str, *, exts: frozenset[str] | None = None) -> str:
     if not isinstance(raw, str) or not 0 < len(raw) <= 512:
         raise ValueError(f"{label} must be a non-empty relative path")
     if "\\" in raw or ":" in raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
@@ -132,7 +190,7 @@ def _require_existing_file(root: Path, rel: str, label: str) -> Path:
     return target
 
 
-def _validate_size(raw: str, label: str) -> str:
+def _validate_size(raw: str, label: str, *, allow_wh: bool = True) -> str:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError(f"{label} must be a non-empty string")
     value = raw.strip()
@@ -141,11 +199,13 @@ def _validate_size(raw: str, label: str) -> str:
         if not math.isfinite(mp) or not 0.05 <= mp <= 20.0:
             raise ValueError(f"{label} megapixels must be between 0.05 and 20.0")
         return value.lower()
-    if m := _SIZE_WH_RE.fullmatch(value):
+    if allow_wh and (m := _SIZE_WH_RE.fullmatch(value)):
         w, h = int(m.group(1)), int(m.group(2))
         if not (256 <= w <= 4096 and 256 <= h <= 4096 and w % 32 == 0 and h % 32 == 0):
             raise ValueError(f"{label} width/height must be multiples of 32 in 256..4096")
         return f"{w}x{h}"
+    if not allow_wh:
+        raise ValueError(f"{label} must be <float>mp (e.g. 0.92mp)")
     raise ValueError(f"{label} must be <WxH> or <float>mp (e.g. 832x480 or 0.92mp)")
 
 
@@ -162,13 +222,36 @@ def _validate_knots(raw) -> str:
         raise ValueError("knots must be a comma-separated string or array of numbers")
     if not 2 <= len(values) <= 101 or any(not math.isfinite(v) or not 0.0 <= v <= 1.0 for v in values):
         raise ValueError("knots must contain 2..101 values in [0.0, 1.0]")
-    if values[-1] != 0.0:
+    formatted = []
+    f32_values = []
+    for v in values:
+        f32 = struct.unpack("f", struct.pack("f", v))[0]
+        text = f"{f32:.7g}"
+        parsed = struct.unpack("f", struct.pack("f", float(text)))[0]
+        formatted.append(text)
+        f32_values.append(parsed)
+    if f32_values[-1] != 0.0:
         raise ValueError("knots must end with 0.0")
-    return ",".join(f"{v:g}" for v in values)
+    for prev, curr in zip(f32_values, f32_values[1:]):
+        if not prev > curr:
+            raise ValueError("knots must be strictly decreasing at float32 precision")
+    return ",".join(formatted)
 
 
-def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict, str, str]:
-    """Validate and normalize a generate_h3 request at the CPU admission boundary.
+def _validate_video_frames(frames) -> int:
+    if type(frames) is not int or not 5 <= frames <= MAX_VIDEO_FRAMES:
+        raise ValueError(f"frames for video must be an integer satisfying 17*k + 5 in 5..{MAX_VIDEO_FRAMES} (e.g. 22, 39, 73, 124)")
+    if (frames - 5) % 17 != 0:
+        k = (frames - 5) // 17
+        lower = 17 * k + 5
+        upper = lower + 17
+        hint = f"{lower} or {upper}" if upper <= MAX_VIDEO_FRAMES else str(lower)
+        raise ValueError(f"frames for video must satisfy 17*k + 5 (nearest valid values for {frames}: {hint})")
+    return frames
+
+
+def normalize_request(raw) -> tuple[dict, str, str]:
+    """Validate and normalize a generate_h3 request without touching the filesystem.
 
     Returns (normalized_spec, selected_gpu, gpu_reason).
     """
@@ -218,8 +301,6 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
         "checkpoint",
         exts=frozenset({".safetensors"}),
     )
-    _require_existing_file(models_root / "diffusion_models", checkpoint, "checkpoint")
-    _require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
 
     raw_loras = preset.get("loras", []) if "loras" not in raw or raw["loras"] is None else raw["loras"]
     if not isinstance(raw_loras, list) or len(raw_loras) > 4:
@@ -231,7 +312,6 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
         if not isinstance(entry, dict):
             raise ValueError(f"loras[{idx}] must be an object")
         lora_name = _validate_relpath(entry.get("name"), f"loras[{idx}].name", exts=frozenset({".safetensors"}))
-        _require_existing_file(models_root / "loras", lora_name, f"loras[{idx}].name")
         strength = entry.get("strength", 1.0)
         if not isinstance(strength, (int, float)) or isinstance(strength, bool) or not math.isfinite(strength) or not -4.0 <= float(strength) <= 4.0:
             raise ValueError(f"loras[{idx}].strength must be in [-4.0, 4.0]")
@@ -248,7 +328,6 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
         if mode == "image":
             raise ValueError("dwd_adapter is only supported for video modes")
         dwd_adapter = _validate_relpath(dwd_adapter, "dwd_adapter", exts=frozenset({".safetensors"}))
-        _require_existing_file(models_root / "loras", dwd_adapter, "dwd_adapter")
 
     first_frame = raw.get("first_frame")
     last_frame = raw.get("last_frame")
@@ -256,27 +335,40 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
         if mode != "fl2va":
             raise ValueError("first_frame is only supported with mode='fl2va'")
         first_frame = _validate_relpath(first_frame, "first_frame", exts=IMAGE_EXTS)
-        _require_existing_file(input_root, first_frame, "first_frame")
     if last_frame is not None:
         if mode != "fl2va":
             raise ValueError("last_frame is only supported with mode='fl2va'")
         last_frame = _validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
-        _require_existing_file(input_root, last_frame, "last_frame")
 
     raw_refs = raw.get("refs") or []
     if not isinstance(raw_refs, list) or len(raw_refs) > 9:
         raise ValueError("refs must be an array of at most 9 items")
     refs = []
+    video_ref_count = 0
+    audio_ref_count = 0
     for idx, entry in enumerate(raw_refs):
         if isinstance(entry, str):
             entry = {"filename": entry}
         if not isinstance(entry, dict):
             raise ValueError(f"refs[{idx}] must be an object or filename string")
         fname = _validate_relpath(entry.get("filename"), f"refs[{idx}].filename", exts=REF_EXTS)
-        _require_existing_file(input_root, fname, f"refs[{idx}].filename")
+        ext = PurePosixPath(fname).suffix.lower()
         ref_item = {"filename": fname}
-        if entry.get("size") is not None:
-            ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size")
+        if ext in VIDEO_EXTS:
+            video_ref_count += 1
+            if video_ref_count > 1:
+                raise ValueError("refs accepts at most 1 guide video")
+            if entry.get("size") is not None:
+                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=False)
+        elif ext in AUDIO_EXTS:
+            audio_ref_count += 1
+            if audio_ref_count > 1:
+                raise ValueError("refs accepts at most 1 reference audio file")
+            if entry.get("size") is not None:
+                raise ValueError(f"refs[{idx}].size is not supported for audio references")
+        else:
+            if entry.get("size") is not None:
+                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=True)
         refs.append(ref_item)
     if (first_frame or last_frame) and refs:
         raise ValueError("first_frame/last_frame cannot be combined with refs")
@@ -306,12 +398,12 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
             raise ValueError(f"output_format for image must be one of: {', '.join(IMAGE_OUTPUT_FORMATS)}")
         crf = None
     else:
-        frames = raw.get("frames", 73)
-        if type(frames) is not int or not 5 <= frames <= 720:
-            raise ValueError("frames for video must be an integer in 5..720")
+        frames = _validate_video_frames(raw.get("frames", 73))
         audio = raw.get("audio", "generate")
         if audio not in AUDIO_MODES:
             raise ValueError(f"audio must be one of: {', '.join(AUDIO_MODES)}")
+        if audio == "forced" and video_ref_count == 0 and audio_ref_count == 0:
+            raise ValueError("audio='forced' requires a guide video or reference audio file in refs")
         output_format = raw.get("output_format") or "mp4"
         if output_format != "mp4":
             raise ValueError("output_format for video must be 'mp4'")
@@ -332,6 +424,8 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
             raise ValueError(f"quant.dit must be one of: {', '.join(DIT_QUANTS)}")
         quant["dit"] = quant_raw["dit"]
     if "vae_video_dec" in quant_raw and quant_raw["vae_video_dec"] is not None:
+        if mode == "image" or dwd_adapter:
+            raise ValueError("quant.vae_video_dec cannot be used with mode='image' or dwd_adapter")
         if quant_raw["vae_video_dec"] not in VAE_DEC_QUANTS:
             raise ValueError(f"quant.vae_video_dec must be one of: {', '.join(VAE_DEC_QUANTS)}")
         quant["vae_video_dec"] = quant_raw["vae_video_dec"]
@@ -350,7 +444,13 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     if steps is not None and (type(steps) is not int or not 1 <= steps <= 100):
         raise ValueError("steps must be an integer in 1..100")
 
-    knots_raw = raw.get("knots", preset.get("knots"))
+    # Explicit steps without explicit knots overrides the preset's knots so tela honors steps.
+    if raw.get("knots") is not None:
+        knots_raw = raw["knots"]
+    elif steps is not None:
+        knots_raw = None
+    else:
+        knots_raw = preset.get("knots")
     knots = _validate_knots(knots_raw) if knots_raw is not None else None
 
     cfg = raw.get("cfg", preset.get("cfg"))
@@ -440,18 +540,49 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     if refs:
         spec["refs"] = refs
 
+    candidates = allowed_gpus(spec)
+    if not candidates:
+        raise ValueError("Incompatible quantization combination: NVFP4 requires RTX-PRO-6000 while W4A4/INT4-VAE require L40S")
+
     requested_gpu = raw.get("gpu", "auto")
     if requested_gpu not in ("auto", *TELA_GPUS):
         raise ValueError("gpu must be auto, RTX-PRO-6000, or L40S")
     if requested_gpu == "auto":
-        selected_gpu = TELA_DEFAULT_GPU
-        reason = "H3専用エンジン（tela）：既定でRTX PRO 6000を選択"
+        selected_gpu = candidates[0]
+        if selected_gpu == "L40S":
+            reason = "H3専用エンジン（tela）：指定された量子化（sm_89対応）のためL40Sを選択"
+        else:
+            reason = "H3専用エンジン（tela）：既定でRTX PRO 6000を選択"
     else:
+        if requested_gpu not in candidates:
+            required = ", ".join(candidates)
+            raise ValueError(f"Selected quantization/checkpoint is incompatible with {requested_gpu}; requires {required}")
         selected_gpu = requested_gpu
         reason = f"H3専用エンジン（tela）：ジョブの機種指定（{selected_gpu}）"
-    if selected_gpu == "L40S" and _requires_blackwell(spec):
-        raise ValueError("NVFP4 checkpoints/quantization require RTX-PRO-6000 (Blackwell sm_120)")
 
+    return spec, selected_gpu, reason
+
+
+def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
+    """Confirm all referenced model and input files exist under their Volume roots."""
+    _require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
+    _require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
+    for idx, lora in enumerate(spec.get("loras") or ()):
+        _require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
+    if spec.get("dwd_adapter"):
+        _require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
+    if spec.get("first_frame"):
+        _require_existing_file(input_root, spec["first_frame"], "first_frame")
+    if spec.get("last_frame"):
+        _require_existing_file(input_root, spec["last_frame"], "last_frame")
+    for idx, ref in enumerate(spec.get("refs") or ()):
+        _require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+
+
+def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict, str, str]:
+    """Normalize a generate_h3 request and verify referenced files exist."""
+    spec, selected_gpu, reason = normalize_request(raw)
+    verify_request_files(spec, models_root=models_root, input_root=input_root)
     return spec, selected_gpu, reason
 
 
@@ -461,7 +592,7 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
     quant = spec.get("quant") or {}
     if quant.get("dit"):
         cmd.extend(["--quant", f"dit={quant['dit']}"])
-    if quant.get("vae_video_dec") and spec["mode"] != "image" and not spec.get("dwd_adapter"):
+    if quant.get("vae_video_dec"):
         cmd.extend(["--quant", f"vae-video-dec={quant['vae_video_dec']}"])
     if quant.get("text"):
         cmd.extend(["--quant", f"text={quant['text']}"])
@@ -594,7 +725,17 @@ class TelaServer:
                 pass
             await asyncio.to_thread(proc.wait, 5)
 
-    async def ensure_ready(self, spec: dict, models_revision: str | None, *, startup_timeout: float = 180.0) -> None:
+    async def ensure_ready(
+        self,
+        spec: dict,
+        models_revision: str | None,
+        *,
+        startup_timeout: float = 180.0,
+        is_cancelled=None,
+    ) -> bool:
+        """Ensure `tela serve` is running for `spec`. Returns False if cancelled while starting."""
+        if is_cancelled and await is_cancelled():
+            return False
         cmd = build_serve_command(spec, listen=f"127.0.0.1:{self.port}")
         key = tuple(cmd)
         if (
@@ -603,7 +744,7 @@ class TelaServer:
             and self.command_key == key
             and (not models_revision or self.models_revision == models_revision)
         ):
-            return
+            return True
         await self.stop()
         log_fp = self.log_path.open("wb")
         try:
@@ -620,6 +761,9 @@ class TelaServer:
         self.models_revision = models_revision
         deadline = time.monotonic() + startup_timeout
         while time.monotonic() < deadline:
+            if is_cancelled and await is_cancelled():
+                await self.stop()
+                return False
             if self.process.poll() is not None:
                 tail = self.log_path.read_text(errors="replace")[-1000:] if self.log_path.exists() else ""
                 code = self.process.returncode
@@ -628,7 +772,7 @@ class TelaServer:
             try:
                 health = await asyncio.to_thread(_http_json, self.url + "/health", None, 2.0)
                 if health.get("ready"):
-                    return
+                    return True
             except Exception:
                 pass
             await asyncio.sleep(0.25)
@@ -643,8 +787,25 @@ def _truncate_error(message: str) -> str:
     return (message or "tela execution failed")[:1200]
 
 
+def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> dict:
+    finished_ms = int(time.time() * 1000)
+    messages = []
+    if exec_started_at is not None:
+        messages.append(["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}])
+    messages.append(["execution_interrupted", {"prompt_id": session_id, "timestamp": finished_ms}])
+    return {
+        "status": "cancelled",
+        "history": {
+            "outputs": {},
+            "status": {"status_str": "error", "completed": False, "messages": messages},
+        },
+    }
+
+
 async def run_tela_worker(spec, events, commands, volumes, *, device=None):
     """Execute one MiniMax-H3 job via resident `tela serve` and publish ComfyUI-compatible outputs."""
+    import modal
+
     session_id = spec["id"]
     result_path = JOBS / (session_id + ".json")
     started_path = JOBS / (session_id + ".started.json")
@@ -679,6 +840,9 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
     async def control():
         return await commands.get_many.aio(20, block=False, partition=session_id)
 
+    async def check_interrupt():
+        return any(cmd.get("type") == "interrupt" for cmd in await control())
+
     job_tmp = Path("/tmp/tela-jobs") / session_id
     result = None
     try:
@@ -686,8 +850,10 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
         if server.process is not None and models_revision and server.models_revision and models_revision != server.models_revision:
             await server.stop()
         mounts = ["input", "models", "data", "output"]
+        models_reloaded = True
         if server.process is not None and models_revision and models_revision == server.models_revision:
             mounts.remove("models")
+            models_reloaded = False
         reloaded = await asyncio.gather(*(volumes[name].reload.aio() for name in mounts), return_exceptions=True)
         for name, error in zip(mounts, reloaded):
             if not isinstance(error, BaseException):
@@ -697,6 +863,17 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             print(json.dumps({"event": "tela_volume_busy", "volume": name, "id": session_id}), flush=True)
             await server.stop()
             await volumes[name].reload.aio()
+            if name == "models":
+                models_reloaded = True
+
+        # Record the exact model catalog revision observed on this worker after reload.
+        if models_reloaded:
+            models_root = Path(MOUNTS["models"])
+            actual_models_revision = (
+                await asyncio.to_thread(catalog_revision, models_root) if models_root.is_dir() else models_revision
+            )
+        else:
+            actual_models_revision = server.models_revision
 
         journal_path = STATE / "controller.json"
         if journal_path.exists():
@@ -722,94 +899,81 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
         await volumes["data"].commit.aio()
 
         await report_phase("initializing")
-        await server.ensure_ready(tela_spec, models_revision)
-        print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
+        ready = await server.ensure_ready(tela_spec, actual_models_revision, is_cancelled=check_interrupt)
+        if not ready or await check_interrupt():
+            await server.stop()
+            result = _cancelled_result(session_id)
+        else:
+            print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
 
-        job_tmp.mkdir(parents=True, exist_ok=True)
-        ext = tela_spec["output_format"]
-        output_name = f"h3_{tela_spec['mode']}.{ext}"
-        local_out = job_tmp / output_name
-        payload = build_render_payload(tela_spec, local_out)
-        gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
+            job_tmp.mkdir(parents=True, exist_ok=True)
+            ext = tela_spec["output_format"]
+            output_name = f"h3_{tela_spec['mode']}.{ext}"
+            local_out = job_tmp / output_name
+            payload = build_render_payload(tela_spec, local_out)
+            gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
 
-        exec_started_at = time.time()
-        await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
-        await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
+            exec_started_at = time.time()
+            await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
+            await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
 
-        render_task = asyncio.create_task(asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout)))
-        cancelled = False
-        deadline = time.monotonic() + gen_timeout
-        try:
-            while not render_task.done():
-                for command in await control():
-                    if command.get("type") == "interrupt":
+            render_task = asyncio.create_task(asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout)))
+            cancelled = False
+            deadline = time.monotonic() + gen_timeout
+            try:
+                while not render_task.done():
+                    if await check_interrupt():
                         cancelled = True
                         await server.stop()
                         break
+                    if time.monotonic() >= deadline:
+                        await server.stop()
+                        raise TimeoutError(f"tela render timed out after {gen_timeout}s")
+                    await asyncio.sleep(0.3)
                 if cancelled:
-                    break
-                if time.monotonic() >= deadline:
-                    await server.stop()
-                    raise TimeoutError(f"tela render timed out after {gen_timeout}s")
-                await asyncio.sleep(0.3)
-            if cancelled:
-                render_task.cancel()
-                await asyncio.gather(render_task, return_exceptions=True)
-                exec_finished_at = time.time()
-                result = {
-                    "status": "cancelled",
-                    "history": {
-                        "outputs": {},
-                        "status": {
-                            "status_str": "error",
-                            "completed": False,
-                            "messages": [
-                                ["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}],
-                                ["execution_interrupted", {"prompt_id": session_id, "timestamp": int(exec_finished_at * 1000)}],
-                            ],
-                        },
-                    },
-                }
-            else:
-                response = await render_task
-                if not response.get("ok") or not local_out.is_file():
-                    raise RuntimeError(response.get("error") or "tela did not produce an output file")
-                exec_finished_at = time.time()
-                await report_phase("saving")
-                tag = output_tag(session_id)
-                target = published_path(tag, Path(output_name))
-                destination = OUTPUT / target
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(shutil.copy2, local_out, destination)
-                await volumes["output"].commit.aio()
+                    render_task.cancel()
+                    await asyncio.gather(render_task, return_exceptions=True)
+                    result = _cancelled_result(session_id, exec_started_at)
+                else:
+                    response = await render_task
+                    if not response.get("ok") or not local_out.is_file():
+                        raise RuntimeError(response.get("error") or "tela did not produce an output file")
+                    exec_finished_at = time.time()
+                    await report_phase("saving")
+                    tag = output_tag(session_id)
+                    target = published_path(tag, Path(output_name))
+                    destination = OUTPUT / target
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(shutil.copy2, local_out, destination)
+                    await volumes["output"].commit.aio()
 
-                entry = {"filename": target.name, "subfolder": target.parent.as_posix(), "type": "output"}
-                if ext == "mp4":
-                    entry["format"] = "video/mp4"
-                metrics = {
-                    k: response[k]
-                    for k in ("wall_ms", "encode_ms", "dit_ms", "decode_ms", "io_ms", "frames", "width", "height", "cache_hit")
-                    if k in response
-                }
-                result = {
-                    "status": "completed",
-                    "history": {
-                        "outputs": {"1": {"images": [entry]}},
-                        "status": {
-                            "status_str": "success",
-                            "completed": True,
-                            "messages": [
-                                ["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}],
-                                ["execution_success", {"prompt_id": session_id, "timestamp": int(exec_finished_at * 1000)}],
-                            ],
+                    entry = {"filename": target.name, "subfolder": target.parent.as_posix(), "type": "output"}
+                    if ext == "mp4":
+                        entry["format"] = "video/mp4"
+                    metrics = {
+                        k: response[k]
+                        for k in ("wall_ms", "encode_ms", "dit_ms", "decode_ms", "io_ms", "frames", "width", "height", "cache_hit")
+                        if k in response
+                    }
+                    result = {
+                        "status": "completed",
+                        "history": {
+                            "outputs": {"1": {"images": [entry]}},
+                            "status": {
+                                "status_str": "success",
+                                "completed": True,
+                                "messages": [
+                                    ["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}],
+                                    ["execution_success", {"prompt_id": session_id, "timestamp": int(exec_finished_at * 1000)}],
+                                ],
+                            },
+                            "meta": {"1": {"display_node": "1", "tela": metrics}},
                         },
-                        "meta": {"1": {"display_node": "1", "tela": metrics}},
-                    },
-                }
-        finally:
-            if not render_task.done():
-                render_task.cancel()
-                await asyncio.gather(render_task, return_exceptions=True)
+                    }
+            finally:
+                if not render_task.done():
+                    render_task.cancel()
+                    await asyncio.gather(render_task, return_exceptions=True)
     except Exception as error:
         await server.stop()
         result = {"status": "failed", "error": _truncate_error(str(error) or type(error).__name__)}
@@ -823,3 +987,26 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
     await emit({"type": "result_ready"})
     print(json.dumps({"event": "tela_finished", "id": session_id, "device": device, "seconds": result["seconds"], "status": result["status"]}), flush=True)
     return result
+
+
+def _modal_resources():
+    import modal
+
+    app_name = os.environ["SPLIT_APP"]
+    names = json.loads(os.environ.get("SPLIT_VOLUMES", "")) if os.environ.get("SPLIT_VOLUMES") else VOLUME_NAMES
+    vols = {key: modal.Volume.from_name(names[key]) for key in ("models", "input", "output", "data")}
+    events = modal.Queue.from_name(app_name + "-events")
+    commands = modal.Queue.from_name(app_name + "-commands")
+    return events, commands, vols
+
+
+async def tela_worker_rtx(spec):
+    """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
+    events, commands, vols = _modal_resources()
+    return await run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
+
+
+async def tela_worker_l40s(spec):
+    """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
+    events, commands, vols = _modal_resources()
+    return await run_tela_worker(spec, events, commands, vols, device="L40S")

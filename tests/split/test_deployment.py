@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from comfy_split.config import NODE_PACKS, Settings
 from comfy_split.release import REVISION_ENV
+from comfy_split.storage import MOUNTS
 from comfy_split.extension_sources import (
     EXTENSIONS,
     INTEGRATIONS,
@@ -277,8 +278,16 @@ print(json.dumps({'standalone': True}))
         import comfyapp
 
         definitions = {}
+        raw_functions = {}
+        image_env = {}
         original = modal.App.function
         original_cls = modal.App.cls
+        original_env = modal.Image.env
+
+        def capture_env(image, values):
+            result = original_env(image, values)
+            image_env[result] = values
+            return result
 
         def capture(app, *args, **kwargs):
             decorate = original(app, *args, **kwargs)
@@ -286,6 +295,7 @@ print(json.dumps({'standalone': True}))
                 raw = fn._get_raw_f() if hasattr(fn, "_get_raw_f") else fn
                 if hasattr(raw, "__name__"):
                     definitions[raw.__name__] = kwargs
+                    raw_functions[raw.__name__] = raw
                 return decorate(fn)
             return register
 
@@ -299,6 +309,7 @@ print(json.dumps({'standalone': True}))
         with (patch.dict(os.environ, {**PLAIN, "SPLIT_MEDIA_DELIVERY_SECRET": "media-delivery-secret"}),
               patch.object(modal.App, "function", capture),
               patch.object(modal.App, "cls", capture_cls),
+              patch.object(modal.Image, "env", capture_env),
               patch.object(modal.Secret, "from_name", wraps=modal.Secret.from_name) as named,
               patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
             runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
@@ -312,4 +323,29 @@ print(json.dumps({'standalone': True}))
             self.assertEqual(definitions[worker_name]["gpu"], expected_gpu)
             self.assertTrue(definitions[worker_name]["block_network"])
             self.assertNotIn("enable_memory_snapshot", definitions[worker_name])
-            self.assertNotIn("/environment", definitions[worker_name]["volumes"])
+            self.assertNotIn(MOUNTS["environment"], definitions[worker_name]["volumes"])
+            self.assertEqual(raw_functions[worker_name].__module__, "comfy_split.tela")
+            tela_env = image_env[definitions[worker_name]["image"]]
+            self.assertEqual(tela_env["SPLIT_APP"], "comfyui-split")
+            self.assertIn("SPLIT_VOLUMES", tela_env)
+
+    def test_tela_worker_module_imports_without_gateway_or_comfy_dependencies(self):
+        """Lightweight tela containers must boot without aiohttp, dotenv, PIL, comfyapp or splitapp."""
+        script = '''
+import sys
+
+class ForbidHeavyDeps:
+    BLOCKED = frozenset({"aiohttp", "dotenv", "PIL", "comfyapp", "splitapp"})
+    def find_spec(self, fullname, path, target=None):
+        if fullname.split(".", 1)[0] in self.BLOCKED:
+            raise ModuleNotFoundError(f"Blocked in tela container: {fullname}")
+        return None
+
+sys.meta_path.insert(0, ForbidHeavyDeps())
+from comfy_split import tela
+assert callable(tela.tela_worker_rtx)
+assert callable(tela.tela_worker_l40s)
+'''
+        result = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
+            text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)

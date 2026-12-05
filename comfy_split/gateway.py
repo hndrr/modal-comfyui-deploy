@@ -1043,13 +1043,7 @@ class Controller:
                 body = await request.clone(client_max_size=MAX_BODY + 1).json()
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
-                    await self.volumes["models"].reload.aio()
-                    await self.volumes["input"].reload.aio()
-                    tela_spec, selected_gpu, gpu_reason = tela.validate_request(
-                        body,
-                        models_root=Path(storage.MOUNTS["models"]),
-                        input_root=Path(storage.MOUNTS["input"]),
-                    )
+                    tela_spec, selected_gpu, gpu_reason = tela.normalize_request(body)
                     digest = body_digest({"backend": "tela", "gpu": selected_gpu, "tela": tela_spec})
                     for row in self.journal.data.get("mcp_reviews", {}).values():
                         if row.get("key") == key:
@@ -1060,16 +1054,29 @@ class Controller:
                             if previous != digest:
                                 raise ValueError("request_id was already used with different content.")
                             return web.json_response(self.receipt(existing))
+                    await self.volumes["models"].reload.aio()
+                    await self.volumes["input"].reload.aio()
+                    tela.verify_request_files(
+                        tela_spec,
+                        models_root=Path(storage.MOUNTS["models"]),
+                        input_root=Path(storage.MOUNTS["input"]),
+                    )
                     if tela_spec["seed"] == -1:
                         tela_spec["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
                     prompt_body = {
-                        "prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": tela_spec}},
+                        "prompt": {"1": {"class_type": tela.TELA_NODE_TYPE, "inputs": tela_spec}},
                         "client_id": "remote-mcp",
                         "tela": tela_spec,
                     }
+                    prev_next = self.journal.data["next_number"]
                     job = self.journal.enqueue(prompt_body, key)
                     job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend="tela", mcp_digest=digest)
-                    await self.commit_prompt()
+                    try:
+                        await self.commit_prompt()
+                    except Exception:
+                        self.journal.data["jobs"].pop(job["id"], None)
+                        self.journal.data["next_number"] = prev_next
+                        raise
                 await self.status()
                 return web.json_response(self.receipt(job))
             if path == "/_remote_mcp/operations":

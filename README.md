@@ -209,7 +209,7 @@ CPU/GPU 分離構成（Split app）は MCP に対応しており、ChatGPT Web�
 | [SageAttention](https://github.com/woct0rdho/SageAttention)（ビルド元 fork） | `abi3_stable` ブランチ | [Apache-2.0](https://github.com/woct0rdho/SageAttention/blob/abi3_stable/LICENSE) |
 | [comfy-kitchen](https://github.com/Comfy-Org/comfy-kitchen) | 0.2.40（ライセンス確認時の参照版） | [Apache-2.0](https://github.com/Comfy-Org/comfy-kitchen/blob/v0.2.40/LICENSE) |
 | [comfy-aimdo](https://github.com/Comfy-Org/comfy-aimdo) | 0.6.0（ライセンス確認時の参照版） | [GNU GPL v3](https://github.com/Comfy-Org/comfy-aimdo/blob/v0.6.0/LICENSE) |
-| [tela](https://github.com/sfumato-ai/tela) | v0.4.10（Split app の H3 専用ワーカー） | [Sfumato Source-Available Community License v1.0](https://github.com/sfumato-ai/tela/blob/v0.4.10/LICENSE)（個人・非営利・小規模商用は無料） |
+| [tela](https://github.com/sfumato-ai/tela) | v0.4.10（Split app の H3 専用ワーカー） | [Sfumato Source-Available Community License v1.0](https://github.com/sfumato-ai/tela/blob/v0.4.10/LICENSE)（個人、学術・非営利の研究、年間総収益と外部資金がいずれも 100 万米ドル未満の組織は無料。それ以上の商用利用には商用ライセンスが必要。詳細は LICENSE を参照） |
 
 #### 通常構成で追加する Python ライブラリ
 

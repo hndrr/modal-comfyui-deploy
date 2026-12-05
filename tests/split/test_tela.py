@@ -2,7 +2,11 @@
 
 import asyncio
 import json
+import socket
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import AioHTTPTestCase
 
-from comfy_split import gateway, media_server, tela
+from comfy_split import gateway, media_server, production, saved_catalog, storage, tela
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -30,10 +34,22 @@ def _seed_models(models_root: Path, input_root: Path) -> None:
     for name in (
         "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
         "pika_h3_flex_ref2va_v1_bf16.safetensors",
+        "pi_h3_dwd_adapter.safetensors",
     ):
         (models_root / "loras" / name).write_bytes(b"lora")
     (input_root / "start.png").write_bytes(b"png")
     (input_root / "ref.png").write_bytes(b"png")
+    (input_root / "ref2.jpg").write_bytes(b"jpg")
+    (input_root / "guide.mp4").write_bytes(b"mp4")
+    (input_root / "guide2.mp4").write_bytes(b"mp4")
+    (input_root / "voice.wav").write_bytes(b"wav")
+    (input_root / "voice2.wav").write_bytes(b"wav")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 class TelaValidationTests(unittest.TestCase):
@@ -75,6 +91,74 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(payload["width"], 832)
         self.assertEqual(payload["frames"], 124)
 
+    def test_explicit_steps_drops_preset_knots_and_refs_combinations(self):
+        spec, _, _ = tela.validate_request(
+            {"mode": "fl2va", "preset": "fl2va_turbo8", "prompt": "ok", "steps": 12},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+        self.assertEqual(spec["steps"], 12)
+        self.assertNotIn("knots", spec)
+        self.assertNotIn("--knots", tela.build_serve_command(spec))
+
+        ref_spec, _, _ = tela.validate_request(
+            {
+                "mode": "ref2va",
+                "prompt": "singing portrait",
+                "refs": [
+                    {"filename": "ref.png", "size": "512x512"},
+                    "ref2.jpg",
+                    {"filename": "guide.mp4", "size": "0.5mp"},
+                    "voice.wav",
+                ],
+                "audio": "forced",
+                "frames": 719,
+            },
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+        self.assertEqual(ref_spec["frames"], 719)
+        self.assertEqual(ref_spec["audio"], "forced")
+        self.assertEqual(len(ref_spec["refs"]), 4)
+
+    def test_gpu_quantization_compatibility_bidirectional(self):
+        spec_w4a4, gpu_w4a4, _ = tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "w4a4"}},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+        self.assertEqual(gpu_w4a4, "L40S")
+        self.assertEqual(tela.allowed_gpus(spec_w4a4), ("L40S",))
+
+        spec_int4_vae, gpu_int4_vae, _ = tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int4:tile"}},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+        self.assertEqual(gpu_int4_vae, "L40S")
+        self.assertEqual(tela.allowed_gpus(spec_int4_vae), ("L40S",))
+
+        spec_nvfp4, gpu_nvfp4, _ = tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "nvfp4"}},
+            models_root=self.models,
+            input_root=self.inputs,
+        )
+        self.assertEqual(gpu_nvfp4, "RTX-PRO-6000")
+        self.assertEqual(tela.allowed_gpus(spec_nvfp4), ("RTX-PRO-6000",))
+
+        # Conflicting Blackwell + Ada quantization cannot run on any GPU.
+        for bad_quant in (
+            {"checkpoint": "minimax-h3-fl2va-nvfp4.safetensors", "quant": {"dit": "w4a4"}},
+            {"quant": {"dit": "nvfp4", "vae_video_dec": "int4"}},
+            {"quant": {"dit": "w4a4"}, "gpu": "RTX-PRO-6000"},
+            {"quant": {"vae_video_dec": "int4"}, "gpu": "RTX-PRO-6000"},
+            {"quant": {"dit": "nvfp4a8"}, "gpu": "L40S"},
+        ):
+            with self.subTest(bad_quant=bad_quant):
+                with self.assertRaises(ValueError):
+                    tela.validate_request({"mode": "fl2va", "prompt": "ok", **bad_quant},
+                                          models_root=self.models, input_root=self.inputs)
+
     def test_validation_rejects_traversal_missing_files_and_incompatible_options(self):
         cases = [
             {"mode": "fl2va", "prompt": "ok", "checkpoint": "../escape.safetensors"},
@@ -85,24 +169,91 @@ class TelaValidationTests(unittest.TestCase):
             {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "nvfp4"}, "gpu": "L40S"},
             {"mode": "image", "prompt": "ok", "audio": "generate"},
             {"mode": "image", "prompt": "ok", "frames": 22},
+            {"mode": "image", "prompt": "ok", "quant": {"vae_video_dec": "int8"}},
+            {"mode": "fl2va", "prompt": "ok", "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "quant": {"vae_video_dec": "int8"}},
             {"mode": "fl2va", "prompt": "ok", "width": 500, "height": 500},
+            {"mode": "fl2va", "prompt": "ok", "frames": 24},
+            {"mode": "fl2va", "prompt": "ok", "frames": 720},
+            {"mode": "fl2va", "prompt": "ok", "audio": "forced"},
+            {"mode": "fl2va", "prompt": "ok", "audio": "forced", "refs": ["ref.png"]},
+            {"mode": "ref2va", "prompt": "ok", "refs": ["guide.mp4", "guide2.mp4"]},
+            {"mode": "ref2va", "prompt": "ok", "refs": ["voice.wav", "voice2.wav"]},
+            {"mode": "ref2va", "prompt": "ok", "refs": [{"filename": "guide.mp4", "size": "832x480"}]},
+            {"mode": "ref2va", "prompt": "ok", "refs": [{"filename": "voice.wav", "size": "0.5mp"}]},
+            {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.5, 0.6, 0.0]},
+            {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.5, 0.1]},
+            {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.50000001, 0.5, 0.0]},
         ]
         for body in cases:
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     tela.validate_request(body, models_root=self.models, input_root=self.inputs)
 
+        with self.assertRaisesRegex(ValueError, "22 or 39"):
+            tela.normalize_request({"mode": "fl2va", "prompt": "ok", "frames": 24})
+
+
+class TelaServerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ensure_ready_starts_reuses_and_stops_subprocess(self):
+        port = _free_port()
+        stub_script = (
+            "import json, sys\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "class H(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers()\n"
+            "        self.wfile.write(json.dumps({'ready': True}).encode())\n"
+            "    def log_message(self, *a): pass\n"
+            f"HTTPServer(('127.0.0.1', {port}), H).serve_forever()\n"
+        )
+        srv = tela.TelaServer(port=port)
+        with tempfile.TemporaryDirectory() as tmp:
+            srv.log_path = Path(tmp) / "tela.log"
+            try:
+                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", stub_script]):
+                    self.assertTrue(await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0))
+                    first_pid = srv.process.pid
+                    # Same command + models_revision reuses existing process.
+                    self.assertTrue(await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0))
+                    self.assertEqual(srv.process.pid, first_pid)
+            finally:
+                await srv.stop()
+            self.assertIsNone(srv.process)
+
+    async def test_ensure_ready_honours_cancel_and_reports_early_exit(self):
+        port = _free_port()
+        srv = tela.TelaServer(port=port)
+        with tempfile.TemporaryDirectory() as tmp:
+            srv.log_path = Path(tmp) / "tela.log"
+            # Cancel during startup loop before /health is ever ready.
+            polls = 0
+            async def cancel_on_second():
+                nonlocal polls
+                polls += 1
+                return polls >= 2
+            try:
+                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", "import time; time.sleep(30)"]):
+                    ready = await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0, is_cancelled=cancel_on_second)
+                self.assertFalse(ready)
+                self.assertIsNone(srv.process)
+
+                # Early crash surfaces exit code + log tail.
+                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", "import sys; print('boom'); sys.exit(3)"]):
+                    with self.assertRaisesRegex(RuntimeError, "code 3.*boom"):
+                        await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0)
+            finally:
+                await srv.stop()
+
 
 class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_run_tela_worker_publishes_output_and_keeps_return_under_8kib(self):
+    async def test_run_tela_worker_publishes_output_and_records_local_models_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            output_dir = root / "output"
-            jobs_dir = root / "jobs"
-            state_dir = root / "state"
-            output_dir.mkdir()
-            jobs_dir.mkdir()
-            state_dir.mkdir()
+            output_dir, jobs_dir, state_dir, models_dir = root / "output", root / "jobs", root / "state", root / "models"
+            for d in (output_dir, jobs_dir, state_dir, models_dir):
+                d.mkdir()
+            (models_dir / "weight.safetensors").write_bytes(b"weights")
+            expected_rev = storage.catalog_revision(models_dir)
 
             vols = volume_mocks("input", "output", "data", "models")
             emitted = []
@@ -118,7 +269,7 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "out": str(out_path), "wall_ms": 12300.0, "dit_ms": 9900.0, "frames": 124}
 
             fake_server = tela.TelaServer()
-            fake_server.ensure_ready = AsyncMock()
+            fake_server.ensure_ready = AsyncMock(return_value=True)
             fake_server.stop = AsyncMock()
 
             spec = {
@@ -126,7 +277,7 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 "operation": "generate",
                 "backend": "tela",
                 "allocation": "alloc-1",
-                "models_revision": "rev-1",
+                "models_revision": "stale-gateway-rev",
                 "tela": {
                     "mode": "fl2va",
                     "checkpoint": tela.DEFAULT_CHECKPOINTS["fl2va"],
@@ -143,6 +294,7 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
             }
 
             with (
+                patch.dict(tela.MOUNTS, {**tela.MOUNTS, "models": str(models_dir)}),
                 patch.object(tela, "OUTPUT", output_dir),
                 patch.object(tela, "JOBS", jobs_dir),
                 patch.object(tela, "STATE", state_dir),
@@ -154,6 +306,8 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "completed")
             # Ensure sync/async Modal RPC payload fits well below the 8 KiB spawn() limit.
             self.assertLess(len(json.dumps(result).encode()), 8192)
+            # Worker records the locally computed models_revision after reloading the Volume.
+            self.assertEqual(fake_server.ensure_ready.await_args.args[1], expected_rev)
             rows = media_server.output_rows({"history": result["history"]})
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["kind"], "video")
@@ -170,19 +324,28 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 d.mkdir()
             vols = volume_mocks("input", "output", "data", "models")
             events = SimpleNamespace(put=remote_mock())
+
+            render_started = threading.Event()
+            render_release = threading.Event()
+            render_exited = threading.Event()
+
+            async def get_many(*args, **kwargs):
+                return [{"type": "interrupt"}] if render_started.is_set() else []
+
             commands = SimpleNamespace(
                 get=remote_mock("run"),
-                get_many=remote_mock([{"type": "interrupt"}]),
+                get_many=SimpleNamespace(aio=AsyncMock(side_effect=get_many)),
             )
 
             def slow_http(url, payload=None, timeout=60.0):
-                import time
-                time.sleep(5)
-                return {"ok": True}
+                render_started.set()
+                render_release.wait(timeout=5.0)
+                render_exited.set()
+                raise RuntimeError("connection closed after server stop")
 
             fake_server = tela.TelaServer()
-            fake_server.ensure_ready = AsyncMock()
-            fake_server.stop = AsyncMock()
+            fake_server.ensure_ready = AsyncMock(return_value=True)
+            fake_server.stop = AsyncMock(side_effect=lambda: render_release.set())
 
             spec = {
                 "id": "22222222-2222-4222-8222-222222222222",
@@ -213,6 +376,88 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 result = await tela.run_tela_worker(spec, events, commands, vols, device="L40S")
 
             self.assertEqual(result["status"], "cancelled")
+            self.assertTrue(render_started.is_set())
+            self.assertTrue(render_exited.wait(timeout=2.0))
+            fake_server.stop.assert_awaited()
+            self.assertEqual(list(output_dir.rglob("*")), [])
+
+    async def test_run_tela_worker_interrupt_during_startup_skips_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_dir, jobs_dir, state_dir = root / "output", root / "jobs", root / "state"
+            for d in (output_dir, jobs_dir, state_dir):
+                d.mkdir()
+            vols = volume_mocks("input", "output", "data", "models")
+            events = SimpleNamespace(put=remote_mock())
+            commands = SimpleNamespace(get=remote_mock("run"), get_many=remote_mock([{"type": "interrupt"}]))
+
+            fake_server = tela.TelaServer()
+            fake_server.ensure_ready = AsyncMock(return_value=False)
+            fake_server.stop = AsyncMock()
+            http_spy = unittest.mock.Mock(side_effect=AssertionError("render must not be called"))
+
+            spec = {
+                "id": "33333333-3333-4333-8333-333333333333",
+                "operation": "generate",
+                "backend": "tela",
+                "tela": {"mode": "image", "checkpoint": tela.DEFAULT_CHECKPOINTS["image"], "loras": [],
+                         "prompt": "test", "prompt_neg": "", "frames": 1, "seed": 7, "output_format": "png",
+                         "quant": {}, "spark": False},
+            }
+            with (
+                patch.object(tela, "OUTPUT", output_dir),
+                patch.object(tela, "JOBS", jobs_dir),
+                patch.object(tela, "STATE", state_dir),
+                patch.object(tela, "server", fake_server),
+                patch.object(tela, "_http_json", http_spy),
+            ):
+                result = await tela.run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
+            self.assertEqual(result["status"], "cancelled")
+            http_spy.assert_not_called()
+
+    async def test_run_tela_worker_started_marker_and_render_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_dir, jobs_dir, state_dir = root / "output", root / "jobs", root / "state"
+            for d in (output_dir, jobs_dir, state_dir):
+                d.mkdir()
+            vols = volume_mocks("input", "output", "data", "models")
+            events = SimpleNamespace(put=remote_mock())
+            commands = SimpleNamespace(get=remote_mock("run"), get_many=remote_mock([]))
+            fake_server = tela.TelaServer()
+            fake_server.ensure_ready = AsyncMock(return_value=True)
+            fake_server.stop = AsyncMock()
+
+            # Pre-existing .started.json prevents automatic replay.
+            started_id = "44444444-4444-4444-8444-444444444444"
+            (jobs_dir / f"{started_id}.started.json").write_text('{"id":"x"}')
+            base_tela = {"mode": "image", "checkpoint": tela.DEFAULT_CHECKPOINTS["image"], "loras": [],
+                         "prompt": "test", "prompt_neg": "", "frames": 1, "seed": 7, "output_format": "png",
+                         "quant": {}, "spark": False}
+            with (
+                patch.object(tela, "OUTPUT", output_dir),
+                patch.object(tela, "JOBS", jobs_dir),
+                patch.object(tela, "STATE", state_dir),
+                patch.object(tela, "server", fake_server),
+            ):
+                unknown = await tela.run_tela_worker({"id": started_id, "operation": "generate", "tela": base_tela},
+                                                     events, commands, vols, device="RTX-PRO-6000")
+            self.assertEqual(unknown["status"], "unknown")
+            fake_server.ensure_ready.assert_not_awaited()
+
+            # Render failure stops the server and persists status=failed.
+            fail_id = "55555555-5555-4555-8555-555555555555"
+            with (
+                patch.object(tela, "OUTPUT", output_dir),
+                patch.object(tela, "JOBS", jobs_dir),
+                patch.object(tela, "STATE", state_dir),
+                patch.object(tela, "server", fake_server),
+                patch.object(tela, "_http_json", return_value={"ok": False, "error": "CUDA OOM"}),
+            ):
+                failed = await tela.run_tela_worker({"id": fail_id, "operation": "generate", "tela": base_tela},
+                                                    events, commands, vols, device="RTX-PRO-6000")
+            self.assertEqual(failed["status"], "failed")
+            self.assertIn("CUDA OOM", failed["error"])
             fake_server.stop.assert_awaited()
 
 
@@ -257,7 +502,7 @@ class TelaGatewayTests(AioHTTPTestCase):
         await super().tearDownAsync()
         self.tmp.cleanup()
 
-    async def test_h3_endpoint_requires_remote_mcp_auth_and_routes_to_tela_worker(self):
+    async def test_h3_endpoint_auth_idempotency_after_deletion_and_commit_rollback(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}
         with patch.dict(gateway.storage.MOUNTS, mounts):
             unauth = await self.client.post("/_remote_mcp/h3", json={"mode": "image", "prompt": "hi"})
@@ -268,14 +513,15 @@ class TelaGatewayTests(AioHTTPTestCase):
                 "X-Modal-Execution-Mode": "split",
                 "Idempotency-Key": "remote-mcp:h3-1",
             }
-            payload = {"mode": "image", "preset": "image_pdd6", "prompt": "courtyard", "seed": -1}
+            payload = {"mode": "fl2va", "preset": "fl2va_turbo8", "prompt": "courtyard", "first_frame": "start.png", "seed": -1}
             first = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
             self.assertEqual(first.status, 200)
             receipt1 = await first.json()
             self.assertEqual(receipt1["backend"], "tela")
             self.assertEqual(receipt1["gpu"], "RTX-PRO-6000")
 
-            # Same request_id with seed=-1 replays the original receipt idempotently.
+            # Idempotent replay succeeds even if the referenced input file was removed afterward.
+            (self.inputs / "start.png").unlink()
             replay = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
             self.assertEqual(replay.status, 200)
             self.assertEqual((await replay.json())["prompt_id"], receipt1["prompt_id"])
@@ -298,6 +544,72 @@ class TelaGatewayTests(AioHTTPTestCase):
             # gpu_status counts running tela workers too.
             status = await self.control.gpu_status()
             self.assertEqual(status["containers"], 1)
+
+            # A failed commit_prompt rolls back in-memory journal state so no ghost job can be replayed.
+            fail_headers = {**headers, "Idempotency-Key": "remote-mcp:h3-fail"}
+            next_before = self.control.journal.data["next_number"]
+            with patch.object(self.control, "commit_prompt", side_effect=RuntimeError("volume commit failed")):
+                failed = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
+                                                json={"mode": "image", "prompt": "rollback test"})
+            self.assertEqual(failed.status, 500)
+            self.assertEqual(self.control.journal.data["next_number"], next_before)
+            self.assertFalse(any(j.get("request_id") == "remote-mcp:h3-fail" for j in self.control.journal.data["jobs"].values()))
+
+            # Retrying after transient commit failure succeeds cleanly.
+            recovered = await self.client.post("/_remote_mcp/h3", headers=fail_headers,
+                                               json={"mode": "image", "prompt": "rollback test"})
+            self.assertEqual(recovered.status, 200)
+
+    async def test_gpu_switching_and_get_job_workflow_for_tela_jobs(self):
+        mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split"}
+        with patch.dict(gateway.storage.MOUNTS, mounts):
+            r_nvfp4 = await self.client.post(
+                "/_remote_mcp/h3", headers={**headers, "Idempotency-Key": "remote-mcp:nvfp4"},
+                json={"mode": "fl2va", "prompt": "nvfp4 clip", "quant": {"dit": "nvfp4"}},
+            )
+            r_w4a4 = await self.client.post(
+                "/_remote_mcp/h3", headers={**headers, "Idempotency-Key": "remote-mcp:w4a4"},
+                json={"mode": "fl2va", "prompt": "w4a4 clip", "quant": {"dit": "w4a4"}},
+            )
+            r_int8 = await self.client.post(
+                "/_remote_mcp/h3", headers={**headers, "Idempotency-Key": "remote-mcp:int8"},
+                json={"mode": "image", "prompt": "int8 still"},
+            )
+        nvfp4_id = (await r_nvfp4.json())["prompt_id"]
+        w4a4_id = (await r_w4a4.json())["prompt_id"]
+        int8_id = (await r_int8.json())["prompt_id"]
+
+        for job_id in (nvfp4_id, w4a4_id, int8_id):
+            job = self.control.journal.data["jobs"][job_id]
+            job.update(status="running", allocation="alloc-" + job_id[:6], allocation_granted=False,
+                       call_id="fc-" + job_id[:6], submitted_at=time.time() - 600)
+
+        # Manual GPU switching obeys allowed_gpus(): NVFP4 cannot move to L40S, W4A4 cannot move to RTX, none can move to L4.
+        self.assertEqual((await self.client.post(f"/split/jobs/{nvfp4_id}/gpu", json={"gpu": "L40S"})).status, 409)
+        self.assertEqual((await self.client.post(f"/split/jobs/{w4a4_id}/gpu", json={"gpu": "RTX-PRO-6000"})).status, 409)
+        self.assertEqual((await self.client.post(f"/split/jobs/{int8_id}/gpu", json={"gpu": "L4"})).status, 409)
+
+        # Compatible int8 job can switch from RTX-PRO-6000 to L40S.
+        with patch.object(self.control, "revoke_allocation", new=AsyncMock()):
+            ok = await self.client.post(f"/split/jobs/{int8_id}/gpu", json={"gpu": "L40S"})
+            self.assertEqual(ok.status, 200)
+            self.assertEqual(self.control.journal.data["jobs"][int8_id]["gpu"], "L40S")
+
+        # get_job_workflow returns generate_h3 arguments (not a ComfyUI graph) in both production and saved_catalog.
+        prod = production.production("get_job_workflow", {"prompt_id": nvfp4_id}, self.control.journal.data["jobs"])
+        self.assertEqual(prod["backend"], "tela")
+        self.assertEqual(prod["tool"], "generate_h3")
+        self.assertIsNone(prod["workflow"])
+        self.assertEqual(prod["arguments"]["prompt"], "nvfp4 clip")
+
+        self.control.journal.save()
+        catalog = saved_catalog.SavedCatalog(self.state.parent, self.models)
+        saved = catalog.job_workflow({"prompt_id": nvfp4_id})
+        self.assertEqual(saved["backend"], "tela")
+        self.assertEqual(saved["tool"], "generate_h3")
+        self.assertIsNone(saved["workflow"])
+        self.assertEqual(saved["arguments"]["prompt"], "nvfp4 clip")
 
 
 if __name__ == "__main__":
