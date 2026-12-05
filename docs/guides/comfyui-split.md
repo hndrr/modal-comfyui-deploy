@@ -23,6 +23,8 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 ### 1. デプロイ
 
+既存の画像ビューアを Worker の `get_image` に移行する場合は、以下の Split 本体の更新より先に、`worker/` で `npm run deploy` を実行してください。配信用 CPU がない旧構成では、旧 Worker が更新後の Split から画像を取得できなくなります。[画像ビューアの導入・更新順序](../mcp/setup.md#画像ビューアの導入更新順序)
+
 ```bash
 ./scripts/modal.sh deploy splitapp.py
 ```
@@ -39,7 +41,7 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 #### MiniMax-H3 を MCP から使う構成の更新
 
-H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイが完了したら、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。最後に `worker/` で `npm run deploy` を実行し、MCP クライアントのツール一覧で `generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
+H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
 ### 2. ブラウザからの接続（Cloudflare Access）
 

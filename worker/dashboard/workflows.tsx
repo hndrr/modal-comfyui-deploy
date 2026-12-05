@@ -606,8 +606,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     const p = problems(await call('save_workflow', { filename: name, workflow: wf }))
     if (p.length) { setErrors(p); return }
     setNote(`保存しました: ${name}`)
-    if (typeof source === 'symbol') {
-      // A draft's first save gives its pending run and approval the same filename.
+    if (!current) {
+      // First save of a draft or job workflow moves its pending run and approval to the file.
       setPending(p => p?.doc === source ? { ...p, doc: name } : p)
       if (approval) setApprovals(previous => {
         const next = new Map(previous)
@@ -639,12 +639,6 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
   const send = async (req: Frozen, doc: WorkflowSource) => {
     const payload: Frozen = { request_id: req.request_id, workflow: req.workflow, gpu: req.gpu }
-    setApprovals(previous => {
-      if (!previous.has(doc)) return previous
-      const next = new Map(previous)
-      next.delete(doc)
-      return next
-    })
     setPending({ ...payload, doc })
     setStage('送信中…')
     let r: Record<string, unknown>
@@ -675,6 +669,12 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const submit = () => run(async () => {
     // Record before converting: edits made while converting are not part of this run.
     const doc = source
+    setApprovals(previous => {
+      if (!previous.has(doc)) return previous
+      const next = new Map(previous)
+      next.delete(doc)
+      return next
+    })
     sentAt.current = revision.current
     setStage('API形式に変換中…')
     const api = await toApi()
