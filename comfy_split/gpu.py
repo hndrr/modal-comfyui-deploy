@@ -44,8 +44,12 @@ async def pool_stats(workers):
 
 async def deployed_gpu_count():
     """Uncached control-plane count for the CPU-side acceptance scripts."""
-    workers = deployed_workers(os.environ["SPLIT_APP"], os.getenv("SPLIT_SESSION_GPU", DEFAULT))
-    return sum(s.num_total_runners for s in await pool_stats(workers.values()))
+    from comfy_split import tela
+
+    app_name = os.environ["SPLIT_APP"]
+    workers = deployed_workers(app_name, os.getenv("SPLIT_SESSION_GPU", DEFAULT))
+    all_workers = [*workers.values(), *tela.deployed_workers(app_name).values()]
+    return sum(s.num_total_runners for s in await pool_stats(all_workers))
 
 
 def request_gpu(value):

@@ -113,7 +113,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const list=await (await request(jwt)).json();
   const enqueue=list.result.tools.find(t=>t.name==='enqueue_workflow');
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
-  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation"])
+  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3"])
     assert.ok(list.result.tools.some(t => t.name === name));
   const appReads = ["read_split_dashboard_jobs", "convert_split_workflow", "read_split_node_choices", "read_split_thumbnails"];
   for (const name of appReads) {
@@ -379,4 +379,27 @@ test('an external submission advertises only its trusted browser link, never a p
       assert.equal(info.gpu,'L4');
     }else assert.ok(r.isError);
   }
+});
+
+test('generate_h3 forwards validated payload with idempotency key to /_remote_mcp/h3',async()=>{
+  let sent;
+  const send=async(path,opts)=>{
+    if(path==='/split/startup')return Response.json({ready:true});
+    sent={path,headers:opts.headers,body:JSON.parse(opts.body)};
+    return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:5,gpu:'RTX-PRO-6000',gpu_reason:'tela',backend:'tela'});
+  };
+  const r=await callSplit(send,'generate_h3',{request_id:'h3-req-1',mode:'fl2va',preset:'fl2va_turbo8',prompt:'hello',frames:124});
+  assert.ok(!r.isError);
+  assert.equal(sent.path,'/_remote_mcp/h3');
+  assert.equal(sent.headers['X-Split-Remote-Tool'],'1');
+  assert.equal(sent.headers['Idempotency-Key'],'remote-mcp:h3-req-1');
+  assert.equal('request_id' in sent.body,false);
+  assert.equal(sent.body.mode,'fl2va');
+  const out=JSON.parse(r.content[0].text);
+  assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
+  assert.equal(out.backend,'tela');
+  const rejected=await callSplit(async p=>p==='/split/startup'?Response.json({ready:true}):Response.json({error:'NVFP4 requires RTX-PRO-6000'},{status:409}),
+    'generate_h3',{request_id:'h3-req-2',mode:'fl2va',prompt:'hi',gpu:'L40S'});
+  assert.equal(rejected.isError,true);
+  assert.match(rejected.content[0].text,/NVFP4 requires RTX-PRO-6000/);
 });

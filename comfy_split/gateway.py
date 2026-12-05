@@ -22,9 +22,9 @@ from comfy_split.extensions import load_extensions, check_requirements, reserved
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, workflow_scan
+from comfy_split import gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, tela, workflow_scan
 from comfy_split.job_progress import waiting_for_gpu
-from comfy_split.state import ACTIVE, Journal, job_history, write_json
+from comfy_split.state import ACTIVE, Journal, body_digest, job_history, write_json
 
 log = logging.getLogger(__name__)
 
@@ -40,11 +40,12 @@ def manager_path(path):
 
 class Controller:
     def __init__(self, worker, events, commands, volumes, root=storage.STATE, *, ui_function=None,
-                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None):
+                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None):
         """Create the controller's journal, locks and background-task state."""
         self.worker = worker  # Default worker exposed to existing controller extensions.
         self.session_gpu = os.environ.get("SPLIT_SESSION_GPU", gpu.DEFAULT)
         self.workers = {self.session_gpu: worker, **(other_workers or {})}
+        self.tela_workers = dict(tela_workers or {})
         self.cpu_worker = cpu_worker
         self.events, self.commands, self.volumes = events, commands, volumes
         self.journal = Journal(root)
@@ -80,7 +81,8 @@ class Controller:
         if time.monotonic() < self.cleanup_due:
             return
         self.cleanup_due = time.monotonic() + 5
-        stats = await gpu.pool_stats([*self.workers.values(), *([self.cpu_worker] if self.cpu_worker else [])])
+        stats = await gpu.pool_stats([*self.workers.values(), *self.tela_workers.values(),
+                                      *([self.cpu_worker] if self.cpu_worker else [])])
         if any(s.num_total_runners or s.backlog for s in stats):
             return
         data = self.journal.data
@@ -172,7 +174,7 @@ class Controller:
         async with self.gpu_stats_lock:
             if time.monotonic() >= self.gpu_stats_expiry:
                 try:
-                    stats = await gpu.pool_stats(self.workers.values())
+                    stats = await gpu.pool_stats([*self.workers.values(), *self.tela_workers.values()])
                     self.gpu_stats = {"containers": sum(s.num_total_runners for s in stats),
                                       "checked_at": time.time()}
                 except Exception:
@@ -358,29 +360,38 @@ class Controller:
         # The prior job may still own a warm container. Return to the dispatcher
         # while it scales down so cancellation and status stay responsive.
         if operation != "generate" and target != "CPU":
-            others = await gpu.pool_stats(w for device, w in self.workers.items() if device != target)
+            others = await gpu.pool_stats([*(w for device, w in self.workers.items() if device != target),
+                                           *self.tela_workers.values()])
             if any(s.num_total_runners or s.backlog for s in others):
                 return
+        is_tela = operation == "generate" and record.get("backend") == "tela"
         extra = {}
         if operation == "generate":
             await self.volumes["input"].commit.aio()
             await self.volumes["models"].reload.aio()
             root = Path(storage.MOUNTS["models"])
             extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, root)
-            if target != "CPU" and record.get("prefetch_candidates"):
+            if not is_tela and target != "CPU" and record.get("prefetch_candidates"):
                 extra["prefetch_candidates"] = record["prefetch_candidates"]
-        try:
-            check_requirements(record.get("body"), record)
-            for extension in self.plugins:
-                hook = getattr(extension, "before_dispatch", None)
-                if hook:
-                    values = hook(record)
-                    if set(values) & {"id", "operation", "environment", "body", "token", "mcp_guard", "models_revision", "prefetch_candidates", "allocation"}:
-                        raise ValueError("Extension attempted to replace core worker fields")
-                    extra.update(values)
-        except ValueError as error:
-            await self.finish(record, {"status": "failed", "error": str(error)})
-            return
+        if is_tela:
+            worker = self.tela_workers.get(target)
+            if worker is None:
+                await self.finish(record, {"status": "failed", "error": f"H3専用ワーカー（{target}）が利用できません。"})
+                return
+        else:
+            try:
+                check_requirements(record.get("body"), record)
+                for extension in self.plugins:
+                    hook = getattr(extension, "before_dispatch", None)
+                    if hook:
+                        values = hook(record)
+                        if set(values) & {"id", "operation", "environment", "body", "token", "mcp_guard", "models_revision", "prefetch_candidates", "allocation"}:
+                            raise ValueError("Extension attempted to replace core worker fields")
+                        extra.update(values)
+            except ValueError as error:
+                await self.finish(record, {"status": "failed", "error": str(error)})
+                return
+            worker = self.cpu_worker if target == "CPU" else self.workers[target]
         # Persist intent BEFORE spawn. A crash between spawn and call-id commit
         # leaves an unknown job, which recovery must never blindly resubmit.
         self.gpu_stats_expiry = 0
@@ -389,13 +400,16 @@ class Controller:
             record.update(allocation=extra["allocation"], submitted_at=time.time(), allocation_granted=False)
         record["status"] = "dispatching"
         await self.persist()
-        spec = {"id": record["id"], "operation": operation,
-                "environment": record["environment"]}
-        for key in ("body", "token", "mcp_guard"):
-            if key in record:
-                spec[key] = record[key]
-        spec.update(extra)
-        worker = self.cpu_worker if target == "CPU" else self.workers[target]
+        if is_tela:
+            spec = {"id": record["id"], "operation": "generate", "backend": "tela",
+                    "tela": record["body"]["tela"], **extra}
+        else:
+            spec = {"id": record["id"], "operation": operation,
+                    "environment": record["environment"]}
+            for key in ("body", "token", "mcp_guard"):
+                if key in record:
+                    spec[key] = record[key]
+            spec.update(extra)
         try:
             call = await worker.spawn.aio(spec)
         except Exception:
@@ -559,6 +573,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
+                      and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
             except Exception:
@@ -878,7 +893,7 @@ class Controller:
     @staticmethod
     def receipt(job):
         return {"prompt_id": job["id"], "number": job["number"], "node_errors": {},
-                **{k: job[k] for k in ("gpu", "gpu_reason") if k in job}}
+                **{k: job[k] for k in ("gpu", "gpu_reason", "backend") if k in job}}
 
     def prepare_prompt(self, body):
         for extension in self.plugins:
@@ -983,6 +998,8 @@ class Controller:
                     job = self.journal.data["jobs"].get(path.removeprefix("/split/jobs/").removesuffix("/gpu"))
                     if not job or not waiting_for_gpu(job) or device == job.get("gpu", self.session_gpu):
                         return web.json_response({"error": "割り当て待ちのジョブに別のGPUを指定してください。"}, status=409)
+                    if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
+                        return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
                     return web.json_response({"prompt_id": job["id"], "gpu": device})
             if path == "/split/mode" and request.method == "POST":
@@ -1016,6 +1033,45 @@ class Controller:
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
                     return await submit(self, body, key)
+            if path == "/_remote_mcp/h3":
+                from comfy_split.remote_mcp import authorize
+                from comfy_split.mcp_approvals import MAX_BODY
+                authorize(request, self.journal.data["mode"])
+                key = request.headers.get("Idempotency-Key")
+                if not key or len(key) > 160:
+                    raise ValueError("MCP submission requires a bounded idempotency key.")
+                body = await request.clone(client_max_size=MAX_BODY + 1).json()
+                async with self.lock:
+                    authorize(request, self.journal.data["mode"])
+                    await self.volumes["models"].reload.aio()
+                    await self.volumes["input"].reload.aio()
+                    tela_spec, selected_gpu, gpu_reason = tela.validate_request(
+                        body,
+                        models_root=Path(storage.MOUNTS["models"]),
+                        input_root=Path(storage.MOUNTS["input"]),
+                    )
+                    digest = body_digest({"backend": "tela", "gpu": selected_gpu, "tela": tela_spec})
+                    for row in self.journal.data.get("mcp_reviews", {}).values():
+                        if row.get("key") == key:
+                            raise ValueError("request_id was already used with different content.")
+                    for existing in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values()):
+                        if existing.get("request_id") == key:
+                            previous = existing.get("mcp_digest") or existing.get("body_digest") or body_digest(existing.get("body"))
+                            if previous != digest:
+                                raise ValueError("request_id was already used with different content.")
+                            return web.json_response(self.receipt(existing))
+                    if tela_spec["seed"] == -1:
+                        tela_spec["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
+                    prompt_body = {
+                        "prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": tela_spec}},
+                        "client_id": "remote-mcp",
+                        "tela": tela_spec,
+                    }
+                    job = self.journal.enqueue(prompt_body, key)
+                    job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend="tela", mcp_digest=digest)
+                    await self.commit_prompt()
+                await self.status()
+                return web.json_response(self.receipt(job))
             if path == "/_remote_mcp/operations":
                 from comfy_split.remote_mcp import operations
                 return await operations(self, request)
@@ -1320,7 +1376,8 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         modal.Queue.from_name(app_name + "-events", create_if_missing=True),
         modal.Queue.from_name(app_name + "-commands", create_if_missing=True), volumes,
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
-        other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"))
+        other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
+        tela_workers=tela.deployed_workers(app_name))
 
 
 if __name__ == "__main__":

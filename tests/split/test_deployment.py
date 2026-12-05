@@ -305,5 +305,11 @@ print(json.dumps({'standalone': True}))
         self.assertEqual([(c.args[0], c.kwargs["required_keys"]) for c in named.call_args_list],
                          [("media-delivery-secret", ["MEDIA_DELIVERY"])])
         self.assertEqual([s.name for s in definitions["ui"]["secrets"]], ["media-delivery-secret"])
-        for worker_name in ("GpuWorker", "gpu_worker_l4", "gpu_worker_l40s", "cpu_worker"):
+        for worker_name in ("GpuWorker", "gpu_worker_l4", "gpu_worker_l40s", "cpu_worker",
+                            "tela_worker_rtx", "tela_worker_l40s"):
             self.assertEqual(definitions[worker_name]["secrets"], [])
+        for worker_name, expected_gpu in (("tela_worker_rtx", "RTX-PRO-6000"), ("tela_worker_l40s", "L40S")):
+            self.assertEqual(definitions[worker_name]["gpu"], expected_gpu)
+            self.assertTrue(definitions[worker_name]["block_network"])
+            self.assertNotIn("enable_memory_snapshot", definitions[worker_name])
+            self.assertNotIn("/environment", definitions[worker_name]["volumes"])

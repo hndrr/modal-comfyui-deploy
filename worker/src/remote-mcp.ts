@@ -140,24 +140,28 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
             : await getMedia("video", send, browserOrigin, videoSchema.parse(args));
         }
         const submit = name === "enqueue_workflow";
-        const r = await send(submit ? "/_remote_mcp/submit" : "/_remote_mcp/call",{
+        const h3 = name === "generate_h3";
+        const { request_id: _h3Rid, ...h3Payload } = h3 ? args : {};
+        const r = await send(submit ? "/_remote_mcp/submit" : h3 ? "/_remote_mcp/h3" : "/_remote_mcp/call",{
           method:"POST",signal:AbortSignal.timeout(50_000),
-          headers: submit ? {"X-Split-Remote-Tool":"1","Idempotency-Key":"remote-mcp:"+args.request_id} : {"X-Split-Remote-Tool":"1"},
-          body:JSON.stringify(submit ? {prompt:args.workflow,client_id:"remote-mcp",gpu:args.gpu} : {name,arguments:args}),
+          headers: (submit || h3)
+            ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
+            : {"X-Split-Remote-Tool":"1"},
+          body:JSON.stringify(submit ? {prompt:args.workflow,client_id:"remote-mcp",gpu:args.gpu} : h3 ? h3Payload : {name,arguments:args}),
         });
         if (r.status === 409) return await rejected(r);
         if (!r.ok) return failure("Split tool returned HTTP "+r.status+
-          (submit ? ". If retrying this submission, reuse the same request_id and workflow." : "."));
-        if (submit) {
-          if (r.status===202) {
+          ((submit || h3) ? ". If retrying this submission, reuse the same request_id and unchanged parameters." : "."));
+        if (submit || h3) {
+          if (submit && r.status===202) {
             const pending=await r.json<{status:string;approval_path:string;expires_at:number;gpu?:string;gpu_reason?:string}>();
             return {content:[{type:"text",text:JSON.stringify({status:"approval_required",request_id:args.request_id,
               approval_url:receiptLink(pending,browserOrigin),expires_at:pending.expires_at,gpu:pending.gpu,gpu_reason:pending.gpu_reason,
               instructions:"Give this link to the owner. Do not open or approve it on their behalf. No job has started."})}]};
           }
-          const job = await r.json<{prompt_id:string;number:number;gpu?:string;gpu_reason?:string}>();
+          const job = await r.json<{prompt_id:string;number:number;gpu?:string;gpu_reason?:string;backend?:string}>();
           if (!job.prompt_id) throw new Error("Missing receipt");
-          return {content:[{type:"text",text:JSON.stringify({request_id:args.request_id,prompt_id:job.prompt_id,number:job.number,gpu:job.gpu,gpu_reason:job.gpu_reason})}]};
+          return {content:[{type:"text",text:JSON.stringify({request_id:args.request_id,prompt_id:job.prompt_id,number:job.number,gpu:job.gpu,gpu_reason:job.gpu_reason,...(job.backend ? {backend:job.backend} : {})})}]};
         }
         return await r.json<CallToolResult>();
       }
@@ -176,8 +180,8 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     const waiting=failure("Split CPU is starting. Retry after 2 seconds; keep the same request_id. No tool was executed.");
     return name==="read_audio_part" || name==="read_video_part" || name==="read_split_review_part" ? {...waiting,_meta:{"split/starting":true}} : waiting;
   } catch {
-    return failure(name==="enqueue_workflow" ?
-      "No receipt available. Retry only with the SAME request_id and unchanged workflow." : "Split CPU request failed; retry the read.");
+    return failure((name==="enqueue_workflow" || name==="generate_h3") ?
+      "No receipt available. Retry only with the SAME request_id and unchanged parameters." : "Split CPU request failed; retry the read.");
   }
 }
 
@@ -282,6 +286,45 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));
+  server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated native tela CUDA worker without ComfyUI or PyTorch. Returns prompt_id immediately; inspect progress, outputs and media with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files (first_frame, last_frame, refs) must be filenames already stored in split inputs (via upload_media, reuse_output or list_inputs). Presets fl2va_turbo8, ref2va_pika6 and image_pdd6 fill matching defaults while explicit fields override them.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{
+      request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+      mode:z.enum(["fl2va","ref2va","image"]).describe("fl2va for T2V/I2V/first+last-frame video+audio, ref2va for multi-reference video+audio, image for MiniMax-H3-Image stills."),
+      preset:z.enum(["fl2va_turbo8","ref2va_pika6","image_pdd6"]).optional().describe("Optional preset filling default checkpoint, LoRA, sampler, shift and knots."),
+      prompt:z.string().min(1).max(16384),
+      prompt_neg:z.string().max(8192).optional(),
+      checkpoint:relative.optional().describe("Relative .safetensors filename under diffusion_models/."),
+      loras:z.array(z.union([relative,z.object({name:relative,strength:z.number().min(-4).max(4).optional(),mode:z.enum(["fold","branch","ref"]).optional()})])).max(4).optional(),
+      first_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
+      last_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
+      refs:z.array(z.union([relative,z.object({filename:relative,size:z.string().max(32).optional()})])).max(9).optional().describe("Input image/video/audio filenames under split inputs (mutually exclusive with first_frame/last_frame)."),
+      size:z.string().max(32).optional().describe("Target resolution such as '832x480' or '0.92mp' (alternative to width+height)."),
+      width:z.number().int().min(256).max(4096).optional(),
+      height:z.number().int().min(256).max(4096).optional(),
+      frames:z.number().int().min(1).max(720).optional().describe("Frame count (5..720 for video, 1 for image)."),
+      seed:z.number().int().min(-1).max(0xFFFFFFFF).optional().describe("Seed >= 0 or -1 for random."),
+      audio:z.enum(["generate","forced","none"]).optional().describe("Video audio mode (video modes only; pass external audio files via refs)."),
+      output_format:z.enum(["mp4","png","jpg","webp"]).optional(),
+      crf:z.number().int().min(0).max(51).optional(),
+      quant:z.object({dit:z.enum(["bf16","int8","w4a4","w4a8","nvfp4","nvfp4a8"]).optional(),vae_video_dec:z.enum(["int8","int4","int8:tile","int4:tile"]).optional(),text:z.enum(["int8","int4"]).optional()}).optional(),
+      sampler:z.enum(["lcm","euler","piflow"]).optional(),
+      steps:z.number().int().min(1).max(100).optional(),
+      knots:z.union([z.string().max(1024),z.array(z.number().min(0).max(1)).min(2).max(101)]).optional(),
+      cfg:z.number().min(1).max(20).optional(),
+      shift:z.string().max(32).optional().describe("Video/audio flow shift such as '6/3' or '12/3'."),
+      spark:z.boolean().optional().describe("Enable Spark-H3 block-sparse attention (default true for video)."),
+      ref_cache:z.string().max(64).optional().describe("Reference KV cache: 'off', 'auto', 'dna', or 'dna:0,3'."),
+      step_cache:z.enum(["off","reuse","tea","taylor"]).optional(),
+      step_cache_thresh:z.number().gt(0).lte(2).optional(),
+      dwd_adapter:relative.optional().describe("Optional pi-H3 DWD adapter filename under loras/ (video modes only)."),
+      window_frames:z.number().int().min(22).max(362).optional(),
+      window_overlap:z.number().int().min(5).max(120).optional(),
+      window_blend:z.enum(["auto","average","pin"]).optional(),
+      window_rope:z.enum(["local","global"]).optional(),
+      cuda_graph:z.enum(["off","on","auto"]).optional(),
+      gpu:z.enum(["auto","RTX-PRO-6000","L40S"]).optional().describe("GPU choice (default auto -> RTX-PRO-6000; L40S for non-NVFP4 cost-priority runs)."),
+    }},a=>call("generate_h3",a,browserOrigin));
   server.registerTool("queue",{_meta:dashboard("queue"),description:"List jobs or check prompt_id status.",annotations:read,
     inputSchema:{action:z.enum(["list","status"]),prompt_id:z.string().optional()}},a=>call("queue",a));
   server.registerTool("get_history",{_meta:dashboard("get_history"),description:"Read saved job history, output filenames, errors and timing without starting ComfyUI. diagnose prefers a failed job in the recent history window. Saved records are not live progress; use get_job_progress for that.",annotations:read,

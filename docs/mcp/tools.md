@@ -82,11 +82,12 @@ CLI の転送は、`upload_id + filename` で開始・再開位置を確認し�
 
 GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` も従来どおり画像・音声・動画だけを対象にします。
 
-## 生成する・状況を見る・止める（7ツール）
+## 生成する・状況を見る・止める（8ツール）
 
 | ツール | 主な引数・アクション | できること・返るもの | 実行先・保存への影響 |
 | --- | --- | --- | --- |
 | `enqueue_workflow` | `request_id`、API形式の `workflow`、任意の `gpu`（`auto`＝料金優先、`auto-speed`＝速度優先、または `L4`・`L40S`・`RTX-PRO-6000`、明示試行用の `CPU`） | 選択結果の `gpu` と優先設定を含む理由の `gpu_reason` を返す。`prompt_id`、または外部送信の `approval_required` と本人用確認リンク | ComfyUI CPUで受付。対応済みAPI・軽い入出力だけならCPU、それ以外はGPUを起動。明示的な `CPU` 指定ならCPU対応未登録でもCPUで試行する。CPU指定でもMCPの拒否・承認条件は維持。外部送信は対応版の承認機能を適用して利用する |
+| `generate_h3` | `request_id`、`mode`（`fl2va` / `ref2va` / `image`）、`prompt`、任意で `preset`（`fl2va_turbo8` / `ref2va_pika6` / `image_pdd6`）、`checkpoint`、`loras`、`first_frame` / `last_frame` / `refs`、サイズ・`frames`・`spark`・`quant`・`gpu`（`auto` / `RTX-PRO-6000` / `L40S`）など | ComfyUI を経由せず H3 専用エンジン（`tela`）で生成を受付し、`prompt_id`・`gpu`・`gpu_reason`・`backend: "tela"` を返す。進捗・キャンセル・出力取得は共通ツールを使用 | ComfyUI CPUで受付 → 外向き通信遮断の H3 専用 GPU ワーカーで実行 → 出力と完了記録を通常と同じ Volume に保存 |
 | `queue` | `action: list / status`。個別確認は `prompt_id` | ジョブ一覧、または指定したジョブの現在の状態 | ComfyUI CPU。新規ジョブを作らない |
 | `get_job_progress` | `prompt_id` | 状態と実行段階、現在のノード、ステップ、CPU/GPUと選択理由、エラー、各種時間 | ComfyUI CPU。GPUを新規起動しない |
 | `get_modal_job_diagnostics` | `prompt_id`、任意で `source`・`limit` | 現在のワーカー呼び出しのModal側の状態と直近ログ。`source` は `system`・`stderr`・`stdout`、件数は既定30、最大100 | ComfyUI CPUから対象の呼び出しを照会 |

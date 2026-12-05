@@ -11,7 +11,7 @@ import uuid
 
 import modal
 
-from comfy_split import gpu, node_packs
+from comfy_split import gpu, node_packs, tela
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -285,6 +285,67 @@ async def gpu_worker_l40s(spec):
                  "cpu": 2, "memory": 8192, "max_containers": 1})
 async def cpu_worker(spec):
     return await run_job(spec)
+
+
+# Dedicated MiniMax-H3 inference workers (zero PyTorch/ComfyUI, network blocked).
+tela_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("curl", "ca-certificates", "ffmpeg")
+    .run_commands(
+        f"curl -fsSL --retry 3 {tela.TELA_URL} -o /tmp/{tela.TELA_TARBALL}",
+        f"echo '{tela.TELA_SHA256}  /tmp/{tela.TELA_TARBALL}' | sha256sum --check -",
+        "mkdir -p /opt/tela",
+        f"tar -xzf /tmp/{tela.TELA_TARBALL} -C /opt/tela",
+        f"rm -f /tmp/{tela.TELA_TARBALL}",
+    )
+    .pip_install("modal==1.6.4")
+    .add_local_dir(
+        "comfy_split",
+        "/opt/split/comfy_split",
+        copy=True,
+        ignore=["**/__pycache__/**", "**/*.pyc"],
+    )
+    .env(
+        {
+            "PATH": "/opt/tela/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PYTHONPATH": "/opt/split",
+            "TELA_MODELS": MOUNTS["models"],
+            "TELA_CACHE": "/tmp/tela-cache",
+            "TELA_OVERWRITE": "1",
+            "TELA_PRELOAD_CODECS": "1",
+            "NO_COLOR": "1",
+            "SPLIT_GENERATION_TIMEOUT": str(FUNCTION_TIMEOUT),
+        }
+    )
+)
+
+tela_worker_options = dict(
+    image=tela_image,
+    secrets=[],
+    cpu=8,
+    memory=65536,
+    min_containers=0,
+    max_containers=GENERATION_LIMIT,
+    scaledown_window=30,
+    timeout=86400,
+    retries=0,
+    block_network=True,
+    volumes={MOUNTS[key]: volumes[key] for key in ("models", "input", "output", "data")},
+)
+
+
+@app.function(gpu="RTX-PRO-6000", **tela_worker_options)
+async def tela_worker_rtx(spec):
+    from comfy_split.tela import run_tela_worker
+
+    return await run_tela_worker(spec, events, commands, volumes, device="RTX-PRO-6000")
+
+
+@app.function(gpu="L40S", **tela_worker_options)
+async def tela_worker_l40s(spec):
+    from comfy_split.tela import run_tela_worker
+
+    return await run_tela_worker(spec, events, commands, volumes, device="L40S")
 
 
 @app.function(
