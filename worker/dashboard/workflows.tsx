@@ -437,6 +437,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [pending, setPending] = useState<Frozen | null>(null)
   // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
   const revision = useRef(0)
+  const docId = useRef(0)
   const sentAt = useRef(0)
   // The latest load wins; an older file or job load finishing later is dropped.
   const loads = useRef(0)
@@ -512,8 +513,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow, name = '') => { revision.current++; setApproval(''); setTelaJob(null); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
-  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
+  const open = (w: Workflow, name = '') => { revision.current++; docId.current++; setApproval(''); setTelaJob(null); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
+  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; docId.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -528,7 +529,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
     const seq = ++loads.current
-    setLoadingSource(true); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
+    setLoadingSource(true); docId.current++; setApproval(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
     async function loadSource() {
       const init = obj(initial)
       if (Array.isArray(init.workflows)) { setFiles(strs(init.workflows)); return }
@@ -623,7 +624,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
 
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
-  const send = async (req: Frozen) => {
+  const send = async (req: Frozen, doc = docId.current) => {
     setPending(req)
     setStage('送信中…')
     let r: Record<string, unknown>
@@ -646,18 +647,19 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       const url = approvalUrl(r.approval_url)
       if (!url) throw new Error('承認URLが不正なため開けません')
       setPending(null)
-      setApproval(url)
+      if (docId.current === doc) setApproval(url)
       return
     }
     throw new Error(problems(r).join('\n') || '不明な応答です')
   }
   const submit = () => run(async () => {
     // Record before converting: edits made while converting are not part of this run.
+    const doc = docId.current
     sentAt.current = revision.current
     setStage('API形式に変換中…')
     const api = await toApi()
     setStage('検証中…')
-    if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu })
+    if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu }, doc)
   })
 
   const search = () => run(async () => {
