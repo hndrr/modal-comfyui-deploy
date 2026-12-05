@@ -29,7 +29,9 @@ type Workflow = Graph & {
 type Link = { id: number; o: Id; os: number; t: Id; ts: number }
 type Gpu = (typeof GPUS)[number]
 type Frozen = { request_id: string; workflow: unknown; gpu: Gpu }
-type PendingRun = Frozen & { doc: number }
+// Saved filenames and job IDs can be reopened; each unnamed draft has its own identity.
+type WorkflowSource = string | symbol
+type PendingRun = Frozen & { doc: WorkflowSource }
 type NodeData = { n: UNode; sub: boolean }
 type IoData = { label: string; slots: IO[]; kind: 'in' | 'out' }
 type GroupData = { title: string; color: string }
@@ -427,7 +429,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [wf, setWf] = useState<Workflow | null>(null)
   const [path, setPath] = useState<string[]>([])
   const [files, setFiles] = useState<string[]>([])
-  const [current, setCurrent] = useState('')
+  const [source, setSource] = useState<WorkflowSource>('')
+  const current = typeof source === 'string' && !source.startsWith(JOB) ? source : ''
   const [dirty, setDirty] = useState(false)
   const [discard, setDiscard] = useState<string | null>(null)
   const [view, setView] = useState<'params' | 'graph'>('params')
@@ -438,7 +441,6 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [pending, setPending] = useState<PendingRun | null>(null)
   // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
   const revision = useRef(0)
-  const docId = useRef(0)
   const sentAt = useRef(0)
   // The latest load wins; an older file or job load finishing later is dropped.
   const loads = useRef(0)
@@ -449,7 +451,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [choices, setChoices] = useState<Choices>({})
   const [order, setOrder] = useState<Order>({})
   const asked = useRef(new Set<string>())
-  const [approval, setApproval] = useState('')
+  const [approvals, setApprovals] = useState(() => new Map<WorkflowSource, string>())
+  const approval = approvals.get(source)
   const [operating, setOperating] = useState(false)
   const [stage, setStage] = useState('')
   const [loadingSource, setLoadingSource] = useState(true)
@@ -514,8 +517,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow, name = '') => { revision.current++; docId.current++; setApproval(''); setTelaJob(null); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
-  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; docId.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
+  const open = (w: Workflow, doc: WorkflowSource = Symbol()) => { revision.current++; setSource(doc); setTelaJob(null); setWf(w); setDirty(false); setSaving(false); navigate([]) }
+  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; setSource(''); setWf(null); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -530,7 +533,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
     const seq = ++loads.current
-    setLoadingSource(true); docId.current++; setApproval(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
+    setLoadingSource(true); setSource(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
     async function loadSource() {
       const init = obj(initial)
       if (Array.isArray(init.workflows)) { setFiles(strs(init.workflows)); return }
@@ -549,7 +552,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       } else if (w !== undefined) {
         const converted = await toUi(w)
         if (!active || seq !== loads.current) return
-        setWarnings(converted.warnings); open(converted.workflow, !promptId && filename ? filename : '')
+        setWarnings(converted.warnings); open(converted.workflow, promptId ? JOB + promptId : filename || undefined)
       }
       const files = await listFiles()
       if (active) setFiles(files)
@@ -577,7 +580,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     }
     const converted = await toUi(jobRes.workflow)
     if (seq !== loads.current) return
-    setWarnings(converted.warnings); open(converted.workflow)
+    setWarnings(converted.warnings); open(converted.workflow, JOB + id)
   })
   const choose = (target: string) => {
     if (!target) return
@@ -603,7 +606,16 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     const p = problems(await call('save_workflow', { filename: name, workflow: wf }))
     if (p.length) { setErrors(p); return }
     setNote(`保存しました: ${name}`)
-    setCurrent(name); setSaving(false)
+    if (!current) {
+      // First save of a draft or job workflow moves its pending run and approval to the file.
+      setPending(p => p?.doc === source ? { ...p, doc: name } : p)
+      if (approval) setApprovals(previous => {
+        const next = new Map(previous)
+        next.delete(source)
+        return next.set(name, approval)
+      })
+    }
+    setSource(active => active === source ? name : active); setSaving(false)
     if (revision.current === savedAt) setDirty(false)
     setFiles(await listFiles())
   })
@@ -625,7 +637,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
 
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
-  const send = async (req: Frozen, doc: number) => {
+  const send = async (req: Frozen, doc: WorkflowSource) => {
     const payload: Frozen = { request_id: req.request_id, workflow: req.workflow, gpu: req.gpu }
     setPending({ ...payload, doc })
     setStage('送信中…')
@@ -649,14 +661,20 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       const url = approvalUrl(r.approval_url)
       if (!url) throw new Error('承認URLが不正なため開けません')
       setPending(null)
-      if (docId.current === doc) setApproval(url)
+      setApprovals(previous => new Map(previous).set(doc, url))
       return
     }
     throw new Error(problems(r).join('\n') || '不明な応答です')
   }
   const submit = () => run(async () => {
     // Record before converting: edits made while converting are not part of this run.
-    const doc = docId.current
+    const doc = source
+    setApprovals(previous => {
+      if (!previous.has(doc)) return previous
+      const next = new Map(previous)
+      next.delete(doc)
+      return next
+    })
     sentAt.current = revision.current
     setStage('API形式に変換中…')
     const api = await toApi()

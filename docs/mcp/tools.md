@@ -38,7 +38,7 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 | `save_workflow` | `filename`、`workflow` | 新しい名前でライブラリに保存。可能なら画面で編集できる形式に変換 | ComfyUI CPU → artokun。既存名は上書きしない |
 | `visualize_workflow` | `action: render / render_hierarchical / mermaid / to_dsl / from_dsl`。`workflow`、`mermaid`、`dsl` | グラフの Mermaid 図・DSL、またはその解析結果 | ComfyUI CPU → artokun。保存・生成しない |
 | `calculate` | `spec`、任意で `variables`、`seed` | 解像度などの数式・複数式の計算結果 | 現在は ComfyUI CPU → artokun。Worker 内の計算ではない |
-| `get_job_workflow` | `prompt_id` | 過去のジョブに実際に投入した API 形式の `workflow` と保存時点の状態 | 配信用 CPU。認証用の `extra_data` は返さない |
+| `get_job_workflow` | `prompt_id` | ComfyUI ジョブは投入した API 形式の `workflow`、H3 ジョブは `backend: "tela"` と `generate_h3` の再実行用 `arguments` を返す | 配信用 CPU。認証用の `extra_data` は返さない |
 
 ### get_workflow の使い分け
 
