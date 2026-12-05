@@ -727,7 +727,8 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
 
         job_tmp.mkdir(parents=True, exist_ok=True)
         ext = tela_spec["output_format"]
-        local_out = job_tmp / f"h3_{tela_spec['mode']}.{ext}"
+        output_name = f"h3_{tela_spec['mode']}.{ext}"
+        local_out = job_tmp / output_name
         payload = build_render_payload(tela_spec, local_out)
         gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
 
@@ -776,7 +777,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                 exec_finished_at = time.time()
                 await report_phase("saving")
                 tag = output_tag(session_id)
-                target = published_path(tag, Path(local_out.name))
+                target = published_path(tag, Path(output_name))
                 destination = OUTPUT / target
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 await asyncio.to_thread(shutil.copy2, local_out, destination)

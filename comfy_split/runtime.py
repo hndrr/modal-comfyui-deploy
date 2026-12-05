@@ -45,7 +45,7 @@ def published_path(tag, relative, taken=()):
     folder = (Path() if dated else Path(date_dir)) / relative.parent
     # ComfyUI counts per folder, so x_00001_.png and <date>/x_00001_.png can meet here: the later
     # source in this job gets a digest of its own path.
-    digest = hashlib.sha1(relative.as_posix().encode()).hexdigest()[:6]
+    digest = hashlib.sha256(relative.as_posix().encode()).hexdigest()[:6]
     for name_prefix in (prefix, f"{prefix}{digest}_"):
         name = name_prefix + relative.name
         if len(name.encode()) > 255:
