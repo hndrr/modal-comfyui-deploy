@@ -140,19 +140,19 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
             : await getMedia("video", send, browserOrigin, videoSchema.parse(args));
         }
         const submit = name === "enqueue_workflow";
-        const h3 = name === "generate_h3";
-        const { request_id: _h3Rid, ...h3Payload } = h3 ? args : {};
-        const r = await send(submit ? "/_remote_mcp/submit" : h3 ? "/_remote_mcp/h3" : "/_remote_mcp/call",{
+        const dedicated = name === "generate_h3" || name === "upscale_video";
+        const { request_id: _, ...payload } = args;
+        const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
           method:"POST",signal:AbortSignal.timeout(50_000),
-          headers: (submit || h3)
+          headers: (submit || dedicated)
             ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
             : {"X-Split-Remote-Tool":"1"},
-          body:JSON.stringify(submit ? {prompt:args.workflow,client_id:"remote-mcp",gpu:args.gpu} : h3 ? h3Payload : {name,arguments:args}),
+          body:JSON.stringify(submit ? {prompt:args.workflow,client_id:"remote-mcp",gpu:args.gpu} : dedicated ? payload : {name,arguments:args}),
         });
         if (r.status === 409) return await rejected(r);
         if (!r.ok) return failure("Split tool returned HTTP "+r.status+
-          ((submit || h3) ? ". If retrying this submission, reuse the same request_id and unchanged parameters." : "."));
-        if (submit || h3) {
+          ((submit || dedicated) ? ". If retrying this submission, reuse the same request_id and unchanged parameters." : "."));
+        if (submit || dedicated) {
           if (submit && r.status===202) {
             const pending=await r.json<{status:string;approval_path:string;expires_at:number;gpu?:string;gpu_reason?:string}>();
             return {content:[{type:"text",text:JSON.stringify({status:"approval_required",request_id:args.request_id,
@@ -180,7 +180,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     const waiting=failure("Split CPU is starting. Retry after 2 seconds; keep the same request_id. No tool was executed.");
     return name==="read_audio_part" || name==="read_video_part" || name==="read_split_review_part" ? {...waiting,_meta:{"split/starting":true}} : waiting;
   } catch {
-    return failure((name==="enqueue_workflow" || name==="generate_h3") ?
+    return failure((name==="enqueue_workflow" || name==="generate_h3" || name==="upscale_video") ?
       "No receipt available. Retry only with the SAME request_id and unchanged parameters." : "Split CPU request failed; retry the read.");
   }
 }
@@ -286,6 +286,12 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));
+  server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),
+    description:"Double the width and height of one video with FlashVSR+ Turbo on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),filename:relative.optional(),
+      source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
+  }, a=>call("upscale_video",a,browserOrigin));
   server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated native tela CUDA worker without ComfyUI or PyTorch. Returns prompt_id immediately; inspect progress, outputs and media with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files (first_frame, last_frame, refs) must be filenames already stored in split inputs (via upload_media, reuse_output or list_inputs). Presets fl2va_turbo8, ref2va_pika6 and image_pdd6 fill matching defaults while explicit fields override them.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{

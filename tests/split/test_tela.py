@@ -622,6 +622,44 @@ class TelaGatewayTests(AioHTTPTestCase):
         await super().tearDownAsync()
         self.tmp.cleanup()
 
+    async def test_flashvsr_admits_reused_input_and_dispatches_once_to_dedicated_worker(self):
+        self.control.flashvsr_worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-vsr")))
+        video = self.inputs / "reused_h3.mp4"
+        video.touch()
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split",
+                   "Idempotency-Key": "remote-mcp:upscale-1"}
+        path = "/_remote_mcp/upscale_video"
+        body = {"filename": video.name}
+        with patch.dict(gateway.storage.MOUNTS, input=str(self.inputs)):
+            self.assertEqual((await self.client.post(path, json=body)).status, 403)
+            first = await self.client.post(path, headers=headers, json=body)
+            self.assertEqual(first.status, 200)
+            receipt = await first.json()
+            self.assertEqual((receipt["backend"], receipt["gpu"]), ("flashvsr", "L40S"))
+            video.unlink()
+            retry = await self.client.post(path, headers=headers, json=body)
+            self.assertEqual(await retry.json(), receipt)
+            conflict = await self.client.post(path, headers=headers, json={"filename": "other.mp4"})
+            self.assertEqual(conflict.status, 409)
+            job = self.control.journal.data["jobs"][receipt["prompt_id"]]
+            await self.control.spawn(job, "generate")
+            self.assertEqual(self.control.flashvsr_worker.spawn.aio.call_args.args[0]["flashvsr"], {"volume": "input", **body})
+            # H3 outputs are resolved directly from committed job history, without copying into inputs.
+            prior = self.control.journal.enqueue({"prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": {}}}}, "h3-source")
+            prior.update(status="completed", history={"outputs": {"1": {"images": [
+                {"type": "output", "filename": "h3.mp4", "subfolder": "clips"}]}}})
+            direct = {"source_prompt_id": prior["id"], "output_index": 0}
+            headers["Idempotency-Key"] = "remote-mcp:upscale-h3"
+            source = await self.client.post(path, headers=headers, json=direct)
+            self.assertEqual(source.status, 200)
+            source_id = (await source.json())["prompt_id"]
+            resolved = self.control.journal.data["jobs"][source_id]["body"]["flashvsr"]
+            self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
+            saved = saved_catalog.SavedCatalog(self.state.parent, self.models).job_workflow({"prompt_id": source_id})
+            self.assertEqual((saved["tool"], saved["arguments"]), ("upscale_video", direct))
+            self.comfy_worker.spawn.aio.assert_not_awaited()
+            self.tela_rtx.spawn.aio.assert_not_awaited()
+
     async def test_h3_endpoint_auth_idempotency_after_deletion_and_commit_rollback(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}
         with patch.dict(gateway.storage.MOUNTS, mounts):

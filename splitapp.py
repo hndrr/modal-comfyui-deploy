@@ -11,7 +11,7 @@ import uuid
 
 import modal
 
-from comfy_split import gpu, node_packs, tela
+from comfy_split import flashvsr, gpu, node_packs, tela
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -339,6 +339,14 @@ tela_worker_options = dict(
 # lightweight container never imports splitapp.py or comfyapp.py at startup.
 tela_worker_rtx = app.function(gpu="RTX-PRO-6000", **tela_worker_options)(tela.tela_worker_rtx)
 tela_worker_l40s = app.function(gpu="L40S", **tela_worker_options)(tela.tela_worker_l40s)
+
+
+flashvsr_worker = app.function(
+    gpu=flashvsr.GPU, **{**tela_worker_options,
+        "image": flashvsr.image().env({"SPLIT_APP": APP_NAME, "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
+                                      "SPLIT_GENERATION_TIMEOUT": str(FUNCTION_TIMEOUT)}),
+        "volumes": {MOUNTS[key]: volumes[key] for key in ("input", "output", "data")}}
+)(flashvsr.flashvsr_worker)
 
 
 @app.function(

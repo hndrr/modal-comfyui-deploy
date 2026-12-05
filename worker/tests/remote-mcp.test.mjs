@@ -113,7 +113,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const list=await (await request(jwt)).json();
   const enqueue=list.result.tools.find(t=>t.name==='enqueue_workflow');
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
-  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3"])
+  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3","upscale_video"])
     assert.ok(list.result.tools.some(t => t.name === name));
   const appReads = ["read_split_dashboard_jobs", "convert_split_workflow", "read_split_node_choices", "read_split_thumbnails"];
   for (const name of appReads) {
@@ -402,4 +402,16 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
     'generate_h3',{request_id:'h3-req-2',mode:'fl2va',prompt:'hi',gpu:'L40S'});
   assert.equal(rejected.isError,true);
   assert.match(rejected.content[0].text,/NVFP4 requires RTX-PRO-6000/);
+});
+
+test('upscale_video submits a stored video once and returns the shared job receipt', async () => {
+  const send = async (path, init) => {
+    if (path === '/split/startup') return Response.json({ready:true});
+    assert.equal(path, '/_remote_mcp/upscale_video');
+    assert.equal(init.headers['Idempotency-Key'], 'remote-mcp:up-1');
+    assert.deepEqual(JSON.parse(init.body), {filename:'reused/h3.mp4'});
+    return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:1,backend:'flashvsr'});
+  };
+  const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4'});
+  assert.equal(JSON.parse(result.content[0].text).backend,'flashvsr');
 });

@@ -414,12 +414,12 @@ function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
   )
 }
 
-const asTela = (raw: unknown): { tool: string; note: string; arguments: Record<string, unknown> } | null => {
+const asDedicatedJob = (raw: unknown): { tool: string; note: string; arguments: Record<string, unknown> } | null => {
   const r = obj(raw)
-  if (r.backend !== 'tela' || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
+  if ((r.backend !== 'tela' && r.backend !== 'flashvsr') || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
   return {
-    tool: typeof r.tool === 'string' && r.tool ? r.tool : 'generate_h3',
-    note: typeof r.note === 'string' && r.note ? r.note : 'H3専用エンジン（tela）で生成されたジョブです。ComfyUIグラフではなく generate_h3 の引数で再実行してください。',
+    tool: typeof r.tool === 'string' && r.tool ? r.tool : (r.backend === 'flashvsr' ? 'upscale_video' : 'generate_h3'),
+    note: typeof r.note === 'string' && r.note ? r.note : '下の引数を使って専用ツールから再実行できます。',
     arguments: r.arguments as Record<string, unknown>,
   }
 }
@@ -459,7 +459,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const operation = useRef(false)
   const busy = operating || loadingSource
   const [note, setNote] = useState('')
-  const [telaJob, setTelaJob] = useState<{ tool: string; note: string; arguments: Record<string, unknown> } | null>(null)
+  const [dedicatedJob, setDedicatedJob] = useState<{ tool: string; note: string; arguments: Record<string, unknown> } | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
   const [rf, setRf] = useState<ReactFlowInstance | null>(null)
@@ -517,8 +517,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow, doc: WorkflowSource = Symbol()) => { revision.current++; setSource(doc); setTelaJob(null); setWf(w); setDirty(false); setSaving(false); navigate([]) }
-  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; setSource(''); setWf(null); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
+  const open = (w: Workflow, doc: WorkflowSource = Symbol()) => { revision.current++; setSource(doc); setDedicatedJob(null); setWf(w); setDirty(false); setSaving(false); navigate([]) }
+  const openDedicatedJob = (t: NonNullable<ReturnType<typeof asDedicatedJob>>) => { revision.current++; setSource(''); setWf(null); setDirty(false); setSaving(false); setWarnings([]); setDedicatedJob(t); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -533,22 +533,22 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
     const seq = ++loads.current
-    setLoadingSource(true); setSource(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
+    setLoadingSource(true); setSource(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setDedicatedJob(null)
     async function loadSource() {
       const init = obj(initial)
       if (Array.isArray(init.workflows)) { setFiles(strs(init.workflows)); return }
-      let tela = asTela(init)
-      let w: unknown = tela ? undefined : (init.workflow ?? initial)
-      if (!tela && w === undefined && promptId) {
+      let dedicated = asDedicatedJob(init)
+      let w: unknown = dedicated ? undefined : (init.workflow ?? initial)
+      if (!dedicated && w === undefined && promptId) {
         const jobRes = obj(await call('get_job_workflow', { prompt_id: promptId }))
-        tela = asTela(jobRes)
-        if (!tela) w = jobRes.workflow
-      } else if (!tela && !promptId && filename && !asUi(w)) {
+        dedicated = asDedicatedJob(jobRes)
+        if (!dedicated) w = jobRes.workflow
+      } else if (!dedicated && !promptId && filename && !asUi(w)) {
         w = await call('get_workflow', { action: 'get', filename, format: 'ui' })
       }
       if (!active) return
-      if (tela) {
-        openTela(tela)
+      if (dedicated) {
+        openDedicatedJob(dedicated)
       } else if (w !== undefined) {
         const converted = await toUi(w)
         if (!active || seq !== loads.current) return
@@ -573,9 +573,9 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     setStage('読み込み中…')
     const jobRes = obj(await call('get_job_workflow', { prompt_id: id }))
     if (seq !== loads.current) return
-    const tela = asTela(jobRes)
-    if (tela) {
-      openTela(tela)
+    const dedicated = asDedicatedJob(jobRes)
+    if (dedicated) {
+      openDedicatedJob(dedicated)
       return
     }
     const converted = await toUi(jobRes.workflow)
@@ -841,13 +841,13 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       {note && <div className="msg" data-tone="ok">{note}</div>}
       {errors.map((e, i) => <div key={`e${i}`} className="msg" data-tone="error" role="alert">{e}</div>)}
       {warnings.map((w, i) => <div key={`w${i}`} className="msg" data-tone="warn">警告: {w}</div>)}
-      {telaJob && (
+      {dedicatedJob && (
         <div className="wf-card">
           <div className="msg" data-tone="info">
-            このジョブは H3 専用エンジン（<code>{telaJob.tool}</code>）で実行されました。ComfyUI グラフではなく、下の引数を編集して <code>{telaJob.tool}</code> から再実行してください。
+            実行に使ったツールは <code>{dedicatedJob.tool}</code> です。
           </div>
-          <p className="muted">{telaJob.note}</p>
-          <pre className="wf-json">{JSON.stringify(telaJob.arguments, null, 2)}</pre>
+          <p className="muted">{dedicatedJob.note}</p>
+          <pre className="wf-json">{JSON.stringify(dedicatedJob.arguments, null, 2)}</pre>
         </div>
       )}
       {wf && (
