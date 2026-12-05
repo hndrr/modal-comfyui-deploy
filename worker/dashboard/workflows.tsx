@@ -29,6 +29,7 @@ type Workflow = Graph & {
 type Link = { id: number; o: Id; os: number; t: Id; ts: number }
 type Gpu = (typeof GPUS)[number]
 type Frozen = { request_id: string; workflow: unknown; gpu: Gpu }
+type PendingRun = Frozen & { doc: number }
 type NodeData = { n: UNode; sub: boolean }
 type IoData = { label: string; slots: IO[]; kind: 'in' | 'out' }
 type GroupData = { title: string; color: string }
@@ -411,6 +412,16 @@ function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
   )
 }
 
+const asTela = (raw: unknown): { tool: string; note: string; arguments: Record<string, unknown> } | null => {
+  const r = obj(raw)
+  if (r.backend !== 'tela' || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
+  return {
+    tool: typeof r.tool === 'string' && r.tool ? r.tool : 'generate_h3',
+    note: typeof r.note === 'string' && r.note ? r.note : 'H3専用エンジン（tela）で生成されたジョブです。ComfyUIグラフではなく generate_h3 の引数で再実行してください。',
+    arguments: r.arguments as Record<string, unknown>,
+  }
+}
+
 // request changes on every "edit workflow" click, so choosing the same job again re-runs the load (or the unsaved-changes prompt).
 export function Workflows({ promptId, initial, filename, request, onJob }: { promptId?: string; initial?: unknown; filename?: string; request: number; onJob: (id: string) => void }) {
   const [wf, setWf] = useState<Workflow | null>(null)
@@ -424,9 +435,10 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const [saving, setSaving] = useState(false)
   const [saveName, setSaveName] = useState('')
   const [gpu, setGpu] = useState<Gpu>('auto')
-  const [pending, setPending] = useState<Frozen | null>(null)
+  const [pending, setPending] = useState<PendingRun | null>(null)
   // Bumped on every edit and on opening a document. Saves and queued runs compare it before touching state.
   const revision = useRef(0)
+  const docId = useRef(0)
   const sentAt = useRef(0)
   // The latest load wins; an older file or job load finishing later is dropped.
   const loads = useRef(0)
@@ -444,6 +456,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const operation = useRef(false)
   const busy = operating || loadingSource
   const [note, setNote] = useState('')
+  const [telaJob, setTelaJob] = useState<{ tool: string; note: string; arguments: Record<string, unknown> } | null>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
   const [rf, setRf] = useState<ReactFlowInstance | null>(null)
@@ -501,7 +514,8 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
-  const open = (w: Workflow, name = '') => { revision.current++; setApproval(''); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
+  const open = (w: Workflow, name = '') => { revision.current++; docId.current++; setApproval(''); setTelaJob(null); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
+  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; docId.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -516,14 +530,23 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     if (dirtyRef.current && promptId) { setDiscard(JOB + promptId); return }
     let active = true
     const seq = ++loads.current
-    setLoadingSource(true); setErrors([]); setWarnings([]); setNote(''); setWf(null)
+    setLoadingSource(true); docId.current++; setApproval(''); setErrors([]); setWarnings([]); setNote(''); setWf(null); setTelaJob(null)
     async function loadSource() {
-      let w: unknown = obj(initial).workflow ?? initial
-      if (Array.isArray(obj(initial).workflows)) { setFiles(strs(obj(initial).workflows)); return }
-      if (w === undefined && promptId) w = obj(await call('get_job_workflow', { prompt_id: promptId })).workflow
-      else if (!promptId && filename && !asUi(w)) w = await call('get_workflow', { action: 'get', filename, format: 'ui' })
+      const init = obj(initial)
+      if (Array.isArray(init.workflows)) { setFiles(strs(init.workflows)); return }
+      let tela = asTela(init)
+      let w: unknown = tela ? undefined : (init.workflow ?? initial)
+      if (!tela && w === undefined && promptId) {
+        const jobRes = obj(await call('get_job_workflow', { prompt_id: promptId }))
+        tela = asTela(jobRes)
+        if (!tela) w = jobRes.workflow
+      } else if (!tela && !promptId && filename && !asUi(w)) {
+        w = await call('get_workflow', { action: 'get', filename, format: 'ui' })
+      }
       if (!active) return
-      if (w !== undefined) {
+      if (tela) {
+        openTela(tela)
+      } else if (w !== undefined) {
         const converted = await toUi(w)
         if (!active || seq !== loads.current) return
         setWarnings(converted.warnings); open(converted.workflow, !promptId && filename ? filename : '')
@@ -545,7 +568,14 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const loadJob = (id: string) => run(async () => {
     const seq = ++loads.current
     setStage('読み込み中…')
-    const converted = await toUi(obj(await call('get_job_workflow', { prompt_id: id })).workflow)
+    const jobRes = obj(await call('get_job_workflow', { prompt_id: id }))
+    if (seq !== loads.current) return
+    const tela = asTela(jobRes)
+    if (tela) {
+      openTela(tela)
+      return
+    }
+    const converted = await toUi(jobRes.workflow)
     if (seq !== loads.current) return
     setWarnings(converted.warnings); open(converted.workflow)
   })
@@ -595,12 +625,13 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   }
 
   /** 送信内容は凍結しておく。結果が確定しない場合は、同じ request_id・workflow・gpu のまま再送できる。 */
-  const send = async (req: Frozen) => {
-    setPending(req)
+  const send = async (req: Frozen, doc: number) => {
+    const payload: Frozen = { request_id: req.request_id, workflow: req.workflow, gpu: req.gpu }
+    setPending({ ...payload, doc })
     setStage('送信中…')
     let r: Record<string, unknown>
     try {
-      r = obj(await call('enqueue_workflow', req))
+      r = obj(await call('enqueue_workflow', payload))
     } catch (e) {
       setErrors([`送信結果を確認できませんでした。同じリクエストで再送できます: ${errText(e)}`])
       return
@@ -618,18 +649,19 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       const url = approvalUrl(r.approval_url)
       if (!url) throw new Error('承認URLが不正なため開けません')
       setPending(null)
-      setApproval(url)
+      if (docId.current === doc) setApproval(url)
       return
     }
     throw new Error(problems(r).join('\n') || '不明な応答です')
   }
   const submit = () => run(async () => {
     // Record before converting: edits made while converting are not part of this run.
+    const doc = docId.current
     sentAt.current = revision.current
     setStage('API形式に変換中…')
     const api = await toApi()
     setStage('検証中…')
-    if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu })
+    if (await validate(api)) await send({ request_id: crypto.randomUUID(), workflow: api, gpu }, doc)
   })
 
   const search = () => run(async () => {
@@ -783,7 +815,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       {pending && !busy && (
         <div className="msg" data-tone="warn">
           送信結果を確認できていない実行があります（実行先: {GPU_LABEL[pending.gpu]}）。
-          <button onClick={() => run(() => send(pending))}>同じ内容で再送</button>
+          <button onClick={() => run(() => send(pending, pending.doc))}>同じ内容で再送</button>
           <button onClick={() => setPending(null)}>破棄</button>
         </div>
       )}
@@ -791,6 +823,15 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       {note && <div className="msg" data-tone="ok">{note}</div>}
       {errors.map((e, i) => <div key={`e${i}`} className="msg" data-tone="error" role="alert">{e}</div>)}
       {warnings.map((w, i) => <div key={`w${i}`} className="msg" data-tone="warn">警告: {w}</div>)}
+      {telaJob && (
+        <div className="wf-card">
+          <div className="msg" data-tone="info">
+            このジョブは H3 専用エンジン（<code>{telaJob.tool}</code>）で実行されました。ComfyUI グラフではなく、下の引数を編集して <code>{telaJob.tool}</code> から再実行してください。
+          </div>
+          <p className="muted">{telaJob.note}</p>
+          <pre className="wf-json">{JSON.stringify(telaJob.arguments, null, 2)}</pre>
+        </div>
+      )}
       {wf && (
         <div className="wf-bar">
           <div className="segmented" role="group" aria-label="表示">

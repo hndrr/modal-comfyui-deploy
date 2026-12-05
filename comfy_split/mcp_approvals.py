@@ -99,6 +99,8 @@ async def submit(c, body, key):
         if row["key"] == key:
             if row["digest"] != digest:
                 raise ValueError("request_id was already used with different content.")
+            if row.get("status") == "submitted" and (row.get("receipt") or {}).get("prompt_id") in c._uncommitted_jobs:
+                await c.persist()
             return reply(row)
     # A previously accepted job remains replayable after its review is pruned.
     for job in (*c.journal.data["jobs"].values(), *c.journal.data["retired_jobs"].values()):
@@ -106,6 +108,8 @@ async def submit(c, body, key):
             previous = job.get("mcp_digest") or job.get("body_digest") or body_digest(job.get("body"))
             if previous != digest:
                 raise ValueError("request_id was already used with different content.")
+            if job["id"] in c._uncommitted_jobs:
+                await c.persist()
             return web.json_response(c.receipt(job))
     prepared = c.prepare_prompt(copy.deepcopy(body))
     graph = prepared["prompt"]
@@ -116,9 +120,11 @@ async def submit(c, body, key):
     calls, loaders = policy.plan(graph, definitions)
     if not calls:
         selection = await c.select_gpu(requested, graph, definitions)
+        await c.volumes["input"].commit.aio()
         job = c.admit_prompt(prepared, key, selection)
         job.update(mcp_guard=policy.execution_guard(prepared, [], []), mcp_digest=digest)
-        await c.commit_prompt()
+        c._uncommitted_jobs.add(job["id"])
+        await c.persist()
         await c.status()
         return web.json_response(c.receipt(job))
     # Pin the CPU/GPU choice at admission, including across owner approval.
@@ -352,6 +358,8 @@ async def review(c, request, path):
                 raise web.HTTPNotFound()
             asset = copy.deepcopy(row["assets"][i])
         elif request.method == "GET" or row["status"] != "pending":
+            if row["status"] == "submitted" and (row.get("receipt") or {}).get("prompt_id") in c._uncommitted_jobs:
+                await c.persist()
             return page(row)
         else:
             if not secrets.compare_digest(row["csrf"], str(form.get("csrf", ""))) or form.get(
@@ -381,6 +389,8 @@ async def review(c, request, path):
         if not row:
             raise web.HTTPNotFound()
         if row["status"] != "pending":
+            if row["status"] == "submitted" and (row.get("receipt") or {}).get("prompt_id") in c._uncommitted_jobs:
+                await c.persist()
             return page(row)
         # Another approval/denial or an environment change may have completed
         # during verification. Recheck before creating the one permitted job.
@@ -390,13 +400,15 @@ async def review(c, request, path):
         elif missing_credentials(row):
             return page(row, "API キーが未設定です。実行していません。")
         else:
+            await c.volumes["input"].commit.aio()
             job = c.admit_prompt(row["body"], row["key"],
                                  {k: row[k] for k in ("gpu", "gpu_reason") if k in row})
             job.update(mcp_guard=policy.execution_guard(row["body"], row["calls"], row["assets"]),
                        mcp_digest=row["digest"])
             row["receipt"] = c.receipt(job)
             close(row, "submitted")
-            await c.commit_prompt()
+            c._uncommitted_jobs.add(job["id"])
+            await c.persist()
             await c.status()
             return page(row)
         await c.persist()

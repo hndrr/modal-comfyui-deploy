@@ -1,8 +1,13 @@
 """Split storage layout and conservative retention policy (no Modal calls on import)."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from itertools import batched
+import os
+import re
+import stat
 import time
 from pathlib import Path
 
@@ -21,10 +26,59 @@ USER = DATA / "user"
 STATE = DATA / "state"
 JOBS = DATA / "jobs"
 ENVIRONMENTS = Path(MOUNTS["environment"])
-TEMP_ARCHIVE = Path(MOUNTS["output"]) / ".split-temp"
+OUTPUT = Path(MOUNTS["output"])
+TEMP_ARCHIVE = OUTPUT / ".split-temp"
+JST = timezone(timedelta(hours=9))
 HISTORY_SECONDS = 7 * 86400
 TEMP_SECONDS = 86400
 TERMINAL = {"completed", "failed", "cancelled"}
+
+
+def output_tag(job_id, at=None):
+    """Build a per-job (date_dir, filename_prefix) pair for collision-free flat outputs."""
+    moment = datetime.fromtimestamp(time.time() if at is None else at, tz=JST)
+    short_id = "".join(c for c in str(job_id) if c.isalnum())[:8] or "job"
+    return moment.strftime("%Y-%m-%d"), f"{moment.strftime('%H%M%S')}_{short_id}_"
+
+
+def published_path(tag, relative, taken=()):
+    """Map a worker-local output path to <YYYY-MM-DD>/<subfolder>/<HHMMSS>_<short_id>_<filename>."""
+    date_dir, prefix = tag
+    relative = Path(relative)
+    # Reuse a workflow date folder (%date%, or UTC %year%-%month%-%day%) instead of nesting another date.
+    dated = len(relative.parts) > 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", relative.parts[0])
+    folder = (Path() if dated else Path(date_dir)) / relative.parent
+    # ComfyUI counts per folder, so x_00001_.png and <date>/x_00001_.png can meet here: the later
+    # source in this job gets a digest of its own path.
+    digest = hashlib.sha256(relative.as_posix().encode()).hexdigest()[:6]
+    for name_prefix in (prefix, f"{prefix}{digest}_"):
+        name = name_prefix + relative.name
+        if len(name.encode()) > 255:
+            suffix = relative.suffix
+            budget = 255 - len(name_prefix.encode()) - len(suffix.encode())
+            if budget < len("output"):  # leave room for the fallback stem below
+                suffix = ""
+                budget = 255 - len(name_prefix.encode())
+            # Keep the tail: ComfyUI's per-batch counter (name_00001_) ends the stem.
+            stem = relative.stem.encode()[-budget:].decode("utf-8", "ignore") or "output"
+            name = name_prefix + stem + suffix
+        if folder / name not in taken:
+            break
+    return folder / name
+
+
+def catalog_revision(root):
+    """Fingerprint metadata on a freshly reloaded model mount."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        digest.update(os.fsencode(path.relative_to(root)) + b"\0")
+        digest.update(f"{info.st_size}:{info.st_mtime_ns}\n".encode())
+        if stat.S_ISLNK(info.st_mode):
+            digest.update(os.fsencode(os.readlink(path)) + b"\0")
+    return digest.hexdigest()
 
 
 def expired_jobs(data, now):

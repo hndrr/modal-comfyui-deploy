@@ -13,7 +13,7 @@ from uuid import UUID
 from aiohttp import web
 from PIL import Image
 
-from comfy_split import input_media as media
+from comfy_split import input_media as media, tela
 # Share list_outputs rows so output indexes agree across the media CPU and MCP.
 from comfy_split.media_server import FORMATS, output_rows as outputs
 from comfy_split.storage import MOUNTS
@@ -160,6 +160,8 @@ def production(name, a, jobs):
     if not job:
         raise web.HTTPNotFound(text="Job not found or its retention period ended")
     if name == "get_job_workflow":
+        if h3 := tela.job_workflow_payload(job):
+            return {"prompt_id": job_id, "status": job["status"], **h3}
         return {"prompt_id": job_id, "workflow": job["body"]["prompt"], "status": job["status"]}
     rows = outputs(job)
     if name == "list_outputs":

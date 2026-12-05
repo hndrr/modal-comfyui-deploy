@@ -48,6 +48,7 @@
 .wf-picker-list{display:flex;flex-direction:column;gap:3px;max-height:220px;overflow:auto;margin-top:6px}
 .wf-picker-list button{text-align:left}
 .wf-empty{padding:16px 0}
+.wf-json{margin:0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--wash);font-size:12px;overflow:auto;max-height:360px;white-space:pre-wrap;word-break:break-word}
 .wf-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:6px;margin:8px 0 12px}
 .wf-files button{text-align:left}
 .wf-lock{border:0;padding:0;margin:0;min-width:0}

@@ -48,6 +48,7 @@ artokun版はCPU内で必要な操作に使うライブラリです。HTTPSで�
 | `queue / get_job_progress / cancel_job` | ComfyUI CPU → ジョブ台帳・実行中ジョブの制御 | 取消は指定した1件だけ |
 | `get_modal_job_diagnostics / get_modal_billing` | 本人専用MCP → ComfyUI CPU → Modal SDK。診断は台帳の現在の呼び出しID、課金はワークスペース当月分を照会 | 読み取りのみ。生成ワーカーの起動は不要 |
 | `enqueue_workflow` | ComfyUI CPUで受付 → 受付時に選んだCPU/GPUで実行 → Volumeへ保存 | 新しい生成。外部サービスは本人承認を挟む構成 |
+| `generate_h3` | ComfyUI CPUで受付 → H3専用GPUワーカー（`tela`・外向き通信遮断）で実行 → 通常と同じ出力・履歴Volumeへ保存 | MiniMax-H3専用の生成。出力取得・配信は既存ツールと共通 |
 | モデル・ノードの管理 | ComfyUI CPU → 操作に応じて候補環境・モデル取得CPU・GPU | 下の管理経路を参照 |
 
 配信用CPUの設定がある場合、保存データの読み取りは `/split/startup` を呼びません。ComfyUI CPUを使う経路は準備完了を確認してから操作を実行します。起動が間に合わなければ再試行可能な「起動中」、初期化に失敗した場合は「初期化失敗」を返します。準備前に生成を投入しません。

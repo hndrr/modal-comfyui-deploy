@@ -1,0 +1,1061 @@
+"""Dedicated MiniMax-H3 inference backend powered by sfumato-ai/tela."""
+
+import asyncio
+import json
+import math
+import os
+import queue
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path, PurePosixPath
+
+from comfy_split.state import write_json
+from comfy_split.storage import (
+    JOBS,
+    MOUNTS,
+    OUTPUT,
+    STATE,
+    VOLUME_NAMES,
+    catalog_revision,
+    output_tag,
+    published_path,
+)
+
+TELA_VERSION = "v0.4.10"
+TELA_TARBALL = "tela-linux-x86_64.tar.gz"
+TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
+TELA_SHA256 = "5f376da79a7da933414d2941827d11227e3ec7de366342522011a6bdfbaed671"
+
+TELA_GPUS = ("RTX-PRO-6000", "L40S")
+TELA_WORKERS = {
+    "RTX-PRO-6000": "tela_worker_rtx",
+    "L40S": "tela_worker_l40s",
+}
+
+MODES = ("fl2va", "ref2va", "image")
+DEFAULT_CHECKPOINTS = {
+    "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+    "ref2va": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "image": "minimax_h3_image_pruned_int8_convrot.safetensors",
+}
+REQUIRED_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+VIDEO_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
+VIDEO_VAE_INT8 = "minimax_h3_video_vae_int8_convrot.safetensors"
+AUDIO_VAE_FP32 = "minimax_h3_audio_vae_fp32.safetensors"
+IMAGE_VAES = (
+    "ostris_h3_image_vae_fp16.safetensors",
+    "minimax_h3_image_vae_fp16.safetensors",
+)
+
+FL2VA_8STEP_KNOTS = "1,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0"
+PRESETS = {
+    "fl2va_turbo8": {
+        "mode": "fl2va",
+        "checkpoint": DEFAULT_CHECKPOINTS["fl2va"],
+        "loras": [{"name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "strength": 1.0}],
+        "sampler": "euler",
+        "cfg": 1.0,
+        "shift": "6/3",
+        "knots": FL2VA_8STEP_KNOTS,
+    },
+    "ref2va_pika6": {
+        "mode": "ref2va",
+        "checkpoint": DEFAULT_CHECKPOINTS["ref2va"],
+        "loras": [{"name": "pika_h3_flex_ref2va_v1_bf16.safetensors", "strength": 1.0}],
+        "sampler": "lcm",
+        "cfg": 1.0,
+        "shift": "12/3",
+    },
+    "image_pdd6": {
+        "mode": "image",
+        "checkpoint": DEFAULT_CHECKPOINTS["image"],
+        "loras": [],
+    },
+}
+
+IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
+AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a"})
+REF_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
+
+IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
+AUDIO_MODES = ("generate", "forced", "none")
+SAMPLERS = ("lcm", "euler", "piflow")
+LORA_MODES = ("fold", "branch", "ref")
+DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
+BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
+ADA_ONLY_DIT_QUANTS = frozenset({"w4a4"})
+VAE_DEC_QUANTS = ("int8", "int4", "int8:tile", "int4:tile")
+ADA_ONLY_VAE_DEC_QUANTS = frozenset({"int4", "int4:tile"})
+TEXT_QUANTS = ("int8", "int4")
+STEP_CACHES = ("off", "reuse", "tea", "taylor")
+CUDA_GRAPHS = ("off", "on", "auto")
+WINDOW_BLENDS = ("auto", "average", "pin")
+WINDOW_ROPES = ("local", "global")
+MAX_VIDEO_FRAMES = 719  # 17 * 42 + 5 (largest 17k + 5 <= 720)
+TELA_NODE_TYPE = "TelaMiniMaxH3"
+
+_SIZE_MP_RE = re.compile(r"^(\d+(?:\.\d+)?)mp$", re.IGNORECASE)
+_SIZE_WH_RE = re.compile(r"^(\d+)[xX](\d+)$")
+_SHIFT_RE = re.compile(r"^\d+(?:\.\d+)?/\d+(?:\.\d+)?$")
+_REF_CACHE_RE = re.compile(r"^(?:off|auto|dna(?::\d+(?:,\d+)*)?)$")
+
+WORKER_ID = uuid.uuid4().hex
+
+
+def deployed_workers(app_name):
+    import modal
+
+    return {device: modal.Function.from_name(app_name, name) for device, name in TELA_WORKERS.items()}
+
+
+def _requires_blackwell(spec: dict) -> bool:
+    dit_quant = (spec.get("quant") or {}).get("dit")
+    if dit_quant in BLACKWELL_ONLY_QUANTS:
+        return True
+    checkpoint = str(spec.get("checkpoint", "")).lower()
+    return "nvfp4" in checkpoint
+
+
+def _requires_ada(spec: dict) -> bool:
+    quant = spec.get("quant") or {}
+    if quant.get("dit") in ADA_ONLY_DIT_QUANTS:
+        return True
+    if spec.get("mode") != "image" and not spec.get("dwd_adapter"):
+        if quant.get("vae_video_dec") in ADA_ONLY_VAE_DEC_QUANTS:
+            return True
+    return False
+
+
+def allowed_gpus(record_or_spec) -> tuple[str, ...]:
+    """Return Modal GPU names compatible with the quantization settings of this H3 job."""
+    spec = (
+        record_or_spec.get("body", {}).get("tela")
+        if isinstance(record_or_spec, dict) and "body" in record_or_spec
+        else record_or_spec
+    )
+    if not isinstance(spec, dict):
+        return TELA_GPUS
+    needs_blackwell = _requires_blackwell(spec)
+    needs_ada = _requires_ada(spec)
+    if needs_blackwell and needs_ada:
+        return ()
+    if needs_blackwell:
+        return ("RTX-PRO-6000",)
+    if needs_ada:
+        return ("L40S",)
+    return TELA_GPUS
+
+
+def job_workflow_payload(job: dict) -> dict | None:
+    """Return a generate_h3-specific payload for get_job_workflow when the job used tela."""
+    prompt = job.get("body", {}).get("prompt")
+    if (
+        isinstance(prompt, dict)
+        and len(prompt) == 1
+        and isinstance(node := next(iter(prompt.values())), dict)
+        and node.get("class_type") == TELA_NODE_TYPE
+        and isinstance(node.get("inputs"), dict)
+    ):
+        arguments = dict(node["inputs"])
+        if job.get("gpu") in TELA_GPUS:
+            arguments["gpu"] = job["gpu"]
+        return {
+            "backend": "tela",
+            "tool": "generate_h3",
+            "arguments": arguments,
+            "workflow": None,
+            "note": "Generated via generate_h3 (tela); edit arguments and resubmit with generate_h3, not enqueue_workflow.",
+        }
+    return None
+
+
+def _validate_relpath(raw, label: str, *, exts: frozenset[str] | None = None) -> str:
+    if not isinstance(raw, str) or not 0 < len(raw) <= 512:
+        raise ValueError(f"{label} must be a non-empty relative path")
+    if "\\" in raw or ":" in raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        raise ValueError(f"{label} contains forbidden characters")
+    path = PurePosixPath(raw)
+    if path.is_absolute() or any(part in ("", ".", "..") or part.startswith(".") for part in path.parts):
+        raise ValueError(f"{label} must stay within its root directory")
+    if exts is not None and path.suffix.lower() not in exts:
+        raise ValueError(f"{label} has unsupported file extension: {path.suffix or '(none)'}")
+    return path.as_posix()
+
+
+def _require_existing_file(root: Path, rel: str, label: str) -> Path:
+    root_resolved = root.resolve()
+    target = (root_resolved / rel).resolve()
+    if not target.is_relative_to(root_resolved):
+        raise ValueError(f"{label} escapes {root_resolved}")
+    if not target.is_file():
+        raise ValueError(f"{label} not found: {rel}")
+    return target
+
+
+def _require_any_existing_file(root: Path, rels: tuple[str, ...], label: str) -> Path:
+    root_resolved = root.resolve()
+    for rel in rels:
+        target = (root_resolved / rel).resolve()
+        if target.is_relative_to(root_resolved) and target.is_file():
+            return target
+    raise ValueError(f"{label} not found (expected one of: {', '.join(rels)})")
+
+
+def _validate_size(raw: str, label: str, *, allow_wh: bool = True) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    value = raw.strip()
+    if m := _SIZE_MP_RE.fullmatch(value):
+        mp = float(m.group(1))
+        if not math.isfinite(mp) or not 0.05 <= mp <= 20.0:
+            raise ValueError(f"{label} megapixels must be between 0.05 and 20.0")
+        return value.lower()
+    if allow_wh and (m := _SIZE_WH_RE.fullmatch(value)):
+        w, h = int(m.group(1)), int(m.group(2))
+        if not (256 <= w <= 4096 and 256 <= h <= 4096 and w % 32 == 0 and h % 32 == 0):
+            raise ValueError(f"{label} width/height must be multiples of 32 in 256..4096")
+        return f"{w}x{h}"
+    if not allow_wh:
+        raise ValueError(f"{label} must be <float>mp (e.g. 0.92mp)")
+    raise ValueError(f"{label} must be <WxH> or <float>mp (e.g. 832x480 or 0.92mp)")
+
+
+def _validate_knots(raw) -> str:
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+        try:
+            values = [float(item) for item in items]
+        except ValueError as exc:
+            raise ValueError("knots must be comma-separated numbers") from exc
+    elif isinstance(raw, list) and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in raw):
+        values = [float(v) for v in raw]
+    else:
+        raise ValueError("knots must be a comma-separated string or array of numbers")
+    if not 2 <= len(values) <= 101 or any(not math.isfinite(v) or not 0.0 <= v <= 1.0 for v in values):
+        raise ValueError("knots must contain 2..101 values in [0.0, 1.0]")
+    formatted = []
+    f32_values = []
+    for v in values:
+        f32 = struct.unpack("f", struct.pack("f", v))[0]
+        text = f"{f32:.7g}"
+        parsed = struct.unpack("f", struct.pack("f", float(text)))[0]
+        formatted.append(text)
+        f32_values.append(parsed)
+    if f32_values[-1] != 0.0:
+        raise ValueError("knots must end with 0.0")
+    for prev, curr in zip(f32_values, f32_values[1:]):
+        if not prev > curr:
+            raise ValueError("knots must be strictly decreasing at float32 precision")
+    return ",".join(formatted)
+
+
+def _validate_video_frames(frames) -> int:
+    if type(frames) is not int or not 5 <= frames <= MAX_VIDEO_FRAMES:
+        raise ValueError(f"frames for video must be an integer satisfying 17*k + 5 in 5..{MAX_VIDEO_FRAMES} (e.g. 22, 39, 73, 124)")
+    if (frames - 5) % 17 != 0:
+        k = (frames - 5) // 17
+        lower = 17 * k + 5
+        upper = lower + 17
+        hint = f"{lower} or {upper}" if upper <= MAX_VIDEO_FRAMES else str(lower)
+        raise ValueError(f"frames for video must satisfy 17*k + 5 (nearest valid values for {frames}: {hint})")
+    return frames
+
+
+def _is_multi_window(frames: int, window_frames: int | None) -> bool:
+    """Match tela v0.4.10 plan_windows/snap_window_tokens single- vs multi-window split."""
+    if not window_frames or frames <= 5:
+        return False
+    total_video_t = (frames - 5) // 17 * 5 + 2
+    if total_video_t < 12 or (total_video_t - 2) % 5 != 0:
+        return False
+    win_t = 5 * max(2, (window_frames - 5 + 8) // 17) + 2
+    return total_video_t > win_t
+
+
+def normalize_request(raw) -> tuple[dict, str, str]:
+    """Validate and normalize a generate_h3 request without touching the filesystem.
+
+    Returns (normalized_spec, selected_gpu, gpu_reason).
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("Request body must be a JSON object")
+    allowed_fields = {
+        "mode", "preset", "prompt", "prompt_neg", "checkpoint", "loras",
+        "first_frame", "last_frame", "refs",
+        "size", "width", "height", "frames", "seed", "audio",
+        "output_format", "crf",
+        "quant", "sampler", "steps", "knots", "cfg", "shift",
+        "spark", "ref_cache", "step_cache", "step_cache_thresh",
+        "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
+        "cuda_graph", "gpu",
+    }
+    unknown = sorted(set(raw) - allowed_fields)
+    if unknown:
+        raise ValueError("Unknown parameters: " + ", ".join(unknown[:5]))
+
+    mode = raw.get("mode")
+    preset_name = raw.get("preset")
+    preset = {}
+    if preset_name is not None:
+        if preset_name not in PRESETS:
+            raise ValueError(f"preset must be one of: {', '.join(PRESETS)}")
+        preset = PRESETS[preset_name]
+        if mode is None:
+            mode = preset["mode"]
+        elif mode != preset["mode"]:
+            raise ValueError(f"preset '{preset_name}' requires mode='{preset['mode']}'")
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of: {', '.join(MODES)}")
+
+    prompt = raw.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 16384:
+        raise ValueError("prompt must be a non-empty string up to 16384 characters")
+    prompt = prompt.strip()
+
+    prompt_neg = raw.get("prompt_neg", "")
+    if prompt_neg is None:
+        prompt_neg = ""
+    if not isinstance(prompt_neg, str) or len(prompt_neg) > 8192:
+        raise ValueError("prompt_neg must be a string up to 8192 characters")
+
+    checkpoint = _validate_relpath(
+        raw.get("checkpoint") or preset.get("checkpoint") or DEFAULT_CHECKPOINTS[mode],
+        "checkpoint",
+        exts=frozenset({".safetensors"}),
+    )
+
+    raw_loras = preset.get("loras", []) if "loras" not in raw or raw["loras"] is None else raw["loras"]
+    if not isinstance(raw_loras, list) or len(raw_loras) > 4:
+        raise ValueError("loras must be an array of at most 4 items")
+    loras = []
+    for idx, entry in enumerate(raw_loras):
+        if isinstance(entry, str):
+            entry = {"name": entry}
+        if not isinstance(entry, dict):
+            raise ValueError(f"loras[{idx}] must be an object")
+        lora_name = _validate_relpath(entry.get("name"), f"loras[{idx}].name", exts=frozenset({".safetensors"}))
+        strength = entry.get("strength", 1.0)
+        if not isinstance(strength, (int, float)) or isinstance(strength, bool) or not math.isfinite(strength) or not -4.0 <= float(strength) <= 4.0:
+            raise ValueError(f"loras[{idx}].strength must be in [-4.0, 4.0]")
+        lora_mode = entry.get("mode")
+        if lora_mode is not None and lora_mode not in LORA_MODES:
+            raise ValueError(f"loras[{idx}].mode must be one of: {', '.join(LORA_MODES)}")
+        item = {"name": lora_name, "strength": float(strength)}
+        if lora_mode:
+            item["mode"] = lora_mode
+        loras.append(item)
+
+    dwd_adapter = raw.get("dwd_adapter")
+    if dwd_adapter is not None:
+        if mode == "image":
+            raise ValueError("dwd_adapter is only supported for video modes")
+        dwd_adapter = _validate_relpath(dwd_adapter, "dwd_adapter", exts=frozenset({".safetensors"}))
+
+    first_frame = raw.get("first_frame")
+    last_frame = raw.get("last_frame")
+    if first_frame is not None:
+        if mode != "fl2va":
+            raise ValueError("first_frame is only supported with mode='fl2va'")
+        first_frame = _validate_relpath(first_frame, "first_frame", exts=IMAGE_EXTS)
+    if last_frame is not None:
+        if mode != "fl2va":
+            raise ValueError("last_frame is only supported with mode='fl2va'")
+        last_frame = _validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
+
+    raw_refs = raw.get("refs") or []
+    if not isinstance(raw_refs, list) or len(raw_refs) > 9:
+        raise ValueError("refs must be an array of at most 9 items")
+    refs = []
+    video_ref_count = 0
+    audio_ref_count = 0
+    for idx, entry in enumerate(raw_refs):
+        if isinstance(entry, str):
+            entry = {"filename": entry}
+        if not isinstance(entry, dict):
+            raise ValueError(f"refs[{idx}] must be an object or filename string")
+        fname = _validate_relpath(entry.get("filename"), f"refs[{idx}].filename", exts=REF_EXTS)
+        ext = PurePosixPath(fname).suffix.lower()
+        ref_item = {"filename": fname}
+        if ext in VIDEO_EXTS:
+            video_ref_count += 1
+            if video_ref_count > 1:
+                raise ValueError("refs accepts at most 1 guide video")
+            if entry.get("size") is not None:
+                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=False)
+        elif ext in AUDIO_EXTS:
+            audio_ref_count += 1
+            if audio_ref_count > 1:
+                raise ValueError("refs accepts at most 1 reference audio file")
+            if entry.get("size") is not None:
+                raise ValueError(f"refs[{idx}].size is not supported for audio references")
+        else:
+            if entry.get("size") is not None:
+                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=True)
+        refs.append(ref_item)
+    if (first_frame or last_frame) and refs:
+        raise ValueError("first_frame/last_frame cannot be combined with refs")
+
+    size = raw.get("size")
+    width = raw.get("width")
+    height = raw.get("height")
+    if size is not None and (width is not None or height is not None):
+        raise ValueError("Specify either size or width+height, not both")
+    if size is not None:
+        size = _validate_size(size, "size")
+    elif width is not None or height is not None:
+        if type(width) is not int or type(height) is not int:
+            raise ValueError("width and height must both be integers")
+        if not (256 <= width <= 4096 and 256 <= height <= 4096 and width % 32 == 0 and height % 32 == 0):
+            raise ValueError("width and height must be multiples of 32 in 256..4096")
+
+    if mode == "image":
+        if raw.get("frames") not in (None, 1):
+            raise ValueError("mode='image' requires frames=1 (or omitted)")
+        frames = 1
+        if raw.get("audio") is not None:
+            raise ValueError("audio is not supported for mode='image'")
+        audio = None
+        output_format = raw.get("output_format") or "png"
+        if output_format not in IMAGE_OUTPUT_FORMATS:
+            raise ValueError(f"output_format for image must be one of: {', '.join(IMAGE_OUTPUT_FORMATS)}")
+        crf = None
+    else:
+        frames = _validate_video_frames(raw.get("frames", 73))
+        audio = raw.get("audio", "generate")
+        if audio not in AUDIO_MODES:
+            raise ValueError(f"audio must be one of: {', '.join(AUDIO_MODES)}")
+        if audio == "forced" and video_ref_count == 0 and audio_ref_count == 0:
+            raise ValueError("audio='forced' requires a guide video or reference audio file in refs")
+        output_format = raw.get("output_format") or "mp4"
+        if output_format != "mp4":
+            raise ValueError("output_format for video must be 'mp4'")
+        crf = raw.get("crf")
+        if crf is not None and (type(crf) is not int or not 0 <= crf <= 51):
+            raise ValueError("crf must be an integer in 0..51")
+
+    seed = raw.get("seed", -1)
+    if type(seed) is not int or not -1 <= seed <= 0xFFFFFFFF:
+        raise ValueError("seed must be -1 (random) or an integer in 0..4294967295")
+
+    quant_raw = raw.get("quant") or {}
+    if not isinstance(quant_raw, dict) or set(quant_raw) - {"dit", "vae_video_dec", "text"}:
+        raise ValueError("quant may only specify dit, vae_video_dec, text")
+    quant = {}
+    if "dit" in quant_raw and quant_raw["dit"] is not None:
+        if quant_raw["dit"] not in DIT_QUANTS:
+            raise ValueError(f"quant.dit must be one of: {', '.join(DIT_QUANTS)}")
+        quant["dit"] = quant_raw["dit"]
+    if "vae_video_dec" in quant_raw and quant_raw["vae_video_dec"] is not None:
+        if mode == "image" or dwd_adapter:
+            raise ValueError("quant.vae_video_dec cannot be used with mode='image' or dwd_adapter")
+        if quant_raw["vae_video_dec"] not in VAE_DEC_QUANTS:
+            raise ValueError(f"quant.vae_video_dec must be one of: {', '.join(VAE_DEC_QUANTS)}")
+        quant["vae_video_dec"] = quant_raw["vae_video_dec"]
+    elif mode != "image" and not dwd_adapter:
+        quant["vae_video_dec"] = "int8"
+    if "text" in quant_raw and quant_raw["text"] is not None:
+        if quant_raw["text"] not in TEXT_QUANTS:
+            raise ValueError(f"quant.text must be one of: {', '.join(TEXT_QUANTS)}")
+        quant["text"] = quant_raw["text"]
+
+    sampler = raw.get("sampler", preset.get("sampler"))
+    if sampler is not None and sampler not in SAMPLERS:
+        raise ValueError(f"sampler must be one of: {', '.join(SAMPLERS)}")
+
+    steps = raw.get("steps")
+    if steps is not None and (type(steps) is not int or not 1 <= steps <= 100):
+        raise ValueError("steps must be an integer in 1..100")
+
+    # Explicit steps without explicit knots overrides the preset's knots so tela honors steps.
+    if raw.get("knots") is not None:
+        knots_raw = raw["knots"]
+    elif steps is not None:
+        knots_raw = None
+    else:
+        knots_raw = preset.get("knots")
+    knots = _validate_knots(knots_raw) if knots_raw is not None else None
+
+    cfg = raw.get("cfg", preset.get("cfg"))
+    if cfg is not None:
+        if not isinstance(cfg, (int, float)) or isinstance(cfg, bool) or not math.isfinite(cfg) or not 1.0 <= float(cfg) <= 20.0:
+            raise ValueError("cfg must be in [1.0, 20.0]")
+        cfg = float(cfg)
+
+    shift = raw.get("shift", preset.get("shift"))
+    if shift is not None:
+        if not isinstance(shift, str) or not _SHIFT_RE.fullmatch(shift.strip()):
+            raise ValueError("shift must be in '<video>/<audio>' format (e.g. '6/3' or '12/3')")
+        shift = shift.strip()
+
+    spark = raw.get("spark", mode != "image")
+    if type(spark) is not bool:
+        raise ValueError("spark must be a boolean")
+
+    ref_cache = raw.get("ref_cache")
+    if ref_cache is not None and (not isinstance(ref_cache, str) or not _REF_CACHE_RE.fullmatch(ref_cache)):
+        raise ValueError("ref_cache must be 'off', 'auto', 'dna', or 'dna:<steps>'")
+
+    step_cache = raw.get("step_cache")
+    if step_cache is not None and step_cache not in STEP_CACHES:
+        raise ValueError(f"step_cache must be one of: {', '.join(STEP_CACHES)}")
+    step_cache_thresh = raw.get("step_cache_thresh")
+    if step_cache_thresh is not None:
+        if not isinstance(step_cache_thresh, (int, float)) or isinstance(step_cache_thresh, bool) or not math.isfinite(step_cache_thresh) or not 0.0 < float(step_cache_thresh) <= 2.0:
+            raise ValueError("step_cache_thresh must be in (0.0, 2.0]")
+        step_cache_thresh = float(step_cache_thresh)
+
+    cuda_graph = raw.get("cuda_graph")
+    if cuda_graph is not None and cuda_graph not in CUDA_GRAPHS:
+        raise ValueError(f"cuda_graph must be one of: {', '.join(CUDA_GRAPHS)}")
+
+    window_frames = raw.get("window_frames")
+    window_overlap = raw.get("window_overlap")
+    if window_frames is not None and (type(window_frames) is not int or not 22 <= window_frames <= 362):
+        raise ValueError("window_frames must be an integer in 22..362")
+    if window_overlap is not None and (type(window_overlap) is not int or not 5 <= window_overlap <= 120):
+        raise ValueError("window_overlap must be an integer in 5..120")
+    window_blend = raw.get("window_blend")
+    if window_blend is not None and window_blend not in WINDOW_BLENDS:
+        raise ValueError(f"window_blend must be one of: {', '.join(WINDOW_BLENDS)}")
+    window_rope = raw.get("window_rope")
+    if window_rope is not None and window_rope not in WINDOW_ROPES:
+        raise ValueError(f"window_rope must be one of: {', '.join(WINDOW_ROPES)}")
+    if mode != "image" and _is_multi_window(frames, window_frames):
+        if dwd_adapter:
+            raise ValueError("window_frames splitting cannot be combined with dwd_adapter; disable dwd_adapter or increase window_frames")
+        if cfg is not None and cfg > 1.0:
+            raise ValueError("cfg > 1.0 is not supported with windowed MultiDiffusion; use cfg=1.0 or increase window_frames")
+
+    spec = {
+        "mode": mode,
+        "checkpoint": checkpoint,
+        "loras": loras,
+        "prompt": prompt,
+        "prompt_neg": prompt_neg,
+        "frames": frames,
+        "seed": seed,
+        "output_format": output_format,
+        "quant": quant,
+        "spark": spark,
+    }
+    for key, value in (
+        ("preset", preset_name),
+        ("first_frame", first_frame),
+        ("last_frame", last_frame),
+        ("size", size),
+        ("width", width),
+        ("height", height),
+        ("audio", audio),
+        ("crf", crf),
+        ("sampler", sampler),
+        ("steps", steps),
+        ("knots", knots),
+        ("cfg", cfg),
+        ("shift", shift),
+        ("ref_cache", ref_cache),
+        ("step_cache", step_cache),
+        ("step_cache_thresh", step_cache_thresh),
+        ("dwd_adapter", dwd_adapter),
+        ("cuda_graph", cuda_graph),
+        ("window_frames", window_frames),
+        ("window_overlap", window_overlap),
+        ("window_blend", window_blend),
+        ("window_rope", window_rope),
+    ):
+        if value is not None:
+            spec[key] = value
+    if refs:
+        spec["refs"] = refs
+
+    candidates = allowed_gpus(spec)
+    if not candidates:
+        raise ValueError("Incompatible quantization combination: NVFP4 requires RTX-PRO-6000 while W4A4/INT4-VAE require L40S")
+
+    requested_gpu = raw.get("gpu", "auto")
+    if requested_gpu not in ("auto", *TELA_GPUS):
+        raise ValueError("gpu must be auto, RTX-PRO-6000, or L40S")
+    if requested_gpu == "auto":
+        selected_gpu = candidates[0]
+        if selected_gpu == "L40S":
+            reason = "H3専用エンジン（tela）：指定された量子化（sm_89対応）のためL40Sを選択"
+        else:
+            reason = "H3専用エンジン（tela）：既定でRTX PRO 6000を選択"
+    else:
+        if requested_gpu not in candidates:
+            required = ", ".join(candidates)
+            raise ValueError(f"Selected quantization/checkpoint is incompatible with {requested_gpu}; requires {required}")
+        selected_gpu = requested_gpu
+        reason = f"H3専用エンジン（tela）：ジョブの機種指定（{selected_gpu}）"
+
+    return spec, selected_gpu, reason
+
+
+def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
+    """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
+    _require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
+    _require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
+    for idx, lora in enumerate(spec.get("loras") or ()):
+        _require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
+    if spec.get("dwd_adapter"):
+        _require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
+    vae_root = models_root / "vae"
+    refs = spec.get("refs") or ()
+    has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
+    has_video_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in VIDEO_EXTS for ref in refs)
+    if spec.get("first_frame") or spec.get("last_frame") or has_image_ref or (has_video_ref and spec["mode"] != "image"):
+        _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
+    if spec["mode"] == "image":
+        _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
+    else:
+        if not spec.get("dwd_adapter"):
+            _require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
+        if spec.get("audio", "generate") in {"generate", "forced"}:
+            _require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
+    if spec.get("first_frame"):
+        _require_existing_file(input_root, spec["first_frame"], "first_frame")
+    if spec.get("last_frame"):
+        _require_existing_file(input_root, spec["last_frame"], "last_frame")
+    for idx, ref in enumerate(refs):
+        _require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+
+
+def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict, str, str]:
+    """Normalize a generate_h3 request and verify referenced files exist."""
+    spec, selected_gpu, reason = normalize_request(raw)
+    verify_request_files(spec, models_root=models_root, input_root=input_root)
+    return spec, selected_gpu, reason
+
+
+def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[str]:
+    """Build deterministic `tela serve` flags for the server-level model configuration."""
+    cmd = ["tela", "serve", "--listen", listen, "--checkpoint", spec["checkpoint"]]
+    quant = spec.get("quant") or {}
+    if quant.get("dit"):
+        cmd.extend(["--quant", f"dit={quant['dit']}"])
+    if quant.get("vae_video_dec"):
+        cmd.extend(["--quant", f"vae-video-dec={quant['vae_video_dec']}"])
+    if quant.get("text"):
+        cmd.extend(["--quant", f"text={quant['text']}"])
+    cmd.extend(["--lora", "none"])
+    for lora in spec.get("loras") or ():
+        lora_spec = f"{lora['name']}:{lora.get('strength', 1.0):g}"
+        if lora.get("mode"):
+            lora_spec += f":{lora['mode']}"
+        cmd.extend(["--lora", lora_spec])
+    if spec["mode"] == "image":
+        cmd.extend(["--image-vae", "auto"])
+    if spec.get("dwd_adapter"):
+        cmd.extend(["--dwd-adapter", spec["dwd_adapter"]])
+    if spec.get("sampler"):
+        cmd.extend(["--sampler", spec["sampler"]])
+    if spec.get("steps") is not None:
+        cmd.extend(["--steps", str(spec["steps"])])
+    if spec.get("knots"):
+        cmd.extend(["--knots", spec["knots"]])
+    if spec.get("cfg") is not None:
+        cmd.extend(["--cfg", f"{spec['cfg']:g}"])
+    if spec.get("shift"):
+        cmd.extend(["--shift", spec["shift"]])
+    if spec["mode"] != "image":
+        cmd.extend(["--spark", "on" if spec.get("spark", True) else "off"])
+    if spec.get("step_cache"):
+        cmd.extend(["--step-cache", spec["step_cache"]])
+    if spec.get("step_cache_thresh") is not None:
+        cmd.extend(["--step-cache-thresh", f"{spec['step_cache_thresh']:g}"])
+    if spec.get("cuda_graph"):
+        cmd.extend(["--cuda-graph", spec["cuda_graph"]])
+    return cmd
+
+
+def build_render_payload(spec: dict, out_path: Path, *, input_root: Path = Path(MOUNTS["input"])) -> dict:
+    """Build the JSON payload for `POST /render` on the local `tela serve` process."""
+    payload: dict = {
+        "prompt": spec["prompt"],
+        "frames": spec["frames"],
+        "seed": spec["seed"],
+        "out": str(out_path),
+    }
+    if spec.get("prompt_neg"):
+        payload["prompt_neg"] = spec["prompt_neg"]
+    if spec.get("first_frame"):
+        payload["first_frame"] = str(input_root / spec["first_frame"])
+    if spec.get("last_frame"):
+        payload["last_frame"] = str(input_root / spec["last_frame"])
+    if spec.get("refs"):
+        refs = []
+        for item in spec["refs"]:
+            path = str(input_root / item["filename"])
+            refs.append(f"{path}:{item['size']}" if item.get("size") else path)
+        payload["refs"] = refs
+    if spec.get("size"):
+        payload["size"] = spec["size"]
+    elif spec.get("width") and spec.get("height"):
+        payload["width"] = spec["width"]
+        payload["height"] = spec["height"]
+    if spec.get("audio"):
+        payload["audio"] = spec["audio"]
+    if spec.get("crf") is not None:
+        payload["crf"] = spec["crf"]
+    if spec.get("ref_cache"):
+        payload["ref_cache"] = spec["ref_cache"]
+    if spec.get("window_frames") is not None:
+        payload["window_frames"] = spec["window_frames"]
+    if spec.get("window_overlap") is not None:
+        payload["window_overlap"] = spec["window_overlap"]
+    if spec.get("window_blend"):
+        payload["window_blend"] = spec["window_blend"]
+    if spec.get("window_rope"):
+        payload["window_rope"] = spec["window_rope"]
+    return payload
+
+
+def _http_json(url: str, payload: dict | None = None, timeout: float = 60.0) -> dict:
+    if payload is None:
+        req = urllib.request.Request(url, method="GET")
+    else:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read(4096).decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(body).get("error") or body
+        except ValueError:
+            detail = body
+        raise RuntimeError(f"tela serve HTTP {exc.code}: {detail}") from exc
+
+
+class TelaServer:
+    """Manage one resident `tela serve` subprocess inside a Modal GPU container."""
+
+    def __init__(self, port: int = 8765):
+        self.port = port
+        self.process: subprocess.Popen | None = None
+        self.command_key: tuple[str, ...] | None = None
+        self.models_revision: str | None = None
+        self.log_path = Path("/tmp/split-tela-serve.log")
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    async def stop(self) -> None:
+        proc = self.process
+        self.process = None
+        self.command_key = None
+        self.models_revision = None
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            await asyncio.to_thread(proc.wait, 10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await asyncio.to_thread(proc.wait, 5)
+
+    async def ensure_ready(
+        self,
+        spec: dict,
+        models_revision: str | None,
+        *,
+        startup_timeout: float = 180.0,
+        is_cancelled=None,
+    ) -> bool:
+        """Ensure `tela serve` is running for `spec`. Returns False if cancelled while starting."""
+        if is_cancelled and await is_cancelled():
+            return False
+        cmd = build_serve_command(spec, listen=f"127.0.0.1:{self.port}")
+        key = tuple(cmd)
+        if (
+            self.process is not None
+            and self.process.poll() is None
+            and self.command_key == key
+            and (not models_revision or self.models_revision == models_revision)
+        ):
+            return True
+        await self.stop()
+        log_fp = self.log_path.open("wb")
+        try:
+            self.process = subprocess.Popen(
+                cmd,
+                stdout=log_fp,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env={**os.environ, "TELA_PRELOAD_CODECS": "1"},
+            )
+        finally:
+            log_fp.close()
+        self.command_key = key
+        self.models_revision = models_revision
+        deadline = time.monotonic() + startup_timeout
+        while time.monotonic() < deadline:
+            if is_cancelled and await is_cancelled():
+                await self.stop()
+                return False
+            if self.process.poll() is not None:
+                tail = self.log_path.read_text(errors="replace")[-1000:] if self.log_path.exists() else ""
+                code = self.process.returncode
+                await self.stop()
+                raise RuntimeError(f"tela serve exited with code {code}: {tail}".strip())
+            try:
+                health = await asyncio.to_thread(_http_json, self.url + "/health", None, 2.0)
+                if health.get("ready"):
+                    return True
+            except Exception:
+                pass
+            await asyncio.sleep(0.25)
+        await self.stop()
+        raise TimeoutError(f"tela serve did not become ready within {int(startup_timeout)}s")
+
+
+server = TelaServer()
+
+
+def _truncate_error(message: str) -> str:
+    return (message or "tela execution failed")[:1200]
+
+
+def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> dict:
+    finished_ms = int(time.time() * 1000)
+    messages = []
+    if exec_started_at is not None:
+        messages.append(["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}])
+    messages.append(["execution_interrupted", {"prompt_id": session_id, "timestamp": finished_ms}])
+    return {
+        "status": "cancelled",
+        "history": {
+            "outputs": {},
+            "status": {"status_str": "error", "completed": False, "messages": messages},
+        },
+    }
+
+
+async def run_tela_worker(spec, events, commands, volumes, *, device=None):
+    """Execute one MiniMax-H3 job via resident `tela serve` and publish ComfyUI-compatible outputs."""
+    import modal
+
+    session_id = spec["id"]
+    result_path = JOBS / (session_id + ".json")
+    started_path = JOBS / (session_id + ".started.json")
+    started = time.monotonic()
+    tela_spec = spec["tela"]
+
+    if allocation := spec.get("allocation"):
+        while time.monotonic() - started < 180:
+            await events.put.aio({"type": "allocation_ready", "allocation": allocation}, partition=session_id)
+            try:
+                decision = await commands.get.aio(partition=allocation, timeout=10)
+            except queue.Empty:
+                continue
+            if decision == "run":
+                break
+            return {"status": "cancelled"}
+        else:
+            return {"status": "failed", "error": "GPUの割り当てをゲートウェイで確認できませんでした。"}
+
+    async def emit(value):
+        try:
+            await events.put.aio(value, block=False, partition=session_id)
+        except queue.Full:
+            pass
+
+    async def report_phase(phase):
+        try:
+            await emit({"type": "worker_phase", "phase": phase})
+        except (modal.exception.Error, OSError):
+            pass
+
+    async def control():
+        return await commands.get_many.aio(20, block=False, partition=session_id)
+
+    async def check_interrupt():
+        return any(cmd.get("type") == "interrupt" for cmd in await control())
+
+    job_tmp = Path("/tmp/tela-jobs") / session_id
+    result = None
+    try:
+        models_revision = spec.get("models_revision")
+        if server.process is not None and models_revision and server.models_revision and models_revision != server.models_revision:
+            await server.stop()
+        mounts = ["input", "models", "data", "output"]
+        previous_models_revision = server.models_revision
+        models_reloaded = True
+        if server.process is not None and models_revision and models_revision == server.models_revision:
+            mounts.remove("models")
+            models_reloaded = False
+        reloaded = await asyncio.gather(*(volumes[name].reload.aio() for name in mounts), return_exceptions=True)
+        for name, error in zip(mounts, reloaded):
+            if not isinstance(error, BaseException):
+                continue
+            if not isinstance(error, RuntimeError) or "open files" not in str(error):
+                raise error
+            print(json.dumps({"event": "tela_volume_busy", "volume": name, "id": session_id}), flush=True)
+            await server.stop()
+            await volumes[name].reload.aio()
+            if name == "models":
+                models_reloaded = True
+
+        # Record the exact model catalog revision observed on this worker after reload.
+        if models_reloaded:
+            models_root = Path(MOUNTS["models"])
+            actual_models_revision = (
+                await asyncio.to_thread(catalog_revision, models_root) if models_root.is_dir() else models_revision
+            )
+        else:
+            actual_models_revision = previous_models_revision
+
+        journal_path = STATE / "controller.json"
+        if journal_path.exists():
+            retired = json.loads(journal_path.read_text()).get("retired_jobs", {})
+            if session_id in retired:
+                return {"status": retired[session_id]["status"], "history_expired": True}
+        if result_path.exists():
+            return json.loads(result_path.read_text())
+        if started_path.exists():
+            result = {"status": "unknown", "error": "実行開始記録がありますが結果がありません。自動再実行はしません。"}
+            write_json(result_path, result)
+            await volumes["data"].commit.aio()
+            return result
+
+        write_json(started_path, {
+            "id": session_id,
+            "at": time.time(),
+            "worker_id": WORKER_ID,
+            "operation": "generate",
+            "backend": "tela",
+            "device": device,
+        })
+        await volumes["data"].commit.aio()
+
+        await report_phase("initializing")
+        ready = await server.ensure_ready(tela_spec, actual_models_revision, is_cancelled=check_interrupt)
+        if not ready or await check_interrupt():
+            await server.stop()
+            result = _cancelled_result(session_id)
+        else:
+            print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
+
+            job_tmp.mkdir(parents=True, exist_ok=True)
+            ext = tela_spec["output_format"]
+            output_name = f"h3_{tela_spec['mode']}.{ext}"
+            local_out = job_tmp / output_name
+            payload = build_render_payload(tela_spec, local_out)
+            gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
+
+            exec_started_at = time.time()
+            await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
+            await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
+
+            render_task = asyncio.create_task(asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout)))
+            cancelled = False
+            deadline = time.monotonic() + gen_timeout
+            try:
+                while not render_task.done():
+                    if await check_interrupt():
+                        cancelled = True
+                        await server.stop()
+                        break
+                    if time.monotonic() >= deadline:
+                        await server.stop()
+                        raise TimeoutError(f"tela render timed out after {gen_timeout}s")
+                    await asyncio.sleep(0.3)
+                if cancelled:
+                    render_task.cancel()
+                    await asyncio.gather(render_task, return_exceptions=True)
+                    result = _cancelled_result(session_id, exec_started_at)
+                else:
+                    response = await render_task
+                    if not response.get("ok") or not local_out.is_file():
+                        raise RuntimeError(response.get("error") or "tela did not produce an output file")
+                    exec_finished_at = time.time()
+                    await report_phase("saving")
+                    tag = output_tag(session_id)
+                    target = published_path(tag, Path(output_name))
+                    destination = OUTPUT / target
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(shutil.copy2, local_out, destination)
+                    await volumes["output"].commit.aio()
+
+                    entry = {"filename": target.name, "subfolder": target.parent.as_posix(), "type": "output"}
+                    if ext == "mp4":
+                        entry["format"] = "video/mp4"
+                    metrics = {
+                        k: response[k]
+                        for k in ("wall_ms", "encode_ms", "dit_ms", "decode_ms", "io_ms", "frames", "width", "height", "cache_hit")
+                        if k in response
+                    }
+                    result = {
+                        "status": "completed",
+                        "history": {
+                            "outputs": {"1": {"images": [entry]}},
+                            "status": {
+                                "status_str": "success",
+                                "completed": True,
+                                "messages": [
+                                    ["execution_start", {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}],
+                                    ["execution_success", {"prompt_id": session_id, "timestamp": int(exec_finished_at * 1000)}],
+                                ],
+                            },
+                            "meta": {"1": {"display_node": "1", "tela": metrics}},
+                        },
+                    }
+            finally:
+                if not render_task.done():
+                    render_task.cancel()
+                    await asyncio.gather(render_task, return_exceptions=True)
+    except Exception as error:
+        await server.stop()
+        result = {"status": "failed", "error": _truncate_error(str(error) or type(error).__name__)}
+    finally:
+        shutil.rmtree(job_tmp, ignore_errors=True)
+
+    result["seconds"] = round(time.monotonic() - started, 3)
+    result["finished_at"] = time.time()
+    write_json(result_path, result)
+    await volumes["data"].commit.aio()
+    await emit({"type": "result_ready"})
+    print(json.dumps({"event": "tela_finished", "id": session_id, "device": device, "seconds": result["seconds"], "status": result["status"]}), flush=True)
+    return result
+
+
+def _modal_resources():
+    import modal
+
+    app_name = os.environ["SPLIT_APP"]
+    names = json.loads(os.environ.get("SPLIT_VOLUMES", "")) if os.environ.get("SPLIT_VOLUMES") else VOLUME_NAMES
+    vols = {key: modal.Volume.from_name(names[key]) for key in ("models", "input", "output", "data")}
+    events = modal.Queue.from_name(app_name + "-events")
+    commands = modal.Queue.from_name(app_name + "-commands")
+    return events, commands, vols
+
+
+async def tela_worker_rtx(spec):
+    """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
+    events, commands, vols = _modal_resources()
+    return await run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
+
+
+async def tela_worker_l40s(spec):
+    """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
+    events, commands, vols = _modal_resources()
+    return await run_tela_worker(spec, events, commands, vols, device="L40S")
