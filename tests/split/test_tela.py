@@ -516,6 +516,56 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("CUDA OOM", failed["error"])
             fake_server.stop.assert_awaited()
 
+    async def test_run_tela_worker_preserves_models_revision_when_other_volume_is_busy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output_dir, jobs_dir, state_dir = root / "output", root / "jobs", root / "state"
+            for d in (output_dir, jobs_dir, state_dir):
+                d.mkdir()
+            vols = volume_mocks("input", "output", "data", "models")
+            vols["input"].reload.aio = AsyncMock(side_effect=[RuntimeError("open files"), None])
+            events = SimpleNamespace(put=remote_mock())
+            commands = SimpleNamespace(get=remote_mock("run"), get_many=remote_mock([]))
+
+            def fake_http(url, payload=None, timeout=60.0):
+                out_path = Path(payload["out"])
+                out_path.write_bytes(b"png")
+                return {"ok": True, "out": str(out_path)}
+
+            fake_server = tela.TelaServer()
+            fake_server.process = SimpleNamespace(poll=lambda: None)
+            fake_server.models_revision = "rev-warm"
+
+            async def fake_stop():
+                fake_server.process = None
+                fake_server.models_revision = None
+
+            fake_server.stop = AsyncMock(side_effect=fake_stop)
+            fake_server.ensure_ready = AsyncMock(return_value=True)
+
+            spec = {
+                "id": "66666666-6666-4666-8666-666666666666",
+                "operation": "generate",
+                "backend": "tela",
+                "models_revision": "rev-warm",
+                "tela": {"mode": "image", "checkpoint": tela.DEFAULT_CHECKPOINTS["image"], "loras": [],
+                         "prompt": "test", "prompt_neg": "", "frames": 1, "seed": 7, "output_format": "png",
+                         "quant": {}, "spark": False},
+            }
+            with (
+                patch.object(tela, "OUTPUT", output_dir),
+                patch.object(tela, "JOBS", jobs_dir),
+                patch.object(tela, "STATE", state_dir),
+                patch.object(tela, "server", fake_server),
+                patch.object(tela, "_http_json", side_effect=fake_http),
+            ):
+                result = await tela.run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
+
+            self.assertEqual(result["status"], "completed")
+            fake_server.stop.assert_awaited_once()
+            vols["models"].reload.aio.assert_not_awaited()
+            self.assertEqual(fake_server.ensure_ready.await_args.args[1], "rev-warm")
+
 
 class TelaGatewayTests(AioHTTPTestCase):
     async def get_application(self):

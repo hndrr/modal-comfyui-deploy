@@ -882,6 +882,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
         if server.process is not None and models_revision and server.models_revision and models_revision != server.models_revision:
             await server.stop()
         mounts = ["input", "models", "data", "output"]
+        previous_models_revision = server.models_revision
         models_reloaded = True
         if server.process is not None and models_revision and models_revision == server.models_revision:
             mounts.remove("models")
@@ -905,7 +906,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                 await asyncio.to_thread(catalog_revision, models_root) if models_root.is_dir() else models_revision
             )
         else:
-            actual_models_revision = server.models_revision
+            actual_models_revision = previous_models_revision
 
         journal_path = STATE / "controller.json"
         if journal_path.exists():
