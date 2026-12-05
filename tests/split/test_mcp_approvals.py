@@ -606,3 +606,22 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered.status, 200)
         self.assertEqual((await recovered.json())["prompt_id"], expected_id)
         self.assertNotIn(expected_id, self.control._uncommitted_jobs)
+
+    async def test_review_page_does_not_show_submitted_while_job_is_uncommitted(self):
+        path, csrf, _ = await self.pending("approve-data-fail", PAID)
+        with patch.object(self.control.volumes["data"].commit, "aio", side_effect=RuntimeError("data commit failed")):
+            first = await self.decide(path, csrf, "approve")
+            self.assertEqual(first.status, 500)
+            get_while_down = await self.client.get(path, headers={"X-Split-Browser-Review": "1"})
+            self.assertEqual(get_while_down.status, 500)
+            post_while_down = await self.decide(path, csrf, "approve")
+            self.assertEqual(post_while_down.status, 500)
+        expected_id = next(iter(self.control.journal.data["jobs"]))
+        self.assertIn(expected_id, self.control._uncommitted_jobs)
+
+        recovered_get = await self.client.get(path, headers={"X-Split-Browser-Review": "1"})
+        self.assertEqual(recovered_get.status, 200)
+        body = await recovered_get.text()
+        self.assertIn("受付済み", body)
+        self.assertIn(expected_id, body)
+        self.assertNotIn(expected_id, self.control._uncommitted_jobs)

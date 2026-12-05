@@ -358,6 +358,8 @@ async def review(c, request, path):
                 raise web.HTTPNotFound()
             asset = copy.deepcopy(row["assets"][i])
         elif request.method == "GET" or row["status"] != "pending":
+            if row["status"] == "submitted" and (row.get("receipt") or {}).get("prompt_id") in c._uncommitted_jobs:
+                await c.persist()
             return page(row)
         else:
             if not secrets.compare_digest(row["csrf"], str(form.get("csrf", ""))) or form.get(
@@ -387,6 +389,8 @@ async def review(c, request, path):
         if not row:
             raise web.HTTPNotFound()
         if row["status"] != "pending":
+            if row["status"] == "submitted" and (row.get("receipt") or {}).get("prompt_id") in c._uncommitted_jobs:
+                await c.persist()
             return page(row)
         # Another approval/denial or an environment change may have completed
         # during verification. Recheck before creating the one permitted job.

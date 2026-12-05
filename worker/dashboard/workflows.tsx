@@ -513,6 +513,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const setProp = (id: Id, f: (n: UNode) => void) => edit((_, g) => { const n = findN(g, id); if (n) f(n) })
   const navigate = (p: string[]) => { setPath(p); setNodes([]); setFitKey(k => k + 1) }
   const open = (w: Workflow, name = '') => { revision.current++; setApproval(''); setTelaJob(null); setWf(w); setCurrent(name); setDirty(false); setSaving(false); navigate([]) }
+  const openTela = (t: NonNullable<ReturnType<typeof asTela>>) => { revision.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(t); navigate([]) }
   const toUi = async (w: unknown) => {
     const ui = asUi(w)
     if (ui) return { workflow: ui, warnings: [] as string[] }
@@ -542,7 +543,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
       }
       if (!active) return
       if (tela) {
-        setTelaJob(tela)
+        openTela(tela)
       } else if (w !== undefined) {
         const converted = await toUi(w)
         if (!active || seq !== loads.current) return
@@ -569,7 +570,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
     if (seq !== loads.current) return
     const tela = asTela(jobRes)
     if (tela) {
-      revision.current++; setApproval(''); setWf(null); setCurrent(''); setDirty(false); setSaving(false); setWarnings([]); setTelaJob(tela)
+      openTela(tela)
       return
     }
     const converted = await toUi(jobRes.workflow)

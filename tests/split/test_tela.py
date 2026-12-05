@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import AioHTTPTestCase
 
-from comfy_split import gateway, media_server, production, saved_catalog, state, storage, tela
+from comfy_split import gateway, input_media, media_server, production, saved_catalog, state, storage, tela
 from tests.split.support import remote_mock, volume_mocks
 
 
@@ -190,11 +190,25 @@ class TelaValidationTests(unittest.TestCase):
             {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.5, 0.6, 0.0]},
             {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.5, 0.1]},
             {"mode": "fl2va", "prompt": "ok", "knots": [1.0, 0.50000001, 0.5, 0.0]},
+            {"mode": "fl2va", "prompt": "ok", "frames": 73, "window_frames": 22, "dwd_adapter": "pi_h3_dwd_adapter.safetensors"},
+            {"mode": "fl2va", "prompt": "ok", "frames": 73, "window_frames": 22, "cfg": 2.0},
         ]
         for body in cases:
             with self.subTest(body=body):
                 with self.assertRaises(ValueError):
                     tela.validate_request(body, models_root=self.models, input_root=self.inputs)
+
+        # Single-window requests (including tela snap_window_tokens rounding) allow dwd_adapter and cfg > 1.
+        for ok_window in (
+            {"frames": 73, "window_frames": 22, "cfg": 1.0},
+            {"frames": 73, "window_frames": 70, "dwd_adapter": "pi_h3_dwd_adapter.safetensors"},
+            {"frames": 73, "window_frames": 70, "cfg": 2.0},
+            {"frames": 39, "window_frames": 22, "dwd_adapter": "pi_h3_dwd_adapter.safetensors"},
+            {"frames": 39, "window_frames": 22, "cfg": 2.0},
+        ):
+            with self.subTest(ok_window=ok_window):
+                tela.validate_request({"mode": "fl2va", "prompt": "ok", **ok_window},
+                                      models_root=self.models, input_root=self.inputs)
 
         with self.assertRaisesRegex(ValueError, "22 or 39"):
             tela.normalize_request({"mode": "fl2va", "prompt": "ok", "frames": 24})
@@ -698,6 +712,30 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertEqual(recovered.status, 200)
             self.assertEqual((await recovered.json())["prompt_id"], persisted_ids[0])
             self.assertNotIn(persisted_ids[0], self.control._uncommitted_jobs)
+
+            # /_remote_mcp/h3 waits for input_media._lock before reloading input Volume to avoid open-files races.
+            reload_called = asyncio.Event()
+            original_reload = self.volumes["input"].reload.aio
+
+            async def tracked_reload():
+                reload_called.set()
+                return await original_reload()
+
+            with patch.object(self.volumes["input"].reload, "aio", side_effect=tracked_reload):
+                await input_media._lock.acquire()
+                try:
+                    req_task = asyncio.create_task(self.client.post(
+                        "/_remote_mcp/h3",
+                        headers={**headers, "Idempotency-Key": "remote-mcp:h3-lock"},
+                        json={"mode": "image", "prompt": "lock serialized"},
+                    ))
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(reload_called.is_set())
+                finally:
+                    input_media._lock.release()
+                lock_resp = await req_task
+                self.assertEqual(lock_resp.status, 200)
+                self.assertTrue(reload_called.is_set())
 
     async def test_gpu_switching_and_get_job_workflow_for_tela_jobs(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}

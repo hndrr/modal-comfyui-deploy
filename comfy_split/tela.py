@@ -269,6 +269,17 @@ def _validate_video_frames(frames) -> int:
     return frames
 
 
+def _is_multi_window(frames: int, window_frames: int | None) -> bool:
+    """Match tela v0.4.10 plan_windows/snap_window_tokens single- vs multi-window split."""
+    if not window_frames or frames <= 5:
+        return False
+    total_video_t = (frames - 5) // 17 * 5 + 2
+    if total_video_t < 12 or (total_video_t - 2) % 5 != 0:
+        return False
+    win_t = 5 * max(2, (window_frames - 5 + 8) // 17) + 2
+    return total_video_t > win_t
+
+
 def normalize_request(raw) -> tuple[dict, str, str]:
     """Validate and normalize a generate_h3 request without touching the filesystem.
 
@@ -517,6 +528,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     window_rope = raw.get("window_rope")
     if window_rope is not None and window_rope not in WINDOW_ROPES:
         raise ValueError(f"window_rope must be one of: {', '.join(WINDOW_ROPES)}")
+    if mode != "image" and _is_multi_window(frames, window_frames):
+        if dwd_adapter:
+            raise ValueError("window_frames splitting cannot be combined with dwd_adapter; disable dwd_adapter or increase window_frames")
+        if cfg is not None and cfg > 1.0:
+            raise ValueError("cfg > 1.0 is not supported with windowed MultiDiffusion; use cfg=1.0 or increase window_frames")
 
     spec = {
         "mode": mode,

@@ -1064,13 +1064,16 @@ class Controller:
                             if existing["id"] in self._uncommitted_jobs:
                                 await self.persist()
                             return web.json_response(self.receipt(existing))
+                    from comfy_split import input_media
                     await self.volumes["models"].reload.aio()
-                    await self.volumes["input"].reload.aio()
-                    tela.verify_request_files(
-                        tela_spec,
-                        models_root=Path(storage.MOUNTS["models"]),
-                        input_root=Path(storage.MOUNTS["input"]),
-                    )
+                    async with input_media._lock:
+                        await self.volumes["input"].reload.aio()
+                        tela.verify_request_files(
+                            tela_spec,
+                            models_root=Path(storage.MOUNTS["models"]),
+                            input_root=Path(storage.MOUNTS["input"]),
+                        )
+                        await self.volumes["input"].commit.aio()
                     if tela_spec["seed"] == -1:
                         tela_spec["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
                     prompt_body = {
@@ -1078,7 +1081,6 @@ class Controller:
                         "client_id": "remote-mcp",
                         "tela": tela_spec,
                     }
-                    await self.volumes["input"].commit.aio()
                     job = self.journal.enqueue(prompt_body, key)
                     job.update(gpu=selected_gpu, gpu_reason=gpu_reason, backend="tela", mcp_digest=digest)
                     self._uncommitted_jobs.add(job["id"])
