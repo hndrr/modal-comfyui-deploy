@@ -22,11 +22,21 @@ class FlashVSRInputTests(unittest.TestCase):
                 path = Path(root, filename)
                 path.parent.mkdir()
                 path.touch()
-                spec = flashvsr.input_spec({"filename": filename})
+                model, spec = flashvsr.normalize_request({"filename": filename})
+                self.assertEqual(model, "flashvsr")
                 self.assertEqual(flashvsr.require_existing_file(Path(root), spec["filename"], "video"), path.resolve())
             for filename in ("../source.mp4", ".mcp-transfers/secret.mp4", "audio.wav", "https://example.org/in.mp4"):
                 with self.assertRaises(ValueError):
-                    flashvsr.input_spec({"filename": filename})
+                    flashvsr.normalize_request({"filename": filename})
+
+
+    def test_supported_models_and_unknown_model(self):
+        for model in flashvsr.NODE_TYPES:
+            source = {"filename": "clip.mp4"}
+            self.assertEqual(flashvsr.normalize_request({**source, "model": model}), (model, source))
+        for model in ("other", None, []):
+            with self.assertRaisesRegex(ValueError, "model"):
+                flashvsr.normalize_request({"filename": "clip.mp4", "model": model})
 
 
 class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):

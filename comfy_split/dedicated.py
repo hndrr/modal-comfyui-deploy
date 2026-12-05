@@ -71,9 +71,10 @@ def job_workflow_payload(job):
     if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
         return None
     arguments = dict(node["inputs"])
-    if node.get("class_type") == flashvsr.NODE_TYPE:
-        return {"backend": "flashvsr", "tool": "upscale_video", "arguments": arguments,
-                "workflow": None, "note": "同じ動画は upscale_video から再実行できます。"}
+    for model, node_type in flashvsr.NODE_TYPES.items():
+        if node.get("class_type") == node_type:
+            return {"backend": model, "tool": "upscale_video", "arguments": {**arguments, "model": model},
+                    "workflow": None, "note": "同じ動画は upscale_video から再実行できます。"}
     if node.get("class_type") == tela.TELA_NODE_TYPE:
         if job.get("gpu") in tela.TELA_GPUS:
             arguments["gpu"] = job["gpu"]

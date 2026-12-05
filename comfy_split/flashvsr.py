@@ -1,4 +1,4 @@
-"""FlashVSR+ Turbo video upscaling on a dedicated Split GPU."""
+"""Video upscaling, source timing and audio passthrough for dedicated Split workers."""
 import asyncio
 import json
 import os
@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from fractions import Fraction
 from itertools import zip_longest
 from pathlib import Path
@@ -18,7 +19,8 @@ from comfy_split.dedicated import modal_resources, require_existing_file, valida
 from comfy_split.state import write_json
 
 GPU = "L40S"
-NODE_TYPE = "FlashVSRPlusVideo2x"
+NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x"}
+MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"
 MODEL_REV = "46b79520946ac67dec94d1566490690953c7debc"
 ENGINE = "/opt/flashvsr"
@@ -42,15 +44,19 @@ def image():
             .add_local_python_source("comfy_split", copy=True))
 
 
-def input_spec(body):
+def normalize_request(body):
     if isinstance(body, dict):
+        body = dict(body)
+        model = body.pop("model", "flashvsr")
+        if not isinstance(model, str) or model not in NODE_TYPES:
+            raise ValueError("model must be flashvsr or seedvr2.")
         if set(body) == {"filename"}:
-            return {"filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
+            return model, {"filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
         if set(body) in ({"source_prompt_id"}, {"source_prompt_id", "output_index"}):
             index = body.get("output_index", 0)
             if type(index) is not int or index < 0 or not isinstance(body["source_prompt_id"], str):
                 raise ValueError("Expected a source job UUID and a nonnegative output index.")
-            return {"source_prompt_id": str(UUID(body["source_prompt_id"])), "output_index": index}
+            return model, {"source_prompt_id": str(UUID(body["source_prompt_id"])), "output_index": index}
     raise ValueError("Specify either an uploaded filename or a source_prompt_id with optional output_index.")
 
 
@@ -68,8 +74,8 @@ def resolve_output(arguments, jobs):
     return {"volume": "output", "filename": "/".join(filter(None, (row["subfolder"], row["filename"])))}
 
 
-def upscale(source, destination):
-    """Run the released Turbo pipeline and restore the original timeline and audio."""
+def upscale(source, destination, model="flashvsr"):
+    """Run the selected model and restore the original timeline and audio."""
     import av
 
     # Force a video demuxer on untrusted uploads, including inputs supplied via the GUI.
@@ -99,25 +105,32 @@ def upscale(source, destination):
                     f"pad={padded_w}:{padded_h}:0:0,setsar=1,settb=1/24,setpts=N",
                     "-enc_time_base", "1:24", "-fps_mode", "passthrough", "-c:v", "libx264rgb",
                     "-crf", "0", "-preset", "ultrafast", str(padded)], check=True)
-    subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",
-                    "--input", str(padded), "--output", str(rendered),
-                    "--height", str(2 * padded_h), "--width", str(2 * padded_w),
-                    "--decode-every", "28"], cwd=ENGINE, check=True)
-
     frames = info["frames"]
     time_base = Fraction(stream["time_base"])
     rate = stream.get("avg_frame_rate", "0/0")
     rate = Fraction(rate) if rate != "0/0" else Fraction(24)
-    with av.open(str(rendered)) as generated, av.open(str(timed), "w") as target:
+    with ExitStack() as stack:
+        if model == "seedvr2":
+            from comfy_split import seedvr2
+
+            generated = seedvr2.frames(padded, 2 * padded_w, 2 * padded_h)
+            stack.callback(generated.close)
+        else:
+            subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",
+                            "--input", str(padded), "--output", str(rendered),
+                            "--height", str(2 * padded_h), "--width", str(2 * padded_w),
+                            "--decode-every", "28"], cwd=ENGINE, check=True)
+            generated = stack.enter_context(av.open(str(rendered))).decode(video=0)
+        target = stack.enter_context(av.open(str(timed), "w"))
         video = target.add_stream("libx264", rate=rate)
         video.width, video.height = width * 2, height * 2
         video.pix_fmt = "yuv420p"
         video.codec_context.time_base = video.time_base = time_base
         video.codec_context.sample_aspect_ratio = sar
         video.options = {"preset": "fast", "crf": "16", "tune": "zerolatency", "bf": "0"}
-        for index, (frame, original) in enumerate(zip_longest(generated.decode(video=0), frames)):
+        for index, (frame, original) in enumerate(zip_longest(generated, frames)):
             if frame is None or original is None:
-                raise ValueError("FlashVSR+ output frame count differs from the input.")
+                raise ValueError("Upscaled frame count differs from the input.")
             pixels = frame.to_ndarray(format="rgb24")[:video.height, :video.width]
             cropped = av.VideoFrame.from_ndarray(pixels, format="rgb24")
             cropped.time_base = time_base
@@ -144,6 +157,10 @@ def upscale(source, destination):
 
 
 async def flashvsr_worker(spec):
+    return await run_worker(spec, "flashvsr")
+
+
+async def run_worker(spec, model):
     events, commands, volumes = modal_resources(("input", "output", "data"))
     job_id = spec["id"]
     if decision := await wait_for_allocation(spec, events, commands):
@@ -159,10 +176,10 @@ async def flashvsr_worker(spec):
         return json.loads(result_path.read_text())
     if marker.exists():
         return {"status": "unknown", "error": "Upscale already started without a completion record."}
-    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": "flashvsr", "device": GPU})
+    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": model, "device": GPU})
     await volumes["data"].commit.aio()
     try:
-        asset = spec["flashvsr"]
+        asset = spec[model]
         source = require_existing_file(Path(storage.MOUNTS[asset["volume"]]), asset["filename"], "video")
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "upscaled_2x.mp4"
@@ -170,7 +187,7 @@ async def flashvsr_worker(spec):
                                  "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
             with (Path(tmp) / "render.log").open("w+b") as log:
                 proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "comfy_split.flashvsr",
-                    str(source), str(output), stdout=log, stderr=log, start_new_session=True)
+                    model, str(source), str(output), stdout=log, stderr=log, start_new_session=True)
                 try:
                     async with asyncio.timeout(int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))):
                         while proc.returncode is None:
@@ -206,4 +223,11 @@ async def flashvsr_worker(spec):
 
 
 if __name__ == "__main__":
-    upscale(Path(sys.argv[1]), Path(sys.argv[2]))
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Double video dimensions and retain the source audio.")
+    parser.add_argument("model", nargs="?", choices=NODE_TYPES, default="flashvsr")
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    upscale(args.source, args.destination, args.model)

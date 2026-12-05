@@ -622,8 +622,10 @@ class TelaGatewayTests(AioHTTPTestCase):
         await super().tearDownAsync()
         self.tmp.cleanup()
 
-    async def test_flashvsr_admits_reused_input_and_dispatches_once_to_dedicated_worker(self):
-        self.control.flashvsr_worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-vsr")))
+    async def test_upscale_selects_worker_and_keeps_model_on_retry_and_replay(self):
+        flash = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-flash")))
+        seed = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-seed")))
+        self.control.upscale_workers.update(flashvsr=flash, seedvr2=seed)
         video = self.inputs / "reused_h3.mp4"
         video.touch()
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split",
@@ -637,23 +639,28 @@ class TelaGatewayTests(AioHTTPTestCase):
             receipt = await first.json()
             self.assertEqual((receipt["backend"], receipt["gpu"]), ("flashvsr", "L40S"))
             video.unlink()
-            retry = await self.client.post(path, headers=headers, json=body)
+            retry = await self.client.post(path, headers=headers, json={**body, "model": "flashvsr"})
             self.assertEqual(await retry.json(), receipt)
+            changed = await self.client.post(path, headers=headers, json={**body, "model": "seedvr2"})
+            self.assertEqual(changed.status, 409)
             conflict = await self.client.post(path, headers=headers, json={"filename": "other.mp4"})
             self.assertEqual(conflict.status, 409)
             job = self.control.journal.data["jobs"][receipt["prompt_id"]]
             await self.control.spawn(job, "generate")
-            self.assertEqual(self.control.flashvsr_worker.spawn.aio.call_args.args[0]["flashvsr"], {"volume": "input", **body})
+            self.assertEqual(flash.spawn.aio.call_args.args[0]["flashvsr"], {"volume": "input", **body})
             # H3 outputs are resolved directly from committed job history, without copying into inputs.
             prior = self.control.journal.enqueue({"prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": {}}}}, "h3-source")
             prior.update(status="completed", history={"outputs": {"1": {"images": [
                 {"type": "output", "filename": "h3.mp4", "subfolder": "clips"}]}}})
-            direct = {"source_prompt_id": prior["id"], "output_index": 0}
+            direct = {"source_prompt_id": prior["id"], "output_index": 0, "model": "seedvr2"}
             headers["Idempotency-Key"] = "remote-mcp:upscale-h3"
             source = await self.client.post(path, headers=headers, json=direct)
             self.assertEqual(source.status, 200)
             source_id = (await source.json())["prompt_id"]
-            resolved = self.control.journal.data["jobs"][source_id]["body"]["flashvsr"]
+            seed_job = self.control.journal.data["jobs"][source_id]
+            self.assertEqual(seed_job["backend"], "seedvr2")
+            await self.control.spawn(seed_job, "generate")
+            resolved = seed.spawn.aio.call_args.args[0]["seedvr2"]
             self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
             saved = saved_catalog.SavedCatalog(self.state.parent, self.models).job_workflow({"prompt_id": source_id})
             self.assertEqual((saved["tool"], saved["arguments"]), ("upscale_video", direct))

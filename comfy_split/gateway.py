@@ -41,14 +41,14 @@ def manager_path(path):
 
 class Controller:
     def __init__(self, worker, events, commands, volumes, root=storage.STATE, *, ui_function=None,
-                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, flashvsr_worker=None):
+                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None):
         """Create the controller's journal, locks and background-task state."""
         self.worker = worker  # Default worker exposed to existing controller extensions.
         self.session_gpu = os.environ.get("SPLIT_SESSION_GPU", gpu.DEFAULT)
         self.workers = {self.session_gpu: worker, **(other_workers or {})}
         self.tela_workers = dict(tela_workers or {})
-        self.flashvsr_worker = flashvsr_worker
-        self.dedicated_workers = [*self.tela_workers.values(), *([flashvsr_worker] if flashvsr_worker else [])]
+        self.upscale_workers = dict(upscale_workers or {})
+        self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values()]
         self.cpu_worker = cpu_worker
         self.events, self.commands, self.volumes = events, commands, volumes
         self.journal = Journal(root)
@@ -370,18 +370,19 @@ class Controller:
             if any(s.num_total_runners or s.backlog for s in others):
                 return
         backend = record.get("backend") if operation == "generate" else None
-        dedicated = backend in ("tela", "flashvsr")
+        upscaling = backend in flashvsr.NODE_TYPES
+        dedicated = backend == "tela" or upscaling
         extra = {}
         if operation == "generate":
             await self.volumes["input"].commit.aio()
-            if backend != "flashvsr":
+            if not upscaling:
                 await self.volumes["models"].reload.aio()
                 root = Path(storage.MOUNTS["models"])
                 extra["models_revision"] = await asyncio.to_thread(model_files.catalog_revision, root)
             if not dedicated and target != "CPU" and record.get("prefetch_candidates"):
                 extra["prefetch_candidates"] = record["prefetch_candidates"]
         if dedicated:
-            worker = self.flashvsr_worker if backend == "flashvsr" else self.tela_workers.get(target)
+            worker = self.upscale_workers.get(backend) if upscaling else self.tela_workers.get(target)
             if worker is None:
                 await self.finish(record, {"status": "failed", "error": f"{backend} 専用ワーカー（{target}）が利用できません。"})
                 return
@@ -580,7 +581,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
-                      and job.get("backend") != "flashvsr"
+                      and job.get("backend") not in flashvsr.NODE_TYPES
                       and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
@@ -1012,8 +1013,8 @@ class Controller:
                     job = self.journal.data["jobs"].get(path.removeprefix("/split/jobs/").removesuffix("/gpu"))
                     if not job or not waiting_for_gpu(job) or device == job.get("gpu", self.session_gpu):
                         return web.json_response({"error": "割り当て待ちのジョブに別のGPUを指定してください。"}, status=409)
-                    if job.get("backend") == "flashvsr":
-                        return web.json_response({"error": "FlashVSR+ は L40S 専用です。"}, status=409)
+                    if job.get("backend") in flashvsr.NODE_TYPES:
+                        return web.json_response({"error": "動画アップスケールは L40S 専用です。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
@@ -1063,9 +1064,9 @@ class Controller:
                         backend, node_type = "tela", tela.TELA_NODE_TYPE
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
                     else:
-                        backend, node_type = "flashvsr", flashvsr.NODE_TYPE
-                        arguments = flashvsr.input_spec(body)
-                        selected_gpu, gpu_reason = flashvsr.GPU, "FlashVSR+ Turbo 専用 GPU"
+                        backend, arguments = flashvsr.normalize_request(body)
+                        node_type = flashvsr.NODE_TYPES[backend]
+                        selected_gpu, gpu_reason = flashvsr.GPU, f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
                     digest = body_digest({"backend": backend, "gpu": selected_gpu, backend: arguments})
                     for row in self.journal.data.get("mcp_reviews", {}).values():
                         if row.get("key") == key:
@@ -1079,7 +1080,7 @@ class Controller:
                                 await self.persist()
                             return web.json_response(self.receipt(existing))
                     from comfy_split import input_media
-                    if backend == "flashvsr" and "source_prompt_id" in arguments:
+                    if backend in flashvsr.NODE_TYPES and "source_prompt_id" in arguments:
                         worker_args = flashvsr.resolve_output(arguments, self.journal.data["jobs"])
                     else:
                         if backend == "tela":
@@ -1414,7 +1415,7 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
         tela_workers=tela.deployed_workers(app_name),
-        flashvsr_worker=modal.Function.from_name(app_name, "flashvsr_worker"))
+        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.NODE_TYPES})
 
 
 if __name__ == "__main__":
