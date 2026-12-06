@@ -5,6 +5,8 @@ import { mediaDocument } from "./media-document.ts";
 import { remoteMcp } from "./remote-mcp.ts";
 import {mediaSender, savedOutputRequest} from "./saved-media.ts";
 import {MediaDelivery} from "./media-delivery.ts";
+import {STUDIO_API, studioApi} from "./studio-api.ts";
+import {studioPage} from "./studio.ts";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 
 /**
@@ -46,6 +48,8 @@ export interface Env {
   SPLIT_MCP_ACCESS?: string;
   /** Remote public hostname, dedicated audience, owner email, and existing split hostname. */
   SPLIT_REMOTE_MCP?: string;
+  /** Access service-token Client IDs allowed on /studio/api/v1 only: {"client_ids":[...]}. */
+  SPLIT_STUDIO_API?: string;
   /** Fixed saved-output endpoint: {hostname, origin}. Uses the split's existing Proxy Auth. */
   SPLIT_MEDIA_ORIGIN?: string;
   /** Optional external delivery service: {origin, source_id, token}. */
@@ -287,7 +291,7 @@ function readAccessToken(request: Request): string | null {
  * ブラウザの利用者は Access のポリシーで制御する。サービス用トークンは
  * 同じ AUD の別ホストでも有効になり得るため、署名済みの Client ID と宛先を照合する。
  */
-async function authenticate(request: Request, env: Env): Promise<{ kind: "browser" | "split-mcp"; email?: string } | null> {
+async function authenticate(request: Request, env: Env): Promise<{ kind: "browser" | "split-mcp" | "studio-api"; email?: string } | null> {
   const token = readAccessToken(request);
   if (!token) {
     console.warn("Access token not found on request (neither header nor cookie)");
@@ -305,8 +309,13 @@ async function authenticate(request: Request, env: Env): Promise<{ kind: "browse
     if (payload.common_name === undefined && typeof payload.sub === "string" && payload.sub.length > 0) {
       return { kind: "browser", email: typeof payload.email === "string" ? payload.email : undefined };
     }
-    if (payload.sub !== "" || typeof payload.common_name !== "string" || !payload.common_name ||
-        !env.SPLIT_MCP_ACCESS) return null;
+    if (payload.sub !== "" || typeof payload.common_name !== "string" || !payload.common_name) return null;
+    if (env.SPLIT_STUDIO_API) {
+      let ids: unknown;
+      try { ids = JSON.parse(env.SPLIT_STUDIO_API).client_ids; } catch { console.warn("Invalid SPLIT_STUDIO_API configuration"); }
+      if (Array.isArray(ids) && ids.includes(payload.common_name)) return { kind: "studio-api" };
+    }
+    if (!env.SPLIT_MCP_ACCESS) return null;
     let binding;
     try {
       binding = JSON.parse(env.SPLIT_MCP_ACCESS);
@@ -508,6 +517,17 @@ function rewriteLocationHeader(
   });
 }
 
+/** Calls the split origin with Modal credentials and the MCP markers; never forwards caller headers. */
+function splitSender(env: Env, requestUrl: URL, splitOrigin: string) {
+  return (path: string, init: RequestInit) => {
+    const headers = buildUpstreamHeaders(new Request(requestUrl), env, splitOrigin, true);
+    new Headers(init.headers).forEach((v,k)=>headers.set(k,v));
+    if (!headers.has("Content-Type")) headers.set("Content-Type","application/json");
+    // workerd supports manual/follow. Never follow a Location with Modal credentials.
+    return fetch(new Request(splitOrigin + path,{...init,headers,redirect:"manual"}));
+  };
+}
+
 function textResponse(body: string, status: number): Response {
   return new Response(body, {
     status,
@@ -563,15 +583,9 @@ export default {
         catch {return textResponse("Invalid saved-media binding.",500);}
         try {if(env.MEDIA_DELIVERY) delivery=new MediaDelivery(env.MEDIA_DELIVERY,undefined,env.MEDIA_DELIVERY_LINK_BASE,env.MEDIA_DELIVERY_API_ORIGIN);}
         catch {console.warn("Invalid optional media delivery binding. Using Split originals.");}
-        return remoteMcp(request, (path, init) => {
-          // Build from zero: never forward a user JWT, cookie, or arbitrary header.
-          const headers = buildUpstreamHeaders(new Request(url), env, splitOrigin, true);
-          new Headers(init.headers).forEach((v,k)=>headers.set(k,v));
-          if (!headers.has("Content-Type")) headers.set("Content-Type","application/json");
-          // workerd supports manual/follow. callSplit rejects non-2xx responses;
-          // never follow a Location with Modal credentials.
-          return fetch(new Request(splitOrigin + path,{...init,headers,redirect:"manual"}));
-        }, "https://" + cfg.split_hostname, env.SPLIT_ATTACHMENT_BLOB_HOSTS,media,delivery);
+        // Build from zero: never forward a user JWT, cookie, or arbitrary header.
+        return remoteMcp(request, splitSender(env, url, splitOrigin), "https://" + cfg.split_hostname,
+          env.SPLIT_ATTACHMENT_BLOB_HOSTS,media,delivery);
       }
     }
     if (mcpPath && splitUiHost) return textResponse("Not found.", 404);
@@ -587,6 +601,27 @@ export default {
       // MODAL_ORIGINS への追加漏れを意味する。転送せずに落とす。
       console.error(`No upstream configured for hostname: ${requestUrl.hostname}`);
       return textResponse("Proxy is not configured for this hostname.", 500);
+    }
+
+    // A Studio service token reaches the Tela/VSR API on the split host and nothing else.
+    const studioApiPath = requestUrl.pathname.startsWith(STUDIO_API);
+    if (identity.kind === "studio-api" && !(remoteSplitHost && studioApiPath))
+      return textResponse("Cloudflare Access authentication required.", 403);
+    if (remoteSplitHost && (requestUrl.pathname === "/studio" || requestUrl.pathname.startsWith("/studio/"))) {
+      let cfg;
+      try { cfg=JSON.parse(env.SPLIT_REMOTE_MCP!); } catch { return textResponse("Invalid MCP binding.",500); }
+      if (cfg.origin !== modalOrigin || typeof cfg.owner_email !== "string") return textResponse("Invalid MCP binding.",500);
+      const owner = identity.kind==="browser" && !!identity.email && identity.email.toLowerCase()===cfg.owner_email.toLowerCase();
+      if (!owner && identity.kind!=="studio-api") return textResponse("Studio is limited to the owner.",403);
+      // Browser cookies ride along on cross-site requests; only same-origin pages may change state.
+      if (owner && !["GET","HEAD"].includes(request.method) && request.headers.get("Origin") !== requestUrl.origin)
+        return textResponse("Invalid origin.",403);
+      if (!studioApiPath) return studioPage(request);
+      let media;
+      try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,
+        buildUpstreamHeaders(new Request(requestUrl),env,modalOrigin)); }
+      catch {return textResponse("Invalid saved-media binding.",500);}
+      return studioApi(request, splitSender(env, requestUrl, modalOrigin), media, requestUrl.origin);
     }
 
     if (/^\/mcp-approvals(?:\/|$)/.test(requestUrl.pathname)) {

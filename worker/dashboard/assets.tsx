@@ -53,7 +53,7 @@ function targetFor(r:Row,id:string):Target|undefined {
   if(r.kind==="3d"||r.kind==="image"&&/\.(png|jpe?g|webp)$/i.test(r.filename))return {tool:r.kind==="3d"?"get_3d":"get_image",args:{...file,...(r.kind==="3d"?ref:{})},label:r.filename};
   if(r.kind==="audio"&&r.media_index!=null)return {tool:"get_audio",args:{prompt_id:id,index:r.media_index,...ref},label:r.filename};
 }
-async function upload(file:File,progress:(percent:number)=>void) {
+export async function upload(file:File,progress:(percent:number)=>void) {
   if(!file.size||file.size>256*1024**2)throw Error("256 MiB以下のファイルを選んでください。");
   const name=new TextEncoder().encode(file.name),hash=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
   const key=new Uint8Array(32+name.length);key.set(new Uint8Array(hash));key.set(name,32);

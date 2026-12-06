@@ -1,0 +1,211 @@
+import {useEffect,useId,useRef,useState,type ReactNode} from "react";
+import {H3_AUDIO,H3_GPUS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
+
+// Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
+// Studio passes a REST adapter, the MCP dashboard passes its tool-call adapter.
+export type Input={filename:string;kind?:string};
+export type InputPage={items?:Input[];next_offset?:number|null};
+export type FormApi={
+  /** One list_inputs page of up to 100 files, optionally of one kind. */
+  listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
+  upload(file:File,progress:(percent:number)=>void):Promise<string>;
+  submit(tool:"generate_h3"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
+};
+export type UpscaleSource={source_prompt_id:string;output_index:number};
+type Mode="fl2va"|"ref2va"|"image";
+const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8"],ref2va:["ref2va_pika6","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
+const MODE_LABEL:Record<Mode,string>={fl2va:"動画（T2V・I2V・最初と最後のフレーム）",ref2va:"動画（参照素材・Viggle Remake）",image:"静止画"};
+const PRESET_LABEL:Record<string,string>={viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
+// Fields with hints are taller; keep labels on one line across the row.
+const TOP={alignItems:"start"} as const;
+// Even vertical rhythm between the form's blocks; buttons keep their natural width.
+const FORM={display:"grid",gap:12} as const, START={justifySelf:"start"} as const;
+const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
+
+/** Keeps one request_id per distinct submission, so pressing again after a lost reply never renders twice. */
+function useRequestIds(){
+  const ids=useRef(new Map<string,string>());
+  return {
+    id:(args:Record<string,unknown>)=>{const key=JSON.stringify(args);if(!ids.current.has(key))ids.current.set(key,crypto.randomUUID());return ids.current.get(key)!},
+    done:(args:Record<string,unknown>)=>ids.current.delete(JSON.stringify(args)),
+  };
+}
+
+/** Every input file (of one kind), following list_inputs pages. */
+function useInputs(api:FormApi,kind?:string){
+  const [inputs,setInputs]=useState<Input[]>([]),[error,setError]=useState(""),latest=useRef(0);
+  async function reload(){
+    // Only the newest listing may update state; an older, slower one would drop new uploads.
+    const run=++latest.current;
+    try{
+      const all:Input[]=[];
+      for(let offset:number|null|undefined=0;offset!=null;){const page=await api.listInputs(kind,offset);all.push(...page.items??[]);offset=page.next_offset}
+      if(run===latest.current){setInputs(all);setError("")}
+    }catch(e){if(run===latest.current)setError(errorText(e))}
+  }
+  useEffect(()=>{void reload()},[]);
+  return {inputs,error,reload};
+}
+
+/** Counts uploads in flight, so a form never submits before its chosen files exist. */
+function useUploads(){
+  const [count,setCount]=useState(0);
+  return {busy:count>0,track:(on:boolean)=>setCount(n=>n+(on?1:-1))};
+}
+
+function Field({label,children,hint}:{label:string;children:ReactNode;hint?:string}){
+  return <label className="field"><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;
+}
+
+/** An input file chosen from split inputs, or uploaded from this device. */
+function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string}){
+  const [percent,setPercent]=useState<number|null>(null),[error,setError]=useState(""),file=useRef<HTMLInputElement>(null),id=useId();
+  // A picker removed by a mode or source switch must not write its finished upload into the form.
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
+  const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
+  async function upload(file:File|undefined){
+    if(!file)return;setError("");setPercent(0);onBusy(true);
+    try{const name=await api.upload(file,setPercent);if(mounted.current)onChange(name);onUploaded()}
+    catch(e){if(mounted.current)setError(errorText(e))}finally{if(mounted.current)setPercent(null);onBusy(false)}
+  }
+  return <div className="field"><label htmlFor={id}>{label}</label>
+    <div className="toolbar" style={{margin:0}}>
+      <select id={id} value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}} disabled={percent!==null}>
+        <option value="">選択しない</option>{options.map(i=><option key={i.filename} value={i.filename}>{i.filename}</option>)}
+      </select>
+      <input ref={file} type="file" accept={accept} hidden onChange={e=>{void upload(e.target.files?.[0]);e.target.value=""}}/>
+      <button type="button" disabled={percent!==null} onClick={()=>file.current?.click()}>{percent===null?"アップロード":`${percent}%`}</button>
+    </div>{error&&<small role="alert">{error}</small>}</div>;
+}
+
+function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
+  return result?<p className="msg" data-tone={result.tone} role={result.tone==="error"?"alert":"status"}>{result.text}</p>:null;
+}
+
+export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:string)=>void}){
+  const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
+  const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
+  const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
+  const [size,setSize]=useState("832x480"),[frames,setFrames]=useState("73"),[seed,setSeed]=useState("-1");
+  const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
+  const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<string[]>([""]);
+  const [pins,setPins]=useState(""),[until,setUntil]=useState("");
+  const [steps,setSteps]=useState(""),[cfg,setCfg]=useState(""),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
+  const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
+  const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
+  function changeMode(next:Mode){setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("")}
+  function build(){
+    const args:Record<string,unknown>={mode,prompt};
+    const number=(v:string)=>v.trim()===""?undefined:Number(v);
+    const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
+    set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",number(frames));set("seed",number(seed));
+    set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
+    if(mode!=="image")set("audio",audio);
+    if(mode==="fl2va"){set("first_frame",first);set("last_frame",last)}
+    if(mode==="ref2va"){
+      const files=refs.filter(Boolean);if(files.length)args.refs=files;
+      const list=pins.split(/[\s,]+/).filter(Boolean).map(Number);if(list.length)args.pins=list;
+      set("keyframe_until",number(until));
+    }
+    set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler);set("shift",shift.trim());set("checkpoint",checkpoint.trim());
+    // The video VAE setting is kept while switching modes, but stills must not send it.
+    const quant=Object.fromEntries(Object.entries({dit,vae_video_dec:mode==="image"?"":vae,text}).filter(([,v])=>v));
+    if(Object.keys(quant).length)args.quant=quant;
+    return args;
+  }
+  async function submit(){
+    if(busy||uploads.busy)return;const args=build();
+    if(!prompt.trim()){setResult({tone:"error",text:"プロンプトを入力してください。"});return}
+    setBusy(true);setResult(undefined);
+    try{
+      const receipt=await api.submit("generate_h3",{...args,request_id:requests.id(args)});
+      if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
+      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id);
+    }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
+  }
+  const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
+    <InputPicker label={label} value={value} onChange={onChange} inputs={accept==="image/*"?inputs.filter(i=>!i.kind||i.kind==="image"):inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
+  return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
+    <h2>H3 で生成（Tela）</h2>
+    {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
+    <div className="form-grid" style={TOP}>
+      <Field label="モード"><select value={mode} onChange={e=>changeMode(e.target.value as Mode)}>
+        {(Object.keys(MODE_LABEL) as Mode[]).map(m=><option key={m} value={m}>{MODE_LABEL[m]}</option>)}</select></Field>
+      <Field label="プリセット"><select value={preset} onChange={e=>setPreset(e.target.value)}>
+        {PRESETS[mode].map(p=><option key={p} value={p}>{PRESET_LABEL[p]??p}</option>)}<option value="">なし</option></select></Field>
+    </div>
+    <Field label="プロンプト"><textarea rows={4} value={prompt} onChange={e=>setPrompt(e.target.value)} maxLength={16384} required/></Field>
+    <Field label="ネガティブプロンプト（任意）"><textarea rows={2} value={negative} onChange={e=>setNegative(e.target.value)} maxLength={8192}/></Field>
+    {mode==="fl2va"&&<div className="form-grid" style={TOP}>{picker("最初のフレーム（任意）",first,setFirst)}{picker("最後のフレーム（任意）",last,setLast)}</div>}
+    {mode==="ref2va"&&<>
+      {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
+        {/* A finished upload writes to its row index, so rows stay put while one is in flight. */}
+        {refs.length>1&&<button type="button" disabled={uploads.busy} onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
+      {refs.length<9&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
+      <div className="form-grid" style={TOP}>
+        <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>
+        <Field label="keyframe_until（任意）" hint="0〜1。Viggle Remake の既定は 0.9、0 で最終ステップまで固定"><input type="number" min={0} max={1} step={0.05} value={until} onChange={e=>setUntil(e.target.value)}/></Field>
+      </div></>}
+    <div className="form-grid" style={TOP}>
+      <Field label="解像度" hint="例: 832x480、0.92mp"><input value={size} onChange={e=>setSize(e.target.value)}/></Field>
+      {mode!=="image"&&<Field label="フレーム数" hint="17k+5（22, 39, 73, 124 など）"><input type="number" min={5} max={719} value={frames} onChange={e=>setFrames(e.target.value)} list="h3-frames"/></Field>}
+      <Field label="シード" hint="-1 でランダム"><input type="number" min={-1} value={seed} onChange={e=>setSeed(e.target.value)}/></Field>
+      {mode!=="image"&&<Field label="音声"><select value={audio} onChange={e=>setAudio(e.target.value)}><option value="">既定</option>{H3_AUDIO.map(v=><option key={v}>{v}</option>)}</select></Field>}
+      <Field label="出力形式"><select value={format} onChange={e=>setFormat(e.target.value)}><option value="">既定</option>
+        {(mode==="image"?["png","jpg","webp"]:["mp4"]).map(v=><option key={v}>{v}</option>)}</select></Field>
+      <Field label="GPU"><select value={gpu} onChange={e=>setGpu(e.target.value)}>{H3_GPUS.map(v=><option key={v}>{v}</option>)}</select></Field>
+    </div>
+    <datalist id="h3-frames">{[22,39,73,124,175,226].map(v=><option key={v} value={v}/>)}</datalist>
+    <details><summary>詳細設定</summary><div className="form-grid" style={TOP}>
+      <Field label="steps"><input type="number" min={1} max={100} value={steps} onChange={e=>setSteps(e.target.value)}/></Field>
+      <Field label="cfg"><input type="number" min={1} max={20} step={0.1} value={cfg} onChange={e=>setCfg(e.target.value)}/></Field>
+      <Field label="sampler"><select value={sampler} onChange={e=>setSampler(e.target.value)}><option value="">既定</option>{H3_SAMPLERS.map(v=><option key={v}>{v}</option>)}</select></Field>
+      <Field label="shift" hint="例: 6/3"><input value={shift} onChange={e=>setShift(e.target.value)}/></Field>
+      <Field label="quant.dit"><select value={dit} onChange={e=>setDit(e.target.value)}><option value="">既定</option>{H3_QUANT_DIT.map(v=><option key={v}>{v}</option>)}</select></Field>
+      {mode!=="image"&&<Field label="quant.vae_video_dec" hint="int4 は L40S で実行"><select value={vae} onChange={e=>setVae(e.target.value)}><option value="">既定</option>{H3_QUANT_VAE_VIDEO_DEC.map(v=><option key={v}>{v}</option>)}</select></Field>}
+      <Field label="quant.text"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
+      <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors"><input value={checkpoint} onChange={e=>setCheckpoint(e.target.value)}/></Field>
+    </div></details>
+    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"生成する"}</button></div>
+    <Result result={result}/>
+  </form>;
+}
+
+export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:UpscaleSource;onSubmitted:(promptId:string)=>void}){
+  const {inputs,error,reload}=useInputs(api,"video"),requests=useRequestIds(),uploads=useUploads();
+  const [from,setFrom]=useState<"job"|"input">(source?"job":"input");
+  const [promptId,setPromptId]=useState(source?.source_prompt_id??""),[index,setIndex]=useState(String(source?.output_index??0));
+  const [filename,setFilename]=useState(""),[model,setModel]=useState<string>(UPSCALE_MODELS[0]);
+  const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
+  useEffect(()=>{if(source){setFrom("job");setPromptId(source.source_prompt_id);setIndex(String(source.output_index))}},[source]);
+  async function submit(){
+    if(busy||uploads.busy)return;
+    const args=from==="job"?{source_prompt_id:promptId.trim(),output_index:Number(index),model}:{filename,model};
+    if(from==="job"?!promptId.trim():!filename){setResult({tone:"error",text:"元の動画を指定してください。"});return}
+    setBusy(true);setResult(undefined);
+    try{
+      const receipt=await api.submit("upscale_video",{...args,request_id:requests.id(args)});
+      if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
+      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id);
+    }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
+  }
+  return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
+    <h2>動画を縦横2倍に拡大（VSR）</h2>
+    {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
+    <div className="segmented" role="group" aria-label="元の動画" style={START}>
+      <button type="button" aria-pressed={from==="job"} onClick={()=>setFrom("job")}>ジョブの出力</button>
+      <button type="button" aria-pressed={from==="input"} onClick={()=>setFrom("input")}>入力素材</button>
+    </div>
+    <div className="form-grid" style={TOP}>
+      {from==="job"?<>
+        <Field label="元ジョブの prompt_id"><input value={promptId} onChange={e=>setPromptId(e.target.value)} spellCheck={false}/></Field>
+        <Field label="出力の番号" hint="出力一覧の index（既定 0）"><input type="number" min={0} value={index} onChange={e=>setIndex(e.target.value)}/></Field>
+      </>:<InputPicker label="動画" value={filename} onChange={setFilename} inputs={inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept="video/*"/>}
+      <Field label="モデル"><select value={model} onChange={e=>setModel(e.target.value)}>
+        <option value="flashvsr">FlashVSR+ Turbo（既定）</option><option value="seedvr2">SeedVR2 3B</option></select></Field>
+    </div>
+    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"拡大する"}</button></div>
+    <Result result={result}/>
+  </form>;
+}

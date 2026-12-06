@@ -1,0 +1,1 @@
+.studio-outputs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px;margin-top:10px}.studio-outputs figure{margin:0}.studio-outputs video,.studio-outputs img{display:block;width:100%;max-height:60vh;object-fit:contain;background:#181c1d;border-radius:5px}.studio-outputs audio{width:100%}

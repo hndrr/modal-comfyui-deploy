@@ -8,6 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import {H3_AUDIO, H3_GPUS, H3_MODES, H3_OUTPUT_FORMATS, H3_PRESETS, H3_QUANT_DIT, H3_QUANT_TEXT, H3_QUANT_VAE_VIDEO_DEC, H3_SAMPLERS, UPSCALE_MODELS} from "./h3-options.ts";
 
 import {libraryRequest} from "../../mcp/library.mjs";
 import {adminTools} from "./admin-tools.ts";
@@ -116,7 +117,8 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
               Object.assign(progress,{outputs:page.items,outputs_next_offset:page.next_offset});
             } catch {Object.assign(progress,{delivery_status:"unavailable",delivery_reason:"output_delivery_unavailable"});}
           }
-          return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),content:[{type:"text",text:JSON.stringify(progress)}]};
+          return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),
+            ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(progress)}]};
         }
         if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
         if (name === "read_split_dashboard_jobs" || Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
@@ -127,7 +129,8 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           let result=JSON.parse(new TextDecoder().decode(bytes));
           if(delivery && name==="list_outputs" && r.ok)
             result=await deliveryOutputs(delivery,send,result,false,browserOrigin!);
-          return {isError:!r.ok || (Object.hasOwn(adminTools,name) && ["failed","unknown"].includes(result?.status)),content:[{type:"text",text:JSON.stringify(result)}]};
+          return {isError:!r.ok || (Object.hasOwn(adminTools,name) && ["failed","unknown"].includes(result?.status)),
+            ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(result)}]};
         }
         if (name === "get_video" || name === "get_audio" || name === "read_audio_part" || name === "read_video_part") {
           if (!browserOrigin) return failure("Missing split browser origin.");
@@ -247,7 +250,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   }
   server.registerTool("open_split_dashboard", {title:"Open the Split dashboard", description:"Open the Split workspace when the user asks to see the dashboard, jobs, workflow editor, assets or management screen. Open it once for the request. Use the regular tools for background work.",
     annotations:read, _meta:dashboard("open_split_dashboard"), inputSchema:{
-      section:z.enum(["jobs","workflows","assets","admin"]).default("jobs"), prompt_id:z.uuid().optional(),
+      section:z.enum(["jobs","generate","workflows","assets","admin"]).default("jobs"), prompt_id:z.uuid().optional(),
     }}, (args) => ({content:[{type:"text", text:JSON.stringify(args)}], structuredContent:args}));
   server.registerTool("read_split_dashboard_jobs", {description:"Read active and tracked job snapshots without preparing or transferring outputs.",
     annotations:read, _meta:appOnly, inputSchema:{prompt_ids:z.array(z.uuid()).max(64).optional()}}, a=>call("read_split_dashboard_jobs",a));
@@ -290,15 +293,15 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     description:"Double the width and height of one video with FlashVSR+ Turbo (default) or SeedVR2 3B on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),filename:relative.optional(),
-      model:z.enum(["flashvsr","seedvr2"]).optional().describe("Upscaler: flashvsr = FlashVSR+ Turbo (default), seedvr2 = SeedVR2 3B INT8."),
+      model:z.enum(UPSCALE_MODELS).optional().describe("Upscaler: flashvsr = FlashVSR+ Turbo (default), seedvr2 = SeedVR2 3B INT8."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
   server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated Tela GPU worker. For Viggle Remake character swaps and video edits, use ref2va with a guide video and reference images. Returns prompt_id immediately. Inspect progress and outputs with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files must already be stored in split inputs (via upload_media, reuse_output or list_inputs).",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{
       request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
-      mode:z.enum(["fl2va","ref2va","image"]).describe("fl2va for T2V/I2V/first+last-frame video+audio, ref2va for multi-reference video+audio, image for MiniMax-H3-Image stills."),
-      preset:z.enum(["fl2va_turbo8","ref2va_pika6","image_pdd6","viggle_remake_swap","viggle_remake_edit"]).optional().describe("Sets model and sampling defaults. viggle_remake_swap replaces a character and viggle_remake_edit edits a guide video."),
+      mode:z.enum(H3_MODES).describe("fl2va for T2V/I2V/first+last-frame video+audio, ref2va for multi-reference video+audio, image for MiniMax-H3-Image stills."),
+      preset:z.enum(H3_PRESETS).optional().describe("Sets model and sampling defaults. viggle_remake_swap replaces a character and viggle_remake_edit edits a guide video."),
       prompt:z.string().min(1).max(16384),
       prompt_neg:z.string().max(8192).optional(),
       checkpoint:relative.optional().describe("Relative .safetensors filename under diffusion_models/."),
@@ -313,11 +316,11 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       height:z.number().int().min(256).max(4096).optional(),
       frames:z.number().int().min(1).max(719).optional().describe("Frame count (17*k + 5 in 5..719 for video, e.g. 22, 39, 73, 124; 1 for image)."),
       seed:z.number().int().min(-1).max(0xFFFFFFFF).optional().describe("Seed >= 0 or -1 for random."),
-      audio:z.enum(["generate","forced","none"]).optional().describe("Video audio mode (video modes only; pass external audio files via refs)."),
-      output_format:z.enum(["mp4","png","jpg","webp"]).optional(),
+      audio:z.enum(H3_AUDIO).optional().describe("Video audio mode (video modes only; pass external audio files via refs)."),
+      output_format:z.enum(H3_OUTPUT_FORMATS).optional(),
       crf:z.number().int().min(0).max(51).optional(),
-      quant:z.object({dit:z.enum(["bf16","int8","w4a4","w4a8","nvfp4","nvfp4a8"]).optional(),vae_video_dec:z.enum(["int8","int4","int8:bf16"]).optional(),text:z.enum(["int8","int4"]).optional()}).optional(),
-      sampler:z.enum(["lcm","euler","piflow"]).optional(),
+      quant:z.object({dit:z.enum(H3_QUANT_DIT).optional(),vae_video_dec:z.enum(H3_QUANT_VAE_VIDEO_DEC).optional(),text:z.enum(H3_QUANT_TEXT).optional()}).optional(),
+      sampler:z.enum(H3_SAMPLERS).optional(),
       steps:z.number().int().min(1).max(100).optional(),
       knots:z.union([z.string().max(1024),z.array(z.number().min(0).max(1)).min(2).max(101)]).optional(),
       cfg:z.number().min(1).max(20).optional(),
@@ -332,7 +335,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       window_blend:z.enum(["auto","average","pin"]).optional(),
       window_rope:z.enum(["local","global"]).optional(),
       cuda_graph:z.enum(["off","on","auto"]).optional(),
-      gpu:z.enum(["auto","RTX-PRO-6000","L40S"]).optional().describe("GPU choice (default auto -> RTX-PRO-6000, or L40S when w4a4/int4 video VAE is requested; L40S is also available for non-NVFP4 runs)."),
+      gpu:z.enum(H3_GPUS).optional().describe("GPU choice (default auto -> RTX-PRO-6000, or L40S when w4a4/int4 video VAE is requested; L40S is also available for non-NVFP4 runs)."),
     }},a=>call("generate_h3",a,browserOrigin));
   server.registerTool("queue",{_meta:dashboard("queue"),description:"List jobs or check prompt_id status.",annotations:read,
     inputSchema:{action:z.enum(["list","status"]),prompt_id:z.string().optional()}},a=>call("queue",a));

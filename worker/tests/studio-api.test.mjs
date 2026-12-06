@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import worker from "../src/index.ts";
+
+const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
+const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
+  MODAL_ORIGINS:JSON.stringify({[host]:origin, "models.example.com":"https://models.modal.run"}),
+  SPLIT_STUDIO_API:JSON.stringify({client_ids:["studio.access"]}),
+  SPLIT_REMOTE_MCP:JSON.stringify({hostname:"mcp.example.com", split_hostname:host, origin, audience:"oauth", owner_email:"owner@example.com"})};
+
+// The Worker caches the team's JWKS per isolate, so both tests share one key.
+const {privateKey, publicKey} = await generateKeyPair("RS256");
+const TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
+const jwk = {...await exportJWK(publicKey), kid:"studio"};
+
+async function setup(t) {
+  const sign = claims => new SignJWT({type:"app", ...claims}).setProtectedHeader({alg:"RS256", kid:jwk.kid})
+    .setIssuer(team).setAudience("browser").setExpirationTime("5m").sign(privateKey);
+  const hits = [];
+  t.mock.method(globalThis, "fetch", async r => {
+    if (r === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
+    hits.push(r);
+    const path = new URL(r.url).pathname;
+    if (path === "/split/startup") return Response.json({ready:true, failed:false});
+    if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    if (path === "/_remote_mcp/operations") {
+      const {name, arguments:args} = await r.clone().json();
+      if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
+      if (name === "list_outputs") return args.prompt_id === COMFY
+        ? Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503})
+        : Response.json({items:[{index:0, filename:"h3_fl2va.mp4", subfolder:"", kind:"video"}], next_offset:null, total:1});
+    }
+    if (path === "/view") {
+      if (r.headers.get("Range") === "bytes=0-") throw new TypeError("network connection lost");
+      if (r.headers.get("Range") === "bytes=5-") return Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503});
+      if (r.headers.get("Range") === "bytes=9-") return new Response("gone", {status:404});
+      return new Response("mp4", {status:206, headers:{"Content-Type":"video/mp4", "Content-Range":"bytes 0-2/10", "Set-Cookie":"leak=1"}});
+    }
+    if (path === "/_remote_mcp/media") {
+      const q = new URL(r.url).searchParams;
+      if (q.get("name") === "cold.png") return new Response("starting", {status:503});
+      if (q.get("name") === "broken.png") return Response.json({error:"failed", startup:{ready:false, failed:true}}, {status:503});
+      if (q.get("op") === "status" && q.get("name").length > 220) return new Response("Invalid filename", {status:400});
+      if (q.get("op") === "finish" && q.get("total") === "0") return new Response("Invalid size", {status:400});
+      return Response.json({upload_id:q.get("id"), next_offset:0, complete:false});
+    }
+    if (path === "/_remote_mcp/cancel") return Response.json({prompt_id:(await r.clone().json()).prompt_id, status:"cancel_requested"});
+    return new Response("ok");
+  });
+  const call = (path, token, init = {}) => worker.fetch(new Request("https://" + host + path,
+    {...init, headers:{"CF-Access-Jwt-Assertion":token, ...init.headers}}), env);
+  return {sign, hits, call};
+}
+
+test("a Studio service token reaches only the Studio API on the split host", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const unknown = await sign({sub:"", common_name:"other.access"});
+  for (const path of ["/studio", "/studio/app.js", "/object_info", "/api/prompt", "/mcp-approvals/x", "/split/mode"])
+    assert.equal((await call(path, service)).status, 403, path);
+  assert.equal((await worker.fetch(new Request("https://models.example.com/studio/api/v1/jobs",
+    {headers:{"CF-Access-Jwt-Assertion":service}}), env)).status, 403);
+  assert.equal((await call("/studio/api/v1/jobs", unknown)).status, 403);
+  assert.equal(hits.length, 0);
+
+  const response = await call("/studio/api/v1/jobs/h3", service, {method:"POST",
+    headers:{"Content-Type":"application/json", "X-Split-Remote-Tool":"forged", "Idempotency-Key":"forged", "CF-Access-Client-Secret":"edge-only"},
+    body:JSON.stringify({request_id:"studio-1", mode:"fl2va", prompt:"a cat"})});
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).prompt_id, TELA);
+  const submit = hits.find(r => r.url === origin + "/_remote_mcp/h3");
+  assert.equal(submit.headers.get("Idempotency-Key"), "remote-mcp:studio-1");
+  assert.equal(submit.headers.get("X-Split-Remote-Tool"), "1");
+  assert.equal(submit.headers.get("X-Modal-Execution-Mode"), "split");
+  assert.equal(submit.headers.get("Modal-Secret"), "secret");
+  for (const name of ["CF-Access-Jwt-Assertion", "CF-Access-Client-Secret"]) assert.equal(submit.headers.get(name), null);
+  assert.deepEqual(await submit.json(), {mode:"fl2va", prompt:"a cat"});
+});
+
+test("the Studio page and API are limited to the owner, with same-origin writes", async t => {
+  const {sign, hits, call} = await setup(t);
+  const owner = await sign({sub:"user", email:"Owner@example.com"}), other = await sign({sub:"user", email:"another@example.com"});
+  assert.equal((await call("/studio", other)).status, 403);
+  assert.equal((await call("/studio/api/v1/jobs", other)).status, 403);
+  const page = await call("/studio", owner);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
+  assert.equal((await call("/studio/app.js", owner)).status, 200);
+  const body = JSON.stringify({request_id:"studio-2", mode:"image", prompt:"a cat"});
+  for (const headers of [{}, {Origin:"https://evil.example"}, {Origin:"null"}])
+    assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
+  assert.equal(hits.length, 0);
+  assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});
+
+test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before Modal", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  for (const request_id of ["", "a b", "x".repeat(97), 7]) {
+    const r = await call("/studio/api/v1/jobs/h3", service, {method:"POST", body:JSON.stringify({request_id, mode:"image", prompt:"a cat"})});
+    assert.equal(r.status, 400);
+  }
+  assert.equal((await call("/studio/api/v1/uploads/" + "a".repeat(64) + "?name=a.png", service)).status, 404);
+  assert.equal(hits.length, 0);
+  const cancels = () => hits.filter(r => r.url === origin + "/_remote_mcp/cancel").length;
+  assert.equal((await call("/studio/api/v1/jobs/" + COMFY + "/cancel", service, {method:"POST"})).status, 403);
+  assert.equal(cancels(), 0);
+  const r = await call("/studio/api/v1/jobs/" + TELA + "/cancel", service, {method:"POST"});
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "cancel_requested");
+  assert.equal(cancels(), 1);
+});
+
+test("Studio streams outputs safely and keeps upstream error classes", async t => {
+  const {sign, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const media = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=0-2"}});
+  assert.equal(media.status, 206);
+  assert.equal(media.headers.get("Content-Range"), "bytes 0-2/10");
+  assert.match(media.headers.get("Content-Security-Policy"), /sandbox/);
+  assert.equal(media.headers.get("Set-Cookie"), null);
+  // A storage outage stays retryable instead of looking like a bad request.
+  const outage = await call("/studio/api/v1/jobs/" + COMFY + "/outputs/0", service);
+  assert.equal(outage.status, 503);
+  assert.equal(outage.headers.get("Retry-After"), "2");
+  // A dropped connection while reading the file still yields a JSON error.
+  const dropped = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=0-"}});
+  assert.equal(dropped.status, 502);
+  assert.ok((await dropped.json()).error);
+  // Reading the file itself keeps the same classes as the listing.
+  const fileOutage = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=5-"}});
+  assert.equal(fileOutage.status, 503);
+  assert.equal(fileOutage.headers.get("Retry-After"), "2");
+  assert.equal((await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=9-"}})).status, 404);
+});
+
+test("Studio uploads relay Modal's own validation and startup status", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const upload = "/studio/api/v1/uploads/" + "b".repeat(64);
+  const start = await call(upload + "?name=a.png", service, {method:"POST"});
+  assert.equal(start.status, 200);
+  const sent = new URL(hits.at(-1).url).searchParams;
+  assert.equal(sent.get("op"), "status");
+  assert.equal(sent.get("name"), "a.png");
+  assert.equal(hits.at(-1).headers.get("X-Split-Remote-Tool"), "1");
+  assert.equal((await call(upload + "?name=" + "x".repeat(221), service, {method:"POST"})).status, 400);
+  assert.equal((await call(upload + "?total=0", service, {method:"POST"})).status, 400);
+  const cold = await call(upload + "?name=cold.png", service, {method:"POST"});
+  assert.equal(cold.status, 503);
+  assert.equal(cold.headers.get("Retry-After"), "2");
+  // A failed CPU start is final: no Retry-After, so clients stop resending.
+  const broken = await call(upload + "?name=broken.png", service, {method:"POST"});
+  assert.equal(broken.status, 502);
+  assert.equal(broken.headers.get("Retry-After"), null);
+  const before = hits.length;
+  const big = await call(upload + "?offset=0", service, {method:"PUT", body:new Uint8Array(8 * 1024 ** 2 + 1)});
+  assert.equal(big.status, 413);
+  assert.equal(hits.length, before);
+});

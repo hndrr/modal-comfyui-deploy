@@ -3,7 +3,7 @@ import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 
 export type Args = Record<string, unknown>;
 export type Result = Pick<CallToolResult, "content"|"structuredContent"|"_meta"|"isError">;
-export type Section = "jobs"|"workflows"|"assets"|"admin";
+export type Section = "jobs"|"generate"|"workflows"|"assets"|"admin";
 interface LegacyHost {
   toolInput?: Args;
   toolOutput?: Args;
