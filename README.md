@@ -182,6 +182,12 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 
 ---
 
+## 依存の更新通知
+
+GitHub Actions は毎時17分に上流を確認します。ComfyUI・tela・comfyui-mcp・Modal SDK の新しい安定版は、公式の変更内容と、このリポジトリで影響を確認する箇所を Issue にまとめます。ComfyUI の Issue には、直前の安定版と新しい版が指定する frontend・Manager・comfy-kitchen の比較表が付きます。
+
+動画アップスケール用の stable-diffusion.cpp と FlashVSR+ は、ビルドに使う固定 SHA と上流の既定ブランチを比較します。Hugging Face は、SeedVR2 3B と FlashVSR+ Turbo のイメージが取得するファイルの内容変更・追加・削除を通知します。同じ重みのままモデルカードだけが変わった場合は通知を省きます。
+
 ## ライセンス
 
 本リポジトリで利用する主な依存ソフトウェアと、そのライセンス・出典を以下にまとめています。
