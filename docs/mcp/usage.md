@@ -131,6 +131,22 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 `refmods` の名前は `refmods/` からの相対パスです。ファイル名だけを渡すと `strength` と `copies` はともに 1 になります。参照の強さは 0〜1、同じ参照を繰り返す回数は 1〜10 で指定できます。
 
+2人のキャラクターを同じ動画に登場させる場合は、それぞれの RefMod を並べます。たとえば次の引数では、2人目の参照の強さを 0.85 にして約1メガピクセルの横長動画を生成します。
+
+```json
+{
+  "request_id": "two-characters-01",
+  "mode": "ref2va",
+  "preset": "ref2va_pika6",
+  "prompt": "The two reference characters greet each other in a sunlit courtyard.",
+  "size": "1344x768",
+  "frames": 73,
+  "refmods": ["character-a.safetensors", {"name": "character-b.safetensors", "strength": 0.85}]
+}
+```
+
+同じ RefMod は、`canvas` と `mask` を指定した動画編集でも使えます。Viggle Remake のプリセットでは、RefMod を併用する場合も、`refs` にガイド動画1本と参照画像1枚以上を指定してください。
+
 ## 動画を縦横2倍にアップスケールする
 
 「さっき H3 で作った動画を、音声を保って2倍にして」と依頼できます。H3 の出力は `upscale_video` に元ジョブの `source_prompt_id` を渡します。出力が複数あれば `list_outputs` の対象行の `index` を `output_index` に指定します（既定は 0）。手元の動画は `upload_media` で保存し、返った入力名を `filename` に渡します。

@@ -29,10 +29,10 @@ from comfy_split.storage import (
     published_path,
 )
 
-TELA_VERSION = "v0.4.27"
+TELA_VERSION = "v0.4.28"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
-TELA_SHA256 = "c84c9c07ee1d1d702994b6fbab223c5682028f2896cdd6f824b9bbc5792f2caf"
+TELA_SHA256 = "cddd313b6c6edc2de7f5cea3bb16cde48e86bf8eb690c0c5cc077e21cc7b5e6d"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
