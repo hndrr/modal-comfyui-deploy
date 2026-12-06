@@ -84,7 +84,7 @@ image = (
         "python -m pip install -r /opt/comfy-template/manager_requirements.txt",
     )
     .pip_install(
-        "modal==1.6.4",
+        "modal==1.7.0",
         "aiohttp==3.14.4",
     )
     .run_commands(
@@ -298,7 +298,7 @@ tela_image = (
         f"tar -xzf /tmp/{tela.TELA_TARBALL} -C /opt/tela",
         f"rm -f /tmp/{tela.TELA_TARBALL}",
     )
-    .pip_install("modal==1.6.4")
+    .pip_install("modal==1.7.0")
     .add_local_dir(
         "comfy_split",
         "/opt/split/comfy_split",
