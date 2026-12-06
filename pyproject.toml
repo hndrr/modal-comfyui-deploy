@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.16"
 dependencies = [
     "gradio>=5.47.2",
-    "modal==1.6.4",
+    "modal==1.7.0",
     "pillow>=11.0.0",
     "python-dotenv>=1.0.1",
 ]
