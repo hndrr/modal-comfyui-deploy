@@ -40,6 +40,7 @@ async function setup(t) {
     if (path === "/_remote_mcp/media") {
       const q = new URL(r.url).searchParams;
       if (q.get("name") === "cold.png") return new Response("starting", {status:503});
+      if (q.get("name") === "broken.png") return Response.json({error:"failed", startup:{ready:false, failed:true}}, {status:503});
       if (q.get("op") === "status" && q.get("name").length > 220) return new Response("Invalid filename", {status:400});
       if (q.get("op") === "finish" && q.get("total") === "0") return new Response("Invalid size", {status:400});
       return Response.json({upload_id:q.get("id"), next_offset:0, complete:false});
@@ -149,6 +150,10 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   const cold = await call(upload + "?name=cold.png", service, {method:"POST"});
   assert.equal(cold.status, 503);
   assert.equal(cold.headers.get("Retry-After"), "2");
+  // A failed CPU start is final: no Retry-After, so clients stop resending.
+  const broken = await call(upload + "?name=broken.png", service, {method:"POST"});
+  assert.equal(broken.status, 502);
+  assert.equal(broken.headers.get("Retry-After"), null);
   const before = hits.length;
   const big = await call(upload + "?offset=0", service, {method:"PUT", body:new Uint8Array(8 * 1024 ** 2 + 1)});
   assert.equal(big.status, 413);

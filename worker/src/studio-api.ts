@@ -135,7 +135,13 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
           {method:"POST", headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/octet-stream"}, body, signal:AbortSignal.timeout(45_000)});
         const text = new TextDecoder().decode(await readAtMost(r, 4096) ?? new Uint8Array());
         if (r.ok) return new Response(text, {headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
-        if (r.status === 503) return json({error:"Split CPU is starting. Retry this step."}, 503, {"Retry-After":"2"});
+        if (r.status === 503) {
+          // The startup gate answers 503 both while starting and after a failed start; only the former is retryable.
+          let failed = false;
+          try { failed = JSON.parse(text)?.startup?.failed === true; } catch { /* a plain 503 means starting */ }
+          if (failed) return json({error:"Split CPU failed to start. Check the split app before retrying."}, 502);
+          return json({error:"Split CPU is starting. Retry this step."}, 503, {"Retry-After":"2"});
+        }
         return json({error:"Upload rejected (" + r.status + "): " + text.slice(0, 220)}, r.status >= 400 && r.status < 500 ? r.status : 502);
       };
       // Starting a transfer creates staging files, so it is a POST like finishing one.
