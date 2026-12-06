@@ -104,13 +104,15 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
         child.wait.assert_awaited_once()
         self.volumes["output"].commit.aio.assert_not_awaited()
 
-    async def test_deadline_kills_and_reaps_running_child(self):
+    async def test_deadline_records_failure_and_reaps_running_child(self):
         child = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(10)",
                                                      start_new_session=True)
         with (patch.dict(flashvsr.os.environ, SPLIT_GENERATION_TIMEOUT="0"),
               patch.object(asyncio, "create_subprocess_exec", return_value=child)):
             result = await flashvsr.flashvsr_worker(self.spec)
-        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error"], "Upscale timed out after 0s")
+        self.assertEqual(await flashvsr.flashvsr_worker(self.spec), result)
         self.assertEqual(child.returncode, -flashvsr.signal.SIGKILL)
         self.volumes["output"].commit.aio.assert_not_awaited()
 

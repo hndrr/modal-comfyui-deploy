@@ -200,9 +200,10 @@ async def run_worker(spec, model):
             await events.put.aio({"type": "event", "event": {"type": "executing",
                                  "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
             with (Path(tmp) / "render.log").open("w+b") as log:
+                timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
                 proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "comfy_split.flashvsr",
                     model, str(source), str(output), stdout=log, stderr=log, start_new_session=True)
-                timeout = asyncio.timeout(int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800")))
+                timeout = asyncio.timeout(timeout_seconds)
                 cancelled = False
                 try:
                     async with timeout:
@@ -213,9 +214,9 @@ async def run_worker(spec, model):
                                 break
                             await asyncio.sleep(0.5)
                 except TimeoutError:
-                    if not timeout.expired():
-                        raise
-                    cancelled = True
+                    if timeout.expired():
+                        raise TimeoutError(f"Upscale timed out after {timeout_seconds}s") from None
+                    raise
                 finally:
                     if proc.returncode is None:
                         with suppress(ProcessLookupError):
