@@ -11,7 +11,7 @@ Modal 上で ComfyUI を動かし、Hugging Face のモデルや生成素材を 
 | 構成 | 特徴・向いている用途 | エントリポイント | ガイド |
 | --- | --- | --- | --- |
 | **通常構成** | GPU 上で ComfyUI 全体を常時起動。短時間の集中作業や、既存 ComfyUI そのままの挙動・拡張性を求める場合に最適。 | `comfyapp.py` | [通常構成ガイド](docs/guides/comfyui-modal.md) |
-| **CPU/GPU 分離構成 (Split)**<br>*(Experimental)* | UI・ファイル管理は CPU、生成時のみオンデマンドで GPU を起動（アイドル時は自動停止）。コストを抑えたい場合や、**MCP 連携（AI チャットからの画像生成）** を行いたい場合に最適。 | `splitapp.py` | [分離構成ガイド](docs/guides/comfyui-split.md) |
+| **CPU/GPU 分離構成 (Split)**<br>*(Experimental)* | UI・ファイル管理は CPU、生成やアップスケールに使う GPU はオンデマンドで起動（アイドル時は自動停止）。MCP 経由で AI チャットから画像・動画を生成したり、動画を拡大したりできます。 | `splitapp.py` | [分離構成ガイド](docs/guides/comfyui-split.md) |
 
 ---
 
@@ -65,6 +65,17 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 - 利用者向け: [Split app の MCP 利用ガイド](docs/mcp/usage.md)
 - 管理者向け: [MCP 設定・運用ガイド](docs/mcp/setup.md)
 - ツール仕様: [MCP ツールリファレンス](docs/mcp/tools.md) / [上流ツール対応表](docs/mcp/upstream.md)
+
+### 動画を縦横2倍にアップスケールする
+
+Split の `upscale_video` は、元の音声と各フレームの表示時刻を保ち、幅と高さをそれぞれ2倍にした MP4 を生成します。既定のモデルは **FlashVSR+ Turbo**（`model: "flashvsr"`）です。**SeedVR2 3B** を使うには `model: "seedvr2"` を指定します。
+
+- **H3 で作った動画**は「さっき H3 で作った動画を SeedVR2 3B で2倍にして」と依頼できます。ツールを直接呼ぶ場合は、完成したジョブの ID を `source_prompt_id` に渡します。
+- **手元の動画**は `upload_media` でアップロードし、返されたファイル名を `filename` に渡します。
+
+どちらの入力でも、新しい依頼には一意の `request_id` を指定します。受付時に返る `prompt_id` で進捗を確認し、完了後に `get_video` で動画を取得できます。[入力の指定と結果の取得](docs/mcp/usage.md#動画を縦横2倍にアップスケールする)
+
+ダッシュボードでは「素材・出力」で動画を選び、「アップスケールモデル」を選んで「2倍に拡大」を押します。ChatGPT のツール一覧に `upscale_video` が表示されない場合は、ComfyUI Split のプラグイン設定で「ツールを更新」を押してください。
 
 ### モデルとストレージの管理
 - **モデルの保存**: Hugging Face から Volume へモデルをダウンロード・永続化（[モデル保存ガイド](docs/guides/preserve-model.md)）
@@ -131,6 +142,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 │   ├── modal_proxy.py              # ASGI パス再エンコードと認証付きプロキシ
 │   ├── worker.py                   # ComfyUI ワークフローの実行処理
 │   ├── tela.py                     # MiniMax-H3 の入力検証・専用 GPU ワーカー・出力保存
+│   ├── flashvsr.py / seedvr2.py    # 動画を縦横2倍に拡大する専用 GPU ワーカー
 │   ├── runtime.py / startup.py     # コンテナライフサイクルと初期化画面制御
 │   ├── cpu_snapshot.py             # CPU Memory Snapshot による復元
 │   ├── storage.py / state.py       # Volume ストレージ・ジョブ状態台帳の管理
