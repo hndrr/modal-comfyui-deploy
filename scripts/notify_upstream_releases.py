@@ -94,6 +94,8 @@ def stable_releases():
 def excerpts(notes, limit=6):
     """Quote upstream text without importing GitHub mentions, HTML or issue-control markers."""
     lines = []
+    github_target = (r"(?:(?:(?:https?:)?//)?(?:(?:www|api)\.)?github\.com/[^\s<>)\]]+"
+                     r"|/(?:[\w.-]+/[\w.-]+/)?(?:pulls?|issues|discussions)/\d+[^\s<>)\]]*)")
     for line in notes.splitlines():
         line = line.strip()
         if re.match(r"^#+\s*(new contributors|contributors)\b", line, re.I):
@@ -101,7 +103,15 @@ def excerpts(notes, limit=6):
         if not line or line.startswith(("#", "<", "```")) or re.match(r"^\W*(full changelog|compare changes)\b", line, re.I):
             continue
         line = re.sub(r"^[-*]\s+", "", line)
-        line = re.sub(r" by @[\w-]+ in (https://github\.com/\S+/pull/\d+)", r" ([PR](\1))", line)
+        # Keep the change description; posting the upstream PR link creates a backlink there.
+        line = re.sub(r"\s+by @\S+ in https?://github\.com/\S+", "", line, flags=re.I)
+        line = re.sub(r"\[([^\]]*)\]\(<?" + github_target + r">?\)", r"\1", line, flags=re.I)
+        line = re.sub(github_target, "", line, flags=re.I)
+        line = re.sub(r"(?:[\w.-]+/[\w.-]+)?#\d+\b|(?<!\w)GH-\d+\b", "", line, flags=re.I)
+        line = re.sub(r"(?<!\w)@[\w-]+(?:/[\w-]+)?(?:\[bot\])?", "", line)
+        line = re.sub(r"\(\s*\)|<>|\[\s*\]", "", line).strip()
+        if not line:
+            continue
         line = line.replace("@", "@\u200b").replace("<", "&lt;").replace(">", "&gt;")
         lines.append("> " + (line[:397] + "…" if len(line) > 400 else line))
         if len(lines) == limit:
@@ -121,7 +131,6 @@ def compare(repo, base, head):
     titles = [c["commit"]["message"].splitlines()[0] for c in diff["commits"]]
     titles = [s for s in titles if not re.match(r"^(chore:\s*)?release v?\d", s, re.I)]
     summary = excerpts("\n".join(titles[-6:]))
-    summary = re.sub(r"\(#(\d+)\)", rf"([上流 #\1](https://github.com/{repo}/issues/\1))", summary)
     return f"[変更先に含まれるコミット {diff['ahead_by']} 件]({link})" + ("\n\n" + summary if summary else "")
 
 

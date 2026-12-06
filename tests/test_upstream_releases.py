@@ -9,6 +9,14 @@ from scripts import notify_upstream_releases as watcher
 
 
 class UpstreamReleaseTests(unittest.TestCase):
+    def test_external_references_stay_out_of_quoted_changes(self):
+        notes = ("- [Improve sampling](https://github.com/example/upstream/pull/12) (#12)\n"
+                 "- [Fix caching](/example/other/issues/34) (example/other#34)\n"
+                 "- Reduce memory by @contributor in https://github.com/example/upstream/pull/56\n"
+                 "- https://github.com/example/other/issues/78#issuecomment-1\n"
+                 "- @example/team")
+        self.assertEqual(watcher.excerpts(notes), "> Improve sampling\n\n> Fix caching\n\n> Reduce memory")
+
     def test_catch_up_and_repeat_with_closed_issues(self):
         repository = "example/deploy"
         start = datetime.fromisoformat("2026-12-01T09:00:00+09:00")
@@ -60,6 +68,7 @@ class UpstreamReleaseTests(unittest.TestCase):
                 self.assertIn("直前の安定版 `v3` → 今回 `v4`", body)
                 self.assertIn("Fix sampling", body)
                 self.assertNotIn("@alice", body)
+                self.assertNotIn("/pull/10", body)
                 self.assertIn("| comfyui-manager | 4.0 | 4.1 |", body)
                 self.assertIn("| comfyui-frontend-package | 1.2 | 1.2 |", body)
                 self.assertIn("| comfy-kitchen | 指定なし | 0.2 |", body)
@@ -110,11 +119,13 @@ class UpstreamReleaseTests(unittest.TestCase):
             patch.object(watcher, "ENGINES", [("test engine", "test/engine", "pin", "アップスケール")]),
             patch.object(watcher, "MODELS", [("Turbo", "test/model", "model-pin", ["turbo/dit.safetensors"])]),
             patch.object(watcher, "gh_json", side_effect=lambda url: {"sha": "head"} if url.endswith("/HEAD") else
-                         {"ahead_by": 1, "commits": [{"commit": {"message": "Optimize CUDA upscale"}}]}),
+                         {"ahead_by": 1, "commits": [{"commit": {"message": "Optimize CUDA upscale (#123)"}}]}),
             patch.object(watcher, "web_json", side_effect=get_model),
         ):
             engine, model = list(watcher.pinned_updates(set()))
             self.assertIn("Optimize CUDA upscale", engine[1])
+            self.assertNotIn("#123", engine[1])
+            self.assertNotIn("/issues/123", engine[1])
             self.assertIn("turbo/dit.safetensors", model[1])
             self.assertNotIn("README.md", model[1])
             seen = {engine[2], model[2]}
