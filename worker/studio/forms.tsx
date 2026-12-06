@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState,type ReactNode} from "react";
+import {useEffect,useId,useRef,useState,type ReactNode} from "react";
 import {H3_AUDIO,H3_GPUS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
 
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
@@ -33,13 +33,15 @@ function useRequestIds(){
 
 /** Every input file (of one kind), following list_inputs pages. */
 function useInputs(api:FormApi,kind?:string){
-  const [inputs,setInputs]=useState<Input[]>([]),[error,setError]=useState("");
+  const [inputs,setInputs]=useState<Input[]>([]),[error,setError]=useState(""),latest=useRef(0);
   async function reload(){
+    // Only the newest listing may update state; an older, slower one would drop new uploads.
+    const run=++latest.current;
     try{
       const all:Input[]=[];
       for(let offset:number|null|undefined=0;offset!=null;){const page=await api.listInputs(kind,offset);all.push(...page.items??[]);offset=page.next_offset}
-      setInputs(all);setError("");
-    }catch(e){setError(errorText(e))}
+      if(run===latest.current){setInputs(all);setError("")}
+    }catch(e){if(run===latest.current)setError(errorText(e))}
   }
   useEffect(()=>{void reload()},[]);
   return {inputs,error,reload};
@@ -57,15 +59,19 @@ function Field({label,children,hint}:{label:string;children:ReactNode;hint?:stri
 
 /** An input file chosen from split inputs, or uploaded from this device. */
 function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string}){
-  const [percent,setPercent]=useState<number|null>(null),[error,setError]=useState(""),file=useRef<HTMLInputElement>(null);
+  const [percent,setPercent]=useState<number|null>(null),[error,setError]=useState(""),file=useRef<HTMLInputElement>(null),id=useId();
+  // A picker removed by a mode or source switch must not write its finished upload into the form.
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
   async function upload(file:File|undefined){
     if(!file)return;setError("");setPercent(0);onBusy(true);
-    try{onChange(await api.upload(file,setPercent));onUploaded()}catch(e){setError(errorText(e))}finally{setPercent(null);onBusy(false)}
+    try{const name=await api.upload(file,setPercent);if(mounted.current)onChange(name);onUploaded()}
+    catch(e){if(mounted.current)setError(errorText(e))}finally{if(mounted.current)setPercent(null);onBusy(false)}
   }
-  return <div className="field"><span>{label}</span>
+  return <div className="field"><label htmlFor={id}>{label}</label>
     <div className="toolbar" style={{margin:0}}>
-      <select value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}} disabled={percent!==null}>
+      <select id={id} value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}} disabled={percent!==null}>
         <option value="">選択しない</option>{options.map(i=><option key={i.filename} value={i.filename}>{i.filename}</option>)}
       </select>
       <input ref={file} type="file" accept={accept} hidden onChange={e=>{void upload(e.target.files?.[0]);e.target.value=""}}/>
@@ -103,7 +109,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       set("keyframe_until",number(until));
     }
     set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler);set("shift",shift.trim());set("checkpoint",checkpoint.trim());
-    const quant=Object.fromEntries(Object.entries({dit,vae_video_dec:vae,text}).filter(([,v])=>v));
+    // The video VAE setting is kept while switching modes, but stills must not send it.
+    const quant=Object.fromEntries(Object.entries({dit,vae_video_dec:mode==="image"?"":vae,text}).filter(([,v])=>v));
     if(Object.keys(quant).length)args.quant=quant;
     return args;
   }
@@ -156,7 +163,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="sampler"><select value={sampler} onChange={e=>setSampler(e.target.value)}><option value="">既定</option>{H3_SAMPLERS.map(v=><option key={v}>{v}</option>)}</select></Field>
       <Field label="shift" hint="例: 6/3"><input value={shift} onChange={e=>setShift(e.target.value)}/></Field>
       <Field label="quant.dit"><select value={dit} onChange={e=>setDit(e.target.value)}><option value="">既定</option>{H3_QUANT_DIT.map(v=><option key={v}>{v}</option>)}</select></Field>
-      <Field label="quant.vae_video_dec" hint="int4 は L40S で実行"><select value={vae} onChange={e=>setVae(e.target.value)}><option value="">既定</option>{H3_QUANT_VAE_VIDEO_DEC.map(v=><option key={v}>{v}</option>)}</select></Field>
+      {mode!=="image"&&<Field label="quant.vae_video_dec" hint="int4 は L40S で実行"><select value={vae} onChange={e=>setVae(e.target.value)}><option value="">既定</option>{H3_QUANT_VAE_VIDEO_DEC.map(v=><option key={v}>{v}</option>)}</select></Field>}
       <Field label="quant.text"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
       <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors"><input value={checkpoint} onChange={e=>setCheckpoint(e.target.value)}/></Field>
     </div></details>

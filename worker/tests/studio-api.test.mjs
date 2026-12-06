@@ -33,6 +33,8 @@ async function setup(t) {
     }
     if (path === "/view") {
       if (r.headers.get("Range") === "bytes=0-") throw new TypeError("network connection lost");
+      if (r.headers.get("Range") === "bytes=5-") return Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503});
+      if (r.headers.get("Range") === "bytes=9-") return new Response("gone", {status:404});
       return new Response("mp4", {status:206, headers:{"Content-Type":"video/mp4", "Content-Range":"bytes 0-2/10", "Set-Cookie":"leak=1"}});
     }
     if (path === "/_remote_mcp/cancel") return Response.json({prompt_id:(await r.clone().json()).prompt_id, status:"cancel_requested"});
@@ -118,4 +120,9 @@ test("Studio streams outputs safely and keeps upstream error classes", async t =
   const dropped = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=0-"}});
   assert.equal(dropped.status, 502);
   assert.ok((await dropped.json()).error);
+  // Reading the file itself keeps the same classes as the listing.
+  const fileOutage = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=5-"}});
+  assert.equal(fileOutage.status, 503);
+  assert.equal(fileOutage.headers.get("Retry-After"), "2");
+  assert.equal((await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=9-"}})).status, 404);
 });

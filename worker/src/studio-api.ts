@@ -33,6 +33,7 @@ function reply(result:CallToolResult):Response {
   const error = String(value || "Split request failed.");
   if (/is starting/.test(error)) return json({error}, 503, {"Retry-After":"2"});
   const code = Number(/HTTP (\d{3})|rejected \((\d{3})\)/.exec(error)?.slice(1).find(Boolean));
+  if (code === 503) return json({error}, 503, {"Retry-After":"2"});
   return json({error}, code >= 400 && code < 500 ? code : 502);
 }
 
@@ -60,7 +61,10 @@ async function output(request:Request, run:(name:string,args:Record<string,unkno
     {method:"GET", headers, signal:request.signal});
   if (![200,206,304,416].includes(r.status)) {
     await r.body?.cancel();
-    return json({error:"Cannot read the output (HTTP " + r.status + ")."}, 502);
+    // A deleted file is 404 and a storage outage is a retryable 503, as for the listing.
+    const error = "Cannot read the output (HTTP " + r.status + ").";
+    if (r.status === 503) return json({error}, 503, {"Retry-After":"2"});
+    return json({error}, r.status === 404 ? 404 : 502);
   }
   const out = new Headers({"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
     "Content-Security-Policy":"sandbox; default-src 'none'",
