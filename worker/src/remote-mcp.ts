@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import {H3_AUDIO, H3_GPUS, H3_MODES, H3_OUTPUT_FORMATS, H3_PRESETS, H3_QUANT_DIT, H3_QUANT_TEXT, H3_QUANT_VAE_VIDEO_DEC, H3_SAMPLERS, UPSCALE_MODELS} from "./h3-options.ts";
+import {H3_AUDIO, H3_GPUS, H3_MAX_REFS, H3_MODES, H3_OUTPUT_FORMATS, H3_PRESETS, H3_QUANT_DIT, H3_QUANT_TEXT, H3_QUANT_VAE_VIDEO_DEC, H3_SAMPLERS, UPSCALE_MODELS} from "./h3-options.ts";
 
 import {libraryRequest} from "../../mcp/library.mjs";
 import {adminTools} from "./admin-tools.ts";
@@ -308,7 +308,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       loras:z.array(z.union([relative,z.object({name:relative,strength:z.number().min(-4).max(4).optional(),mode:z.enum(["fold","branch","ref"]).optional()})])).max(4).optional(),
       first_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
       last_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
-      refs:z.array(z.union([relative,z.object({filename:relative,size:z.string().max(32).optional()})])).max(9).optional().describe("Input image/video/audio filenames under split inputs (mutually exclusive with first_frame/last_frame)."),
+      refs:z.array(z.union([relative,z.object({filename:relative,size:z.string().max(32).optional()})])).max(H3_MAX_REFS).optional().describe("Split input filenames, mutually exclusive with first_frame/last_frame. In ref2va, refer to videos in order as <Video 1>, <Video 2>, etc. Multiple videos require no window_frames; forced audio requires a separate audio file. Viggle Remake takes one video."),
       canvas:relative.optional().describe("Split input to edit. For video output, supply a video with at least the requested number of frames."),
       mask:z.union([relative,z.object({
         filename:relative, invert:z.boolean().optional(), grow:z.number().int().min(0).max(256).optional(),
@@ -320,7 +320,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       refmods:z.array(z.union([relative,z.object({
         name:relative, strength:z.number().min(0).max(1).optional(), copies:z.number().int().min(1).max(10).optional(),
       })])).max(9).optional().describe("Pre-encoded H3 reference .safetensors files under models/refmods/. Strength and copies default to 1."),
-      pins:z.array(z.number().int().nonnegative()).max(9).optional().describe("Zero-based output frame indices, one per reference image in order. Omit for unpinned reference sheets."),
+      pins:z.array(z.number().int().nonnegative()).max(H3_MAX_REFS).optional().describe("Zero-based output frame indices, one per reference image in order. Omit for unpinned reference sheets."),
       keyframe_until:z.number().min(0).max(1).optional().describe("Release pinned keyframes when denoising sigma falls below this value. Viggle Remake defaults to 0.9. Use 0 to hold through the last step."),
       size:z.string().max(32).optional().describe("Target resolution such as '832x480' or '0.92mp' (alternative to width+height)."),
       width:z.number().int().min(256).max(4096).optional(),

@@ -180,6 +180,29 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(ref_spec["audio"], "forced")
         self.assertEqual(len(ref_spec["refs"]), 4)
 
+    def test_ref2va_multivideo_preserves_order_and_audio(self):
+        request = {"mode": "ref2va", "prompt": "Move like <Video 1> in the light of <Video 2>.",
+                   "refs": [{"filename": "guide2.mp4", "size": "0.28mp"}, "ref.png", "guide.mp4"]}
+        for audio in ("generate", "forced"):
+            with self.subTest(audio=audio):
+                params = request if audio == "generate" else {**request, "audio": audio, "refs": [*request["refs"], "voice.wav"]}
+                spec, _, _ = tela.validate_request(params, models_root=self.models, input_root=self.inputs)
+                self.assertEqual(tela.normalize_request(spec)[0], spec)
+                payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
+                names = ["guide2.mp4:0.28mp", "ref.png", "guide.mp4"]
+                if audio == "forced":
+                    names.append("voice.wav")
+                self.assertEqual(payload["refs"], [str(self.inputs / name) for name in names])
+                self.assertEqual(payload["audio"], audio)
+        for invalid in ({"audio": "forced"}, {"window_frames": 124}, {"preset": "viggle_remake_swap"},
+                        {"mode": "image"}, {"mode": "fl2va"}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "multiple guide videos"):
+                tela.normalize_request({**request, **invalid})
+        videos = [f"guide{i}.mp4" for i in range(16)]
+        self.assertEqual(len(tela.normalize_request({**request, "refs": videos})[0]["refs"]), 16)
+        with self.assertRaisesRegex(ValueError, "at most 16"):
+            tela.normalize_request({**request, "refs": [*videos, "extra.mp4"]})
+
     def test_gpu_quantization_compatibility_bidirectional(self):
         spec_w4a4, gpu_w4a4, _ = tela.validate_request(
             {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "w4a4"}},
@@ -297,7 +320,7 @@ class TelaValidationTests(unittest.TestCase):
                 path.unlink()
 
     def test_render_pacing_and_window_blend_are_per_job(self):
-        request = {"mode": "fl2va", "prompt": "ok", "frames": 124, "window_frames": 56}
+        request = {"mode": "fl2va", "prompt": "The train arrives.\n||\nThe doors open.", "frames": 124, "window_frames": 56}
         plain = tela.normalize_request(request)[0]
         for blend in ("warmup", "warmup:2:5", "warmup:auto:22", "pin:full"):
             with self.subTest(blend=blend):
@@ -305,6 +328,7 @@ class TelaValidationTests(unittest.TestCase):
                 self.assertEqual(tela.normalize_request(spec)[0], spec)
                 self.assertEqual(tela.build_serve_command(spec), tela.build_serve_command(plain))
                 payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
+                self.assertEqual(payload["prompt"], request["prompt"])
                 self.assertEqual((payload["window_blend"], payload["gpu_limit"]), (blend, 80))
         for invalid in ({"gpu_limit": 9}, {"gpu_limit": 101}, {"gpu_limit": True}, {"window_blend": "warmup:0"},
                         {"window_blend": "warmup:2:4"}, {"window_blend": "pin:bad"}):
@@ -340,7 +364,6 @@ class TelaValidationTests(unittest.TestCase):
             {"mode": "fl2va", "prompt": "ok", "frames": 720},
             {"mode": "fl2va", "prompt": "ok", "audio": "forced"},
             {"mode": "fl2va", "prompt": "ok", "audio": "forced", "refs": ["ref.png"]},
-            {"mode": "ref2va", "prompt": "ok", "refs": ["guide.mp4", "guide2.mp4"]},
             {"mode": "ref2va", "prompt": "ok", "refs": ["voice.wav", "voice2.wav"]},
             {"mode": "ref2va", "prompt": "ok", "refs": [{"filename": "guide.mp4", "size": "832x480"}]},
             {"mode": "ref2va", "prompt": "ok", "refs": [{"filename": "voice.wav", "size": "0.5mp"}]},

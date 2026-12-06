@@ -29,10 +29,10 @@ from comfy_split.storage import (
     published_path,
 )
 
-TELA_VERSION = "v0.4.35"
+TELA_VERSION = "v0.4.37"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
-TELA_SHA256 = "24e6b69256bb361b66c397bbcf220d227487b51b1e8d1e484421dcf2c8c659c3"
+TELA_SHA256 = "d88cefd1ad8881559b0bdb06c9fd4449fd9f2b0ee2232546864f8c2412777d0d"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -341,8 +341,10 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         last_frame = validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
 
     raw_refs = raw.get("refs") or []
-    if not isinstance(raw_refs, list) or len(raw_refs) > 9:
-        raise ValueError("refs must be an array of at most 9 items")
+    multi_video = mode == "ref2va" and not is_remake
+    max_refs = 16 if multi_video else 9
+    if not isinstance(raw_refs, list) or len(raw_refs) > max_refs:
+        raise ValueError(f"refs must be an array of at most {max_refs} items")
     refs = []
     video_ref_count = 0
     audio_ref_count = 0
@@ -356,8 +358,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         ref_item = {"filename": fname}
         if ext in VIDEO_EXTS:
             video_ref_count += 1
-            if video_ref_count > 1:
-                raise ValueError("refs accepts at most 1 guide video")
+            if video_ref_count > 1 and not multi_video:
+                raise ValueError("multiple guide videos require mode='ref2va' without Viggle Remake")
             if entry.get("size") is not None:
                 ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=False)
         elif ext in AUDIO_EXTS:
@@ -451,6 +453,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         audio = raw.get("audio", "forced" if is_remake else "generate")
         if audio not in AUDIO_MODES:
             raise ValueError(f"audio must be one of: {', '.join(AUDIO_MODES)}")
+        if audio == "forced" and video_ref_count > 1 and not audio_ref_count:
+            raise ValueError("audio='forced' with multiple guide videos requires a separate audio file in refs")
         if audio == "forced" and video_ref_count == 0 and audio_ref_count == 0:
             raise ValueError("audio='forced' requires a guide video or reference audio file in refs")
         output_format = raw.get("output_format") or "mp4"
@@ -552,6 +556,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     window_overlap = raw.get("window_overlap")
     if window_frames is not None and (type(window_frames) is not int or not 22 <= window_frames <= 362):
         raise ValueError("window_frames must be an integer in 22..362")
+    if window_frames is not None and video_ref_count > 1:
+        raise ValueError("window_frames cannot be combined with multiple guide videos")
     if window_overlap is not None and (type(window_overlap) is not int or not 5 <= window_overlap <= 120):
         raise ValueError("window_overlap must be an integer in 5..120")
     window_blend = raw.get("window_blend")

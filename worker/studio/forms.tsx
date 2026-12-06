@@ -1,5 +1,5 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from "react";
-import {H3_AUDIO,H3_GPUS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
+import {H3_AUDIO,H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
 
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
 // Studio passes a REST adapter, the MCP dashboard passes its tool-call adapter.
@@ -98,6 +98,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState(""),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
+  const remake=preset.startsWith("viggle_remake_");
   function changeMode(next:Mode){
     setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("");
     setCanvas("");setMask("");setDenoise("");setFacefix(false);
@@ -155,10 +156,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     <Field label="ネガティブプロンプト（任意）"><textarea rows={2} value={negative} onChange={e=>setNegative(e.target.value)} maxLength={8192}/></Field>
     {mode==="fl2va"&&<div className="form-grid" style={TOP}>{picker("最初のフレーム（任意）",first,setFirst)}{picker("最後のフレーム（任意）",last,setLast)}</div>}
     {mode==="ref2va"&&<>
+      <small>{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>
       {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
         {/* A finished upload writes to its row index, so rows stay put while one is in flight. */}
         {refs.length>1&&<button type="button" disabled={uploads.busy} onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
-      {refs.length<9&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
+      {refs.length<(remake ? 9 : H3_MAX_REFS)&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
       <div className="form-grid" style={TOP}>
         <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>
         <Field label="keyframe_until（任意）" hint="0〜1。Viggle Remake の既定は 0.9、0 で最終ステップまで固定"><input type="number" min={0} max={1} step={0.05} value={until} onChange={e=>setUntil(e.target.value)}/></Field>

@@ -412,6 +412,11 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   const out=JSON.parse(r.content[0].text);
   assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
   assert.equal(out.backend,'tela');
+  const videos = Array.from({length:16}, (_,i)=>({filename:`clip-${i+1}.mp4`,size:'0.28mp'}));
+  const multi = {request_id:'h3-multi',mode:'ref2va',prompt:'Use <Video 1> and <Video 2>.',refs:videos};
+  assert.ok(!(await submit(multi)).isError);
+  assert.deepEqual(sent.body.refs,videos);
+  assert.ok((await submit({...multi,refs:[...videos,'extra.mp4']})).isError);
   const edit = {request_id:'h3-canvas',mode:'image',prompt:'Restore the portrait',canvas:'portrait.png',
     mask:{filename:'face.png',invert:false,grow:4,feather:8},denoise:0.6,diff_diffusion:'auto',facefix:true,
     refmods:[{name:'portrait.safetensors',strength:0.75,copies:2}]};

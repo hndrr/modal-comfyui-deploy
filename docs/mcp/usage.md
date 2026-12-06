@@ -73,6 +73,16 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 24時間の共有リンクを設定した環境では、`get_video` がリンクと有効期限を返します。`list_outputs` は用意済みのリンクを照会するだけなので、最初の共有リンクが必要なときは `get_video` を使ってください。[外部メディア配信の設定](setup.md#任意の外部メディア配信)
 
+### 複数の動画を参照して生成する
+
+`generate_h3` で `mode: "ref2va"` を選ぶと、参照動画を並べた順に `<Video 1>`、`<Video 2>` とプロンプトで指定できます。次の例は1本目からカメラの動き、2本目から照明を参照します。
+
+```json
+{"request_id":"two-video-1","mode":"ref2va","prompt":"Use the camera movement from <Video 1> and the lighting from <Video 2>.","refs":["camera.mp4",{"filename":"lighting.mp4","size":"0.28mp"}]}
+```
+
+Split では画像・動画・音声を合わせて16件まで指定できます。動画を複数使う場合は `window_frames` を省きます。音声を固定する場合は `audio: "forced"` を指定し、使いたい音声ファイルを1つ `refs` に加えます。Viggle Remake のガイド動画は従来どおり1本です。
+
 ### Viggle Remake で人物を差し替える・動画を編集する
 
 `generate_h3` に `mode: "ref2va"` を指定し、人物の差し替えには `viggle_remake_swap`、動画の編集には `viggle_remake_edit` を選びます。H3 の共通モデルに加えて、使うプリセットに対応する `viggle_remake_swap_pruned_int8_convrot.safetensors` または `viggle_remake_edit_pruned_int8_convrot.safetensors` をモデル Volume の `diffusion_models/` に配置します。[Tela 公式のモデル配置手順](https://github.com/sfumato-ai/tela/blob/v0.4.23/docs/cli.md)
@@ -151,7 +161,9 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 {"mode":"ref2va","preset":"viggle_remake_swap","prompt":"Replace the dancer with the reference character","refs":["dance.mp4"],"refmods":["character.safetensors"],"request_id":"remake-character-1"}
 ```
 
-長い動画で区間の継ぎ目が目立つときは、たとえば `frames: 124`、`window_frames: 56`、`window_blend: "warmup:2:5"` を指定すると、各区間を順番に2ステップ生成し、5フレームを引き継いでから全体を仕上げます。`gpu_limit: 80` は生成中の GPU の稼働時間の割合を調整します。10〜100 の整数で指定でき、既定は 100 です。値を下げると生成時間が延びることがあります。
+長い動画で区間の継ぎ目が目立つときは、たとえば `frames: 124`、`window_frames: 56`、`window_blend: "warmup:2:5"` を指定すると、各区間を順番に2ステップ生成し、5フレームを引き継いでから全体を仕上げます。映像と音声の引き継ぎには同じ長さが使われます。区間ごとに場面を変えるには、プロンプトを `The train arrives. || The doors open.` のように前後に空白のある `||` で区切ります。区間が多い場合は最後の指示が残りの区間にも使われます。
+
+`gpu_limit: 80` は生成中の GPU の稼働時間の割合を調整します。10〜100 の整数で指定でき、既定は 100 です。値を下げると生成時間が延びることがあります。
 
 テキストエンコーダーの既定は従来どおり `int8` です。`quant.text` に `w4a8` を指定する場合は、モデル Volume の `text_encoders/` に `qwen3vl_32b_minimax_h3_int4.safetensors` を用意します。RTX-PRO-6000 では `nvfp4`・`nvfp4a8` も使えます。対応する重みは `qwen3vl_32b_minimax_h3_nvfp4.safetensors` または `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` です。
 

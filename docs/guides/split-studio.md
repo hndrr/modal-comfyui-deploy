@@ -17,7 +17,7 @@ Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要がありま
 `https://<SPLIT_PUBLIC_HOST>/studio` を開き、Cloudflare Access でログインします。
 
 - **生成（H3）**: モードとプリセットを選び、プロンプトを入力して「生成する」を押します。
-  - `fl2va` では最初と最後のフレームを、`ref2va` では参照素材を指定できます。
+  - `fl2va` では最初と最後のフレームを、`ref2va` では「参照素材を追加」で動画を複数選び、プロンプト内で上から順に `<Video 1>`、`<Video 2>` と指定できます。[複数動画と音声の使い方](../mcp/usage.md#複数の動画を参照して生成する)
   - 「マスク編集・RefMod」で元の画像や動画を選ぶと、マスクと編集の強さを指定できます。顔などの一部分を拡大して補正するには FaceFix を選びます。保存済みの RefMod はファイル名を1行ずつ入力します。[マスク編集と RefMod の利用例](../mcp/usage.md#h3-でマスクした部分を描き直す)
   - 「詳細設定」では、テキストエンコーダーの量子化とジョブごとの GPU 稼働率を指定できます。長尺動画ではウィンドウの長さと合成方法も選べます。
   - Viggle Remake（`viggle_remake_swap`・`viggle_remake_edit`）は `ref2va` で選びます。`pins` と `keyframe_until` の意味は [MCP 利用ガイド](../mcp/usage.md#viggle-remake-で人物を差し替える動画を編集する) と同じです。
