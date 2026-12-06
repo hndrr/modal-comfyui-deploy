@@ -25,10 +25,10 @@ function reply(result:CallToolResult):Response {
   const value = data(result);
   if (!result.isError) return json(value);
   if (value && typeof value === "object") {
-    // Operations answer client errors as JSON {error} with a 4xx; transport failures arrive as text.
-    const {status, error} = value as {status?:unknown; error?:unknown};
-    const missing = status === "not_found" || typeof error === "string" && /not found|unknown or expired/i.test(error);
-    return json(value, missing ? 404 : typeof error === "string" ? 400 : 502);
+    // Keep the upstream status: 4xx are the caller's to fix, 503 is a temporary outage worth retrying.
+    const upstream = Number(result._meta?.["split/http_status"]);
+    const status = upstream >= 400 && upstream < 500 ? upstream : upstream === 503 ? 503 : 502;
+    return json(value, status, status === 503 ? {"Retry-After":"2"} : {});
   }
   const error = String(value || "Split request failed.");
   if (/is starting/.test(error)) return json({error}, 503, {"Retry-After":"2"});
@@ -110,7 +110,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         return reply(await run("cancel_job", {prompt_id}));
       }
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
-        return output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
+        return await output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
     }
     if (parts[0] === "inputs" && parts.length === 1 && method === "GET") {
       // Empty parameters mean "not set"; the rest is checked here so mistakes return 400.

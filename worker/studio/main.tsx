@@ -66,17 +66,18 @@ function Studio(){
   useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(tracked))},[tracked]);
   const ids=tracked.map(t=>t.prompt_id).join(",");
   useEffect(()=>{
-    let active=true;
+    // Each poll takes a ticket; a newer poll (tab shown again) makes older replies stale.
+    let active=true,epoch=0;
     async function poll(){
-      clearTimeout(timer.current);if(!active||document.hidden||!ids)return;
+      clearTimeout(timer.current);const run=++epoch;if(!active||document.hidden||!ids)return;
       try{
         const data=await request<{jobs?:Job[];status?:string}>(`jobs?ids=${ids}`);
-        if(!active)return;
+        if(!active||run!==epoch)return;
         if(data.status==="starting"){setStatus("CPU起動中…");timer.current=setTimeout(poll,2000);return}
         const rows=new Map((data.jobs??[]).map(j=>[j.prompt_id,j]));
         setJobs(rows);setStatus("");
         timer.current=setTimeout(poll,[...rows.values()].some(j=>!TERMINAL.has(j.status))?5000:30000);
-      }catch(e){if(active){setStatus((e as Error).message);timer.current=setTimeout(poll,5000)}}
+      }catch(e){if(active&&run===epoch){setStatus((e as Error).message);timer.current=setTimeout(poll,5000)}}
     }
     void poll();document.addEventListener("visibilitychange",poll);
     return()=>{active=false;clearTimeout(timer.current);document.removeEventListener("visibilitychange",poll)};

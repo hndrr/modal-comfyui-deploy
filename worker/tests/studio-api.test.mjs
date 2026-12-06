@@ -27,6 +27,13 @@ async function setup(t) {
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
       if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
+      if (name === "list_outputs") return args.prompt_id === COMFY
+        ? Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503})
+        : Response.json({items:[{index:0, filename:"h3_fl2va.mp4", subfolder:"", kind:"video"}], next_offset:null, total:1});
+    }
+    if (path === "/view") {
+      if (r.headers.get("Range") === "bytes=0-") throw new TypeError("network connection lost");
+      return new Response("mp4", {status:206, headers:{"Content-Type":"video/mp4", "Content-Range":"bytes 0-2/10", "Set-Cookie":"leak=1"}});
     }
     if (path === "/_remote_mcp/cancel") return Response.json({prompt_id:(await r.clone().json()).prompt_id, status:"cancel_requested"});
     return new Response("ok");
@@ -93,4 +100,22 @@ test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before 
   assert.equal(r.status, 200);
   assert.equal((await r.json()).status, "cancel_requested");
   assert.equal(cancels(), 1);
+});
+
+test("Studio streams outputs safely and keeps upstream error classes", async t => {
+  const {sign, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const media = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=0-2"}});
+  assert.equal(media.status, 206);
+  assert.equal(media.headers.get("Content-Range"), "bytes 0-2/10");
+  assert.match(media.headers.get("Content-Security-Policy"), /sandbox/);
+  assert.equal(media.headers.get("Set-Cookie"), null);
+  // A storage outage stays retryable instead of looking like a bad request.
+  const outage = await call("/studio/api/v1/jobs/" + COMFY + "/outputs/0", service);
+  assert.equal(outage.status, 503);
+  assert.equal(outage.headers.get("Retry-After"), "2");
+  // A dropped connection while reading the file still yields a JSON error.
+  const dropped = await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=0-"}});
+  assert.equal(dropped.status, 502);
+  assert.ok((await dropped.json()).error);
 });

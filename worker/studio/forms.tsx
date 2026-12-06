@@ -65,7 +65,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept}:
   }
   return <div className="field"><span>{label}</span>
     <div className="toolbar" style={{margin:0}}>
-      <select value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}}>
+      <select value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}} disabled={percent!==null}>
         <option value="">選択しない</option>{options.map(i=><option key={i.filename} value={i.filename}>{i.filename}</option>)}
       </select>
       <input ref={file} type="file" accept={accept} hidden onChange={e=>{void upload(e.target.files?.[0]);e.target.value=""}}/>
@@ -133,7 +133,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     {mode==="fl2va"&&<div className="form-grid" style={TOP}>{picker("最初のフレーム（任意）",first,setFirst)}{picker("最後のフレーム（任意）",last,setLast)}</div>}
     {mode==="ref2va"&&<>
       {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
-        {refs.length>1&&<button type="button" onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
+        {/* A finished upload writes to its row index, so rows stay put while one is in flight. */}
+        {refs.length>1&&<button type="button" disabled={uploads.busy} onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
       {refs.length<9&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
       <div className="form-grid" style={TOP}>
         <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>

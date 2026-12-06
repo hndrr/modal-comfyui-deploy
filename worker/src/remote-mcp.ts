@@ -117,7 +117,8 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
               Object.assign(progress,{outputs:page.items,outputs_next_offset:page.next_offset});
             } catch {Object.assign(progress,{delivery_status:"unavailable",delivery_reason:"output_delivery_unavailable"});}
           }
-          return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),content:[{type:"text",text:JSON.stringify(progress)}]};
+          return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),
+            ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(progress)}]};
         }
         if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
         if (name === "read_split_dashboard_jobs" || Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
@@ -128,7 +129,8 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           let result=JSON.parse(new TextDecoder().decode(bytes));
           if(delivery && name==="list_outputs" && r.ok)
             result=await deliveryOutputs(delivery,send,result,false,browserOrigin!);
-          return {isError:!r.ok || (Object.hasOwn(adminTools,name) && ["failed","unknown"].includes(result?.status)),content:[{type:"text",text:JSON.stringify(result)}]};
+          return {isError:!r.ok || (Object.hasOwn(adminTools,name) && ["failed","unknown"].includes(result?.status)),
+            ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(result)}]};
         }
         if (name === "get_video" || name === "get_audio" || name === "read_audio_part" || name === "read_video_part") {
           if (!browserOrigin) return failure("Missing split browser origin.");
