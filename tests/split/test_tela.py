@@ -12,7 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aiohttp.test_utils import AioHTTPTestCase
+from aiohttp import web
+from aiohttp.test_utils import AioHTTPTestCase, TestServer
 
 from comfy_split import gateway, input_media, media_server, production, saved_catalog, state, storage, tela
 from tests.split.support import remote_mock, volume_mocks
@@ -413,6 +414,31 @@ class TelaServerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def video_server(self, statuses):
+        requests = []
+        video_path = "/v1/videos/vid_test"
+        content = b"\x00\x00\x00\x18ftypmp42fakevideo"
+
+        async def handle(request):
+            payload = await request.json() if request.method == "POST" else None
+            requests.append((request.method, request.path, payload))
+            if request.method == "POST" and request.path == "/v1/videos":
+                return web.json_response({"id": "vid_test", "status": "queued", "progress": 0}, status=202)
+            if request.method == "GET" and request.path == video_path:
+                return web.json_response(next(statuses))
+            if request.method == "GET" and request.path == video_path + "/content":
+                return web.Response(body=content, content_type="video/mp4")
+            if request.method == "DELETE" and request.path == video_path:
+                return web.json_response({"deleted": True})
+            raise web.HTTPNotFound()
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", handle)
+        api = TestServer(app)
+        await api.start_server()
+        self.addAsyncCleanup(api.close)
+        return tela.TelaServer(port=api.port), requests, content
+
     async def test_run_tela_worker_publishes_output_and_records_local_models_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -430,12 +456,12 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 get_many=remote_mock([]),
             )
 
-            def fake_http(url, payload=None, timeout=60.0):
-                out_path = Path(payload["out"])
-                out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42fakevideo")
-                return {"ok": True, "out": str(out_path), "wall_ms": 12300.0, "dit_ms": 9900.0, "frames": 124}
-
-            fake_server = tela.TelaServer()
+            fake_server, requests, content = await self.video_server(iter([
+                {"status": "in_progress", "progress": 65},
+                {"status": "in_progress", "progress": 65},
+                {"status": "completed", "progress": 100, "tela": {"wall_ms": 12300, "dit_ms": 9900},
+                 "frames": 124, "width": 512, "height": 320},
+            ]))
             fake_server.ensure_ready = AsyncMock(return_value=True)
             fake_server.stop = AsyncMock()
 
@@ -466,7 +492,6 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(tela, "JOBS", jobs_dir),
                 patch.object(tela, "STATE", state_dir),
                 patch.object(tela, "server", fake_server),
-                patch.object(tela, "_http_json", side_effect=fake_http),
             ):
                 result = await tela.run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
 
@@ -479,9 +504,65 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["kind"], "video")
             saved_file = output_dir / rows[0]["subfolder"] / rows[0]["filename"]
-            self.assertTrue(saved_file.is_file())
+            self.assertEqual(saved_file.read_bytes(), content)
+            self.assertEqual(result["history"]["meta"]["1"]["tela"], {
+                "wall_ms": 12300, "dit_ms": 9900, "frames": 124, "width": 512, "height": 320,
+            })
+            self.assertEqual([data["event"]["data"] for data in emitted if data.get("event", {}).get("type") == "progress"],
+                             [{"prompt_id": spec["id"], "node": "1", "value": pct, "max": 100, "unit": "percent"}
+                              for pct in (0, 65, 100)])
+            self.assertEqual([r[:2] for r in requests], [("POST", "/v1/videos"), *[("GET", "/v1/videos/vid_test")] * 3,
+                             ("GET", "/v1/videos/vid_test/content"), ("DELETE", "/v1/videos/vid_test")])
+            self.assertEqual(requests[0][2]["audio"], "generate")
+            self.assertNotIn("out", requests[0][2])
+            fake_server.stop.assert_not_awaited()
             self.assertTrue((jobs_dir / (spec["id"] + ".json")).is_file())
             vols["output"].commit.aio.assert_awaited()
+
+    async def test_video_cancel_before_allocation_and_during_render(self):
+        server, requests, _ = await self.video_server(iter([{"status": "in_progress", "progress": 65}]))
+        server.ensure_ready = AsyncMock(return_value=True)
+        server.stop = AsyncMock()
+        spec = {"id": "33333333-3333-4333-8333-222222222222", "operation": "generate", "allocation": "alloc-test",
+                "tela": {"mode": "ref2va", "prompt": "test", "frames": 22, "seed": 1, "output_format": "mp4"}}
+        events = SimpleNamespace(put=remote_mock())
+        commands = SimpleNamespace(get=remote_mock("stop"), get_many=remote_mock([]))
+        vols = volume_mocks("input", "output", "data", "models")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(tela, "server", server),
+            patch.object(tela, "JOBS", Path(tmp)),
+            patch.object(tela, "STATE", Path(tmp)),
+            patch.object(tela, "OUTPUT", Path(tmp) / "output"),
+        ):
+            waiting = await tela.run_tela_worker(spec, events, commands, vols)
+            self.assertEqual(waiting["status"], "cancelled")
+            server.ensure_ready.assert_not_awaited()
+            self.assertEqual(requests, [])
+
+            commands.get.aio.return_value = "run"
+
+            async def interrupt_on_progress(msg, **kwargs):
+                if msg.get("event", {}).get("data", {}).get("value") == 65:
+                    self.assertEqual(kwargs["partition"], spec["id"])
+                    commands.get_many.aio.return_value = [{"type": "interrupt"}]
+
+            events.put.aio.side_effect = interrupt_on_progress
+            running = await tela.run_tela_worker(spec, events, commands, vols)
+            self.assertEqual(running["status"], "cancelled")
+            server.stop.assert_awaited_once()
+            self.assertEqual([r[0] for r in requests], ["POST", "GET"])
+            self.assertFalse((Path(tmp) / "output").exists())
+            vols["output"].commit.aio.assert_not_awaited()
+
+    async def test_video_engine_failure_preserves_reason(self):
+        server, requests, _ = await self.video_server(iter([{"status": "failed", "error": {"message": "encoder failed"}}]))
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "result.mp4"
+            with self.assertRaisesRegex(RuntimeError, "encoder failed"):
+                await tela._render_video(server.url, {"prompt": "test"}, output, AsyncMock())
+            self.assertFalse(output.exists())
+            self.assertEqual([r[0] for r in requests], ["POST", "GET"])
 
     async def test_run_tela_worker_interrupt_cancels_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:

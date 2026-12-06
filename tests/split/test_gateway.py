@@ -292,6 +292,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await snapshot())["progress"], {"node":"2", "value":3, "max":8})
         await event("executing", {"node":"3", "prompt_id":job["id"]})
         self.assertEqual((await snapshot())["progress"], {"node":"3"})
+        await event("progress", {"node":"3", "value":65, "max":100, "unit":"percent", "prompt_id":job["id"]})
+        self.assertEqual((await snapshot())["progress"], {"node":"3", "value":65, "max":100, "unit":"percent"})
         await self.control.relay_event(job, {"type":"worker_phase", "phase":"saving"})
         self.assertEqual((await snapshot())["phase"], "saving")
         job.update(status="failed", seconds=6, finished_at=112, history={"status":{"messages":[

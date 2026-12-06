@@ -98,6 +98,8 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 
 `get_job_progress.phase` は、キュー待ち `queued`、呼び出し送信中 `dispatching`、GPU割り当て確認待ち `waiting_for_gpu`、ワーカー初期化中 `initializing`、実行中 `executing`、結果保存中 `saving`、終了 `finished` を表します。段階を特定できない場合は `unknown` です。終了時の成否は `status` で確認します。
 
+H3 動画の実行中は `progress` に `{"node":"1","value":65,"max":100,"unit":"percent"}` のように tela の生成率が入ります。MP4 を取得できるのは保存が終わって `status` が `completed` になった時点です。途中で止めるには、生成受付時と同じ `prompt_id` を `cancel_job` に渡します。
+
 Modal側の状態は反映が遅れる場合があります。割り当ての原因が不明なときは `allocation_wait_reason: "unknown"` を返します。`logs_status` は指定条件のログが未到着なら `no_logs_yet`、取得失敗なら `unavailable`、呼び出しIDが未発行または保存期間終了で欠けていれば `no_call` です。認証情報を検出したログ本文は `[REDACTED]` と表示し、各本文は最大2,048文字に制限します。
 
 `get_modal_billing` はUTCの対象月と取得時刻を返します。金額は小数の精度を保つ文字列です。`estimated_remaining_usd` は設定した月額枠から当月適用済みクレジットを引いた推定値で、取得不能時は `null` と `estimate_unavailable_reason` を返します。ストレージなどの控除も `adjustments_usd` で個別に確認できます。

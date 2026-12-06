@@ -10,6 +10,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -724,13 +725,14 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
 def build_render_payload(
     spec: dict, out_path: Path, *, input_root: Path = Path(MOUNTS["input"]), models_root: Path = Path(MOUNTS["models"])
 ) -> dict:
-    """Build the JSON payload for `POST /render` on the local `tela serve` process."""
+    """Build the render arguments for the local tela server."""
     payload: dict = {
         "prompt": spec["prompt"],
         "frames": spec["frames"],
         "seed": spec["seed"],
-        "out": str(out_path),
     }
+    if spec["mode"] == "image":
+        payload["out"] = str(out_path)
     if spec.get("prompt_neg"):
         payload["prompt_neg"] = spec["prompt_neg"]
     if spec.get("first_frame"):
@@ -741,7 +743,7 @@ def build_render_payload(
         payload["pins"] = ",".join(map(str, spec["pins"]))
     if spec.get("keyframe_until") is not None:
         payload["keyframe_until"] = spec["keyframe_until"]
-    # The /render shim accepts creator settings in its per-render options array.
+    # Both endpoints accept creator settings in the per-render options array.
     options = []
     if canvas := spec.get("canvas"):
         options.append(f"canvas={input_root / canvas}")
@@ -814,6 +816,53 @@ def _http_json(url: str, payload: dict | None = None, timeout: float = 60.0) -> 
         raise RuntimeError(f"tela serve HTTP {exc.code}: {detail}") from exc
 
 
+async def _render_video(url, payload, local_out, report_progress):
+    import aiohttp
+
+    async with aiohttp.ClientSession() as client:
+        async with client.post(url + "/v1/videos", json=payload) as response:
+            job = await response.json()
+            if response.status != 202:
+                raise RuntimeError(f"tela video submission failed (HTTP {response.status}): {job.get('error')}")
+        video_url = url + "/v1/videos/" + job["id"]
+        previous = None
+        while True:
+            status = job["status"]
+            if status == "failed":
+                raise RuntimeError((job.get("error") or {}).get("message") or "tela video generation failed")
+            if status not in ("queued", "in_progress", "completed"):
+                raise RuntimeError(f"unexpected tela video status: {status}")
+            percent = job["progress"]
+            if type(percent) is not int or not 0 <= percent <= 100:
+                raise ValueError(f"invalid tela video progress: {percent}")
+            if percent != previous:
+                await report_progress(percent)
+                previous = percent
+            if status == "completed":
+                break
+            await asyncio.sleep(1)
+            async with client.get(video_url) as response:
+                response.raise_for_status()
+                job = await response.json()
+
+        async with client.get(video_url + "/content", timeout=aiohttp.ClientTimeout(total=None)) as response:
+            response.raise_for_status()
+            if response.content_type != "video/mp4":
+                raise RuntimeError(f"unexpected tela video content type: {response.content_type}")
+            with local_out.open("wb") as output:
+                async for chunk in response.content.iter_chunked(1024 * 1024):
+                    output.write(chunk)
+                if not output.tell():
+                    raise RuntimeError("tela returned an empty video")
+        # Reclaim the server's copy after download. The server also prunes finished jobs.
+        try:
+            async with client.delete(video_url, timeout=aiohttp.ClientTimeout(total=5)) as response:
+                response.raise_for_status()
+        except (aiohttp.ClientError, TimeoutError) as error:
+            print(f"tela video cleanup failed: {error}", flush=True)
+        return {"ok": True, **job["tela"], "frames": job["frames"], "width": job["width"], "height": job["height"]}
+
+
 class TelaServer:
     """Manage one resident `tela serve` subprocess inside a Modal GPU container."""
 
@@ -822,6 +871,7 @@ class TelaServer:
         self.process: subprocess.Popen | None = None
         self.command_key: tuple[str, ...] | None = None
         self.models_revision: str | None = None
+        self.temp_dir: tempfile.TemporaryDirectory | None = None
         self.log_path = Path("/tmp/split-tela-serve.log")
 
     @property
@@ -833,20 +883,21 @@ class TelaServer:
         self.process = None
         self.command_key = None
         self.models_revision = None
-        if proc is None or proc.poll() is not None:
-            return
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        try:
-            await asyncio.to_thread(proc.wait, 10)
-        except subprocess.TimeoutExpired:
+        if proc is not None and proc.poll() is None:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGTERM)
+                await asyncio.to_thread(proc.wait, 10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await asyncio.to_thread(proc.wait, 5)
             except ProcessLookupError:
                 pass
-            await asyncio.to_thread(proc.wait, 5)
+        if self.temp_dir is not None:
+            self.temp_dir.cleanup()
+            self.temp_dir = None
 
     async def ensure_ready(
         self,
@@ -869,6 +920,8 @@ class TelaServer:
         ):
             return True
         await self.stop()
+        # Reclaim server-owned MP4s even when a running render needs SIGKILL.
+        self.temp_dir = tempfile.TemporaryDirectory(prefix="split-tela-")
         log_fp = self.log_path.open("wb")
         try:
             self.process = subprocess.Popen(
@@ -876,7 +929,7 @@ class TelaServer:
                 stdout=log_fp,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-                env={**os.environ, "TELA_PRELOAD_CODECS": "1"},
+                env={**os.environ, "TMPDIR": self.temp_dir.name, "TELA_PRELOAD_CODECS": "1"},
             )
         finally:
             log_fp.close()
@@ -1031,14 +1084,25 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
             await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
 
-            render_task = asyncio.create_task(asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout)))
+            if ext == "mp4":
+                async def report_progress(percent):
+                    await emit({"type": "event", "event": {"type": "progress", "data": {
+                        "prompt_id": session_id, "node": "1", "value": percent, "max": 100, "unit": "percent",
+                    }}})
+
+                render = _render_video(server.url, payload, local_out, report_progress)
+            else:
+                render = asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout))
+            render_task = asyncio.create_task(render)
             cancelled = False
             deadline = time.monotonic() + gen_timeout
             try:
-                while not render_task.done():
+                while True:
                     if await check_interrupt():
                         cancelled = True
                         await server.stop()
+                        break
+                    if render_task.done():
                         break
                     if time.monotonic() >= deadline:
                         await server.stop()

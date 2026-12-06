@@ -109,6 +109,10 @@ def observe(job, kind, data):
         prev = {"node": node}
     if kind == "progress" and number(data.get("value")) and number(data.get("max")) and 0 <= data["value"] <= data["max"] and data["max"] > 0:
         prev.update(value=data["value"], max=data["max"])
+        if data.get("unit") == "percent" and data["max"] == 100:
+            prev["unit"] = "percent"
+        else:
+            prev.pop("unit", None)
     job["live_progress"] = prev
 
 
