@@ -177,7 +177,14 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
       {canvas&&<>
         {picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
-        <Field label="編集の強さ" hint="0 より大きく 1 以下。小さいほど元の絵を残します"><input type="number" min={0} max={1} step="any" value={denoise} onChange={e=>setDenoise(e.target.value)}/></Field>
+        <Field label="編集の強さ" hint="0 より大きく 1 以下。小さいほど元の絵を残します">
+          <input type="number" min={0} max={1} step="any" value={denoise} onChange={e=>setDenoise(e.target.value)}
+            ref={input=>{
+              if (!input) return;
+              const value = input.valueAsNumber;
+              input.setCustomValidity(value <= 0 || value > 1 ? "編集の強さは 0 より大きく 1 以下で指定してください。" : "");
+            }}/>
+        </Field>
         {mask&&<label><input type="checkbox" checked={facefix} onChange={e=>setFacefix(e.target.checked)}/> FaceFix（マスク領域を拡大して補正）</label>}
       </>}
       <Field label="RefMod" hint="refmods/ 以下の .safetensors を1行に1つ"><textarea rows={2} value={refmods} onChange={e=>setRefmods(e.target.value)}/></Field>
