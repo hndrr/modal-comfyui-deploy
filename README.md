@@ -1,45 +1,109 @@
 # modal-comfyui
 
-Modal 上で ComfyUI を動かすためのリポジトリです。モデル、入力素材、生成結果は Modal Volume に保存します。
+Modal 上で ComfyUI を動かし、Hugging Face のモデルや生成素材を Modal Volume で永続管理するリポジトリです。
 
 ![ComfyUI](docs/assets/2025-09-28-21-11-34.png)
 
 ## 構成の選択
 
-| 構成 | 実行方式 | Modal アプリのデプロイ | ガイド |
+用途に合わせて 2 つの構成を提供しています。
+
+| 構成 | 特徴・向いている用途 | エントリポイント | ガイド |
 | --- | --- | --- | --- |
-| **通常構成** | ComfyUI の画面とワークフローを同じ GPU コンテナで動かします。 | `./scripts/modal.sh deploy comfyapp.py` | [通常構成ガイド](docs/guides/comfyui-modal.md) |
-| **CPU/GPU 分離構成（Split、実験的）** | CPU が画面とジョブ管理を担当し、ワークフローを CPU または GPU の実行ワーカーに割り当てます。ブラウザと MCP クライアントから利用できます。 | `./scripts/modal.sh deploy splitapp.py` | [分離構成ガイド](docs/guides/comfyui-split.md) |
+| **通常構成** | GPU 上で ComfyUI 全体を常時起動。短時間の集中作業や、既存 ComfyUI そのままの挙動・拡張性を求める場合に最適。 | `comfyapp.py` | [通常構成ガイド](docs/guides/comfyui-modal.md) |
+| **CPU/GPU 分離構成 (Split)**<br>*(Experimental)* | UI・ファイル管理は CPU、生成時のみオンデマンドで GPU を起動（アイドル時は自動停止）。コストを抑えたい場合や、**MCP 連携（AI チャットからの画像生成）** を行いたい場合に最適。 | `splitapp.py` | [分離構成ガイド](docs/guides/comfyui-split.md) |
 
-### Split の構成
+---
 
-- **入口** — Cloudflare Worker は Cloudflare Access で認証し、ブラウザからの HTTP・WebSocket 通信を Modal に中継します。MCP クライアントには HTTPS の `/mcp` を公開します。[MCP の経路図](docs/design/split-mcp-routing.md)
-- **実行** — ComfyUI のワークフローは汎用ワーカーで実行します。MiniMax-H3 による生成、FlashVSR+ Turbo と SeedVR2 3B による動画アップスケールには、それぞれ専用の GPU ワーカーがあります。[汎用ワーカーの GPU 選択](docs/guides/split-gpu.md)
-- **保存と配信** — 生成結果とジョブ履歴は Volume に保存します。任意の配信用 CPU アプリを併設すると、生成ワーカーを起動せずに保存済みの結果や履歴を取得できます。[保存データの配信](docs/design/split-media-delivery.md)
+## クイックスタート
+
+agentにセットアップを任せる場合は、[依頼文とセットアップ手順](docs/guides/agent-setup.md)を使ってください。新規導入・既存環境の再構築に対応し、`scripts/setup.sh` で環境準備と対象ごとのデプロイを実行できます。
+
+### 1. 環境準備
+
+```bash
+git clone https://github.com/hndrr/modal-comfyui-deploy.git
+cd modal-comfyui-deploy
+uv sync
+cp .env.example .env
+```
+
+1. Modal CLI でログインします (`uv run modal setup`)。
+2. 必要に応じて `.env` を編集します。Hugging Face のモデル保存を行う場合は、Modal Secret `huggingface-secret` を作成してください。
+3. 複数アカウントを使い分ける場合は、[Modal プロファイルの固定手順](docs/operations/modal-profiles.md)を確認してください。
+
+### 2. デプロイ
+
+選択した構成に応じてデプロイします。
+
+- **通常構成**:
+  ```bash
+  ./scripts/modal.sh serve comfyapp.py   # ローカル開発・検証
+  ./scripts/modal.sh deploy comfyapp.py  # 本番デプロイ
+  ```
+- **CPU/GPU 分離構成 (Split app)**:
+  ```bash
+  ./scripts/modal.sh deploy splitapp.py
+  ```
+
+### 3. 公開とアクセス制御
+
+安全に外部公開するために、Cloudflare Worker と Cloudflare Access を組み合わせた認証中継を推奨しています。
+設定手順は [Cloudflare Access の設定](docs/operations/cloudflare-access.md) を参照してください。
+
+> [!TIP]
+> **ドキュメントのパラメータ表記について**  
+> コマンド例の `<SPLIT_PUBLIC_HOST>` などの山括弧は実環境の値に置き換えます。`HOST` はホスト名のみ、`ORIGIN` はプロトコルを含む URL（例: `https://example.com`、末尾スラッシュなし）を表します。Modal の URL はデプロイ出力からコピーしてください。
+
+---
+
+## 主な機能とツール
+
+### MCP（Model Context Protocol）連携
+CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex などから ComfyUI のワークフローを実行できます。MiniMax-H3 の画像・動画は、ワークフローを組まずに専用ツール `generate_h3` で生成できます。[H3 で短い動画を生成する](docs/mcp/usage.md#minimax-h3-で短い動画を生成する)
+
+- 利用者向け: [Split app の MCP 利用ガイド](docs/mcp/usage.md)
+  - [動画を縦横2倍にアップスケールする](docs/mcp/usage.md#動画を縦横2倍にアップスケールする)
+- 管理者向け: [MCP 設定・運用ガイド](docs/mcp/setup.md)
+- ツール仕様: [MCP ツールリファレンス](docs/mcp/tools.md) / [上流ツール対応表](docs/mcp/upstream.md)
+
+### モデルとストレージの管理
+- **モデルの保存**: Hugging Face から Volume へモデルをダウンロード・永続化（[モデル保存ガイド](docs/guides/preserve-model.md)）
+  - CLI: `preserve_model.py`
+  - Web GUI: `preserve_model.py`
+  - ローカル GUI: `preserve_model_gui.py`
+- **資産管理画面**: モデル・入力・出力ファイルを Web UI から一覧・管理（[資産管理画面ガイド](docs/guides/asset-manager.md)）
+- **Volume 操作ツール**: Volume の複製やファイル移動用スクリプト（[Volume 操作ガイド](docs/guides/volume-tools.md)）
+
+---
 
 ## ドキュメント一覧
 
-| 目的 | ガイド |
-| --- | --- |
-| 環境を準備・公開する | [セットアップとデプロイ](docs/guides/agent-setup.md) · [Modal プロファイル](docs/operations/modal-profiles.md) · [Cloudflare Access の設定](docs/operations/cloudflare-access.md) |
-| MCP を接続して使う | [設定・運用](docs/mcp/setup.md) · [チャットからの利用](docs/mcp/usage.md) · [ツールリファレンス](docs/mcp/tools.md) · [上流ツールとの対応](docs/mcp/upstream.md) |
-| 動画を生成・拡大する | [MiniMax-H3 による動画生成](docs/mcp/usage.md#minimax-h3-で短い動画を生成する) · [動画の2倍アップスケール](docs/mcp/usage.md#動画を縦横2倍にアップスケールする) · [MAGI-2-preview による音声付き動画の生成](docs/guides/magi2.md) |
-| モデルや素材を管理する | [モデルの保存](docs/guides/preserve-model.md) · [資産管理画面](docs/guides/asset-manager.md) · [Volume 操作](docs/guides/volume-tools.md) |
-| Split を拡張・検証する | [任意の拡張ノード](docs/guides/split-integrations.md) · [内部仕様・API・検証手順](docs/guides/split-internals.md) · [テストと CI](tests/README.md) · [既知の不具合](docs/guides/known-issues.md) |
+### 利用・運用ガイド
+- [agent向けセットアップ手順・依頼文](docs/guides/agent-setup.md)
+- [通常構成ガイド](docs/guides/comfyui-modal.md)
+- [CPU/GPU 分離構成ガイド](docs/guides/comfyui-split.md)
+  - [Split 構成の GPU 選択と実測データ](docs/guides/split-gpu.md)
+  - [Split app の任意拡張ノード](docs/guides/split-integrations.md)
+  - [MAGI-2-preview の導入と音声付き動画の生成](docs/guides/magi2.md)
+  - [Split 構成の内部仕様・API・検証手順](docs/guides/split-internals.md)
+- [既知の不具合と注意点](docs/guides/known-issues.md)
+- [Cloudflare Access の設定](docs/operations/cloudflare-access.md)
+- [Modal プロファイルの運用](docs/operations/modal-profiles.md)
+- [テスト・CI ガイド](tests/README.md)
 
 ### 設計・検証記録
-
 <details>
 <summary>設計の経緯やアーキテクチャの検証記録を展開</summary>
 
 | ドキュメント | 内容 |
 | --- | --- |
+| [MCP の経路図](docs/design/split-mcp-routing.md) | 操作ごとの実行先と CPU・GPU を起動する条件 |
+| [メディア配信](docs/design/split-media-delivery.md) | 現在の参照用 CPU による原本の取得・配信 |
 | [メディア配信アダプタ](docs/design/media-delivery-adapter-plan.md) | 生成したファイルの外部配信サービスへの転送と、MCP での配信リンク取得 |
 | [split のストレージ](docs/design/split-storage.md) | 保存先の役割と当時の一度限りの移行方針 |
 | [split の実行環境とストレージ](docs/design/runtime-and-storage.md) | Volume とイメージの使い分け |
 | [Access と Worker](docs/design/cloudflare-access.md) | 認証・WebSocket 中継・迂回経路の遮断 |
-| [Split の外向き通信](docs/design/comfyui-outbound-network.md) | 実行環境ごとの通信制御 |
-| [モデルとワークフローの導入前検査](docs/design/split-malware-checks.md) | 検査の対象と実行場所 |
 | [CPU Memory Snapshots](docs/design/cpu-memory-snapshot.md) | split への組み込みと検証手順 |
 | [アイドル停止計画](docs/design/modal-idle-scale-to-zero.md) | アイドル時の縮退を導入する際の計画 |
 | [Sleep/Wake 構成案](docs/design/modal-power-control.md) | 手動・自動の GPU 操作と分離構成の検討 |
@@ -53,27 +117,65 @@ Modal 上で ComfyUI を動かすためのリポジトリです。モデル、�
 
 ```text
 .
-├── comfyapp.py                   # 通常構成の Modal アプリ
-├── splitapp.py                   # Split の CPU ゲートウェイと実行ワーカーの定義
-├── comfy_split/                  # Split のバックエンド
-│   ├── gateway.py                # ジョブの受付・振り分け・進捗管理
-│   ├── worker.py                 # ComfyUI ワークフローの実行
-│   ├── tela.py                   # MiniMax-H3 専用の生成ワーカー
-│   ├── flashvsr.py / seedvr2.py  # 動画アップスケール用の GPU ワーカー
-│   └── mediaapp.py               # 保存済みメディア・履歴を配信する別の Modal アプリ
-├── worker/                       # Cloudflare Worker（認証・Modal への中継・MCP）
-│   ├── src/                      # リクエストの振り分けと MCP ツール定義
-│   ├── dashboard/                # チャット内の制作画面
-│   └── viewer/                   # 生成結果のビューアー
-├── mcp/                          # Split の MCP 実行スクリプト・素材転送ヘルパー
-├── extensions/                   # ComfyUI に組み込む拡張機能
-├── preserve_model.py             # モデル保存用の Modal アプリ
-├── preserve_model_gui.py         # モデル保存 GUI
-├── web/                          # 資産管理画面（React・Hono）
-├── asset_manager.py / asset_rpc.py  # 資産管理画面からの Volume 操作
-├── scripts/                      # セットアップ・運用・検証
-├── docs/                         # 利用ガイド・運用手順・設計資料
-└── tests/                        # Python の回帰テスト
+├── comfyapp.py                     # 通常構成の Modal アプリ（CPU/GPU 同一コンテナ）
+├── splitapp.py                     # CPU/GPU 分離構成の Modal アプリ（オンデマンド GPU）
+├── preserve_model.py               # モデル保存処理と Modal 上の Web GUI
+├── preserve_model_gui.py           # ローカル環境のモデル保存 GUI
+├── asset_manager.py                # Modal Volume 操作ツール
+├── asset_rpc.py                    # 資産管理画面と Python バックエンド間の RPC
+│
+├── comfy_split/                    # split 構成のバックエンド実装
+│   ├── mediaapp.py                 # 保存済みメディア配信専用 CPU アプリ
+│   ├── media_delivery.py           # 完了したジョブの出力を外部配信サービスへ転送
+│   ├── split_guis.py               # /models・/assets 用 Web GUI
+│   ├── gateway.py                  # HTTP/WebSocket 受付とリクエスト中継
+│   ├── modal_proxy.py              # ASGI パス再エンコードと認証付きプロキシ
+│   ├── worker.py                   # ComfyUI ワークフローの実行処理
+│   ├── tela.py                     # MiniMax-H3 の入力検証・専用 GPU ワーカー・出力保存
+│   ├── flashvsr.py / seedvr2.py    # 動画アップスケール専用の GPU ワーカー
+│   ├── runtime.py / startup.py     # コンテナライフサイクルと初期化画面制御
+│   ├── cpu_snapshot.py             # CPU Memory Snapshot による復元
+│   ├── storage.py / state.py       # Volume ストレージ・ジョブ状態台帳の管理
+│   └── node_packs.py / extensions.py # ノードパック自動更新と拡張機能の配布
+│
+├── extensions/                     # 同梱の ComfyUI 拡張機能
+│   ├── ComfyUI-Modal-Bridge/       # CPU 生成ガードとジョブ整形（split 構成に必須）
+│   └── ComfyUI-Modal-Control/      # GPU 稼働状態表示とモード切替用 UI パネル
+│
+├── web/                            # 資産管理画面（Volume ファイルブラウザ）
+│   ├── src/                        # React フロントエンド
+│   └── server/                     # Hono バックエンドサーバー
+│
+├── worker/                         # Cloudflare Worker（認証・中継・MCP 入口）
+│   ├── src/                        # Access 認証・WebSocket 中継・MCP ハンドラー
+│   ├── dashboard/                  # ワークフロー編集・ジョブ履歴・H3 生成条件の表示
+│   ├── viewer/                     # チャット内で生成結果を表示するビューアー
+│   ├── tests/                      # Worker の自動テストスイート
+│   └── wrangler.jsonc              # Cloudflare Worker 設定ファイル
+│
+├── mcp/                            # MCP（Model Context Protocol）連携パッケージ
+│   ├── remote-call.mjs             # MCP リモート呼び出しスクリプト
+│   ├── upload.mjs                  # 非対話環境向け素材アップロードヘルパー
+│   └── surface.json                # 上流ツール対応定義
+│
+├── scripts/                        # 運用・検証・ユーティリティスクリプト
+│   ├── modal.sh                    # プロファイル切り替え対応の Modal CLI ラッパー
+│   ├── test_standalone.py          # Python 単体テスト共通ランナー
+│   ├── prepare_models.py           # モデル一括ダウンロードスクリプト
+│   ├── move_volume_file.py         # Volume 間ファイル移動スクリプト
+│   └── verify_*.py                 # コンテナ内 API・アイドル・Bridge スモークテスト
+│
+├── docs/                           # 各種ドキュメント
+│   ├── guides/                     # 各構成・機能の利用ガイド
+│   ├── operations/                 # Cloudflare Access・Modal プロファイル運用
+│   ├── mcp/                        # MCP 利用・設定・ツール仕様
+│   └── design/                     # アーキテクチャ設計資料・技術検証記録
+│
+└── tests/                          # Python テストスイート
+    ├── standard/                   # 通常構成の回帰テスト
+    ├── split/                      # 分離構成（Gateway/Worker/Snapshot等）のテスト
+    ├── assets/                     # 資産管理・RPC のテスト
+    └── models/                     # モデル準備・保存処理のテスト
 ```
 
 ---
