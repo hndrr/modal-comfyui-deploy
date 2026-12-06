@@ -237,7 +237,8 @@ class TelaValidationTests(unittest.TestCase):
                 )
                 cmd = tela.build_serve_command(spec)
                 self.assertEqual(cmd[cmd.index("--preset") + 1], "viggle-remake")
-                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], preset + "_pruned_int8_convrot.safetensors")
+                checkpoint = Path(tela.MOUNTS["models"]) / "diffusion_models" / (preset + "_pruned_int8_convrot.safetensors")
+                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], str(checkpoint))
                 payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
                 self.assertEqual(payload["refs"], [str(self.inputs / "guide.mp4") + ":0.28mp",
                                                    str(self.inputs / "ref.png"), str(self.inputs / "ref2.jpg")])
@@ -251,6 +252,64 @@ class TelaValidationTests(unittest.TestCase):
                     self.assertNotIn("pins", payload)
                     self.assertEqual(payload["keyframe_until"], 0.9)
                 self.assertEqual(tela.normalize_request(spec)[0], spec)  # Saved-job replay.
+
+    def test_remake_accepts_visual_refmod_in_place_of_image(self):
+        request = {"mode": "ref2va", "preset": "viggle_remake_swap", "prompt": "ok",
+                   "refs": ["guide.mp4"], "refmods": ["character.safetensors"]}
+        path = self.models / "refmods" / "character.safetensors"
+        path.parent.mkdir()
+        for tensor, shape, visual in (("latent", [1, 2, 1, 1, 1], True), ("ref_1", [1, 2, 3, 1, 1], True),
+                                      ("latent", [1, 2, 3, 4], False)):
+            with self.subTest(tensor=tensor, shape=shape):
+                header = json.dumps({tensor: {"shape": shape}}).encode()
+                path.write_bytes(len(header).to_bytes(8, "little") + header)
+                if visual:
+                    spec, _, _ = tela.validate_request(request, models_root=self.models, input_root=self.inputs)
+                    self.assertEqual(tela.normalize_request(spec)[0], spec)
+                else:
+                    with self.assertRaisesRegex(ValueError, "visual RefMod"):
+                        tela.validate_request(request, models_root=self.models, input_root=self.inputs)
+        for invalid in ({"refs": []}, {"pins": [0]}):
+            with self.assertRaises(ValueError):
+                tela.normalize_request({**request, **invalid})
+
+    def test_compact_text_encoders_and_gpu_selection(self):
+        request = {"mode": "image", "prompt": "ok"}
+        original = tela.normalize_request(request)[0]
+        self.assertIn("text=int8", tela.build_serve_command(original))
+        for precision, encoder in (("w4a8", tela.W4A8_TEXT_ENCODER),
+                                   ("nvfp4", tela.NVFP4_TEXT_ENCODERS[0]),
+                                   ("nvfp4a8", tela.NVFP4_TEXT_ENCODERS[1])):
+            with self.subTest(precision=precision):
+                raw = {**request, "quant": {"text": precision}}
+                if precision == "w4a8":
+                    raw["gpu"] = "L40S"
+                else:
+                    with self.assertRaises(ValueError):
+                        tela.normalize_request({**raw, "gpu": "L40S"})
+                with self.assertRaisesRegex(ValueError, "text_encoder"):
+                    tela.validate_request(raw, models_root=self.models, input_root=self.inputs)
+                path = self.models / "text_encoders" / encoder
+                path.touch()
+                spec, gpu, _ = tela.validate_request(raw, models_root=self.models, input_root=self.inputs)
+                self.assertEqual(gpu, raw.get("gpu", "RTX-PRO-6000"))
+                self.assertIn("text=" + precision, tela.build_serve_command(spec))
+                path.unlink()
+
+    def test_render_pacing_and_window_blend_are_per_job(self):
+        request = {"mode": "fl2va", "prompt": "ok", "frames": 124, "window_frames": 56}
+        plain = tela.normalize_request(request)[0]
+        for blend in ("warmup", "warmup:2:5", "warmup:auto:22", "pin:full"):
+            with self.subTest(blend=blend):
+                spec, _, _ = tela.normalize_request({**request, "window_blend": blend, "gpu_limit": 80})
+                self.assertEqual(tela.normalize_request(spec)[0], spec)
+                self.assertEqual(tela.build_serve_command(spec), tela.build_serve_command(plain))
+                payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
+                self.assertEqual((payload["window_blend"], payload["gpu_limit"]), (blend, 80))
+        for invalid in ({"gpu_limit": 9}, {"gpu_limit": 101}, {"gpu_limit": True}, {"window_blend": "warmup:0"},
+                        {"window_blend": "warmup:2:4"}, {"window_blend": "pin:bad"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                tela.normalize_request({**request, **invalid})
 
     def test_remake_validates_guide_images_and_keyframes(self):
         request = {"mode": "ref2va", "preset": "viggle_remake_swap", "prompt": "ok",

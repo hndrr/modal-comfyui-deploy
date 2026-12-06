@@ -90,6 +90,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
   const [size,setSize]=useState("832x480"),[frames,setFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<string[]>([""]);
+  const [gpuLimit,setGpuLimit]=useState("");
+  const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
   const [pins,setPins]=useState(""),[until,setUntil]=useState("");
   const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("");
   const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState("");
@@ -106,7 +108,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",number(frames));set("seed",number(seed));
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
-    if(mode!=="image")set("audio",audio);
+    set("gpu_limit",number(gpuLimit));
+    if(mode!=="image"){
+      set("audio",audio);set("window_frames",number(windowFrames));set("window_blend",windowBlend.trim());
+    }
     if(mode==="fl2va"){set("first_frame",first);set("last_frame",last)}
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
@@ -184,7 +189,12 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="shift" hint="例: 6/3"><input value={shift} onChange={e=>setShift(e.target.value)}/></Field>
       <Field label="quant.dit"><select value={dit} onChange={e=>setDit(e.target.value)}><option value="">既定</option>{H3_QUANT_DIT.map(v=><option key={v}>{v}</option>)}</select></Field>
       {mode!=="image"&&<Field label="quant.vae_video_dec" hint="int4 は L40S で実行"><select value={vae} onChange={e=>setVae(e.target.value)}><option value="">既定</option>{H3_QUANT_VAE_VIDEO_DEC.map(v=><option key={v}>{v}</option>)}</select></Field>}
-      <Field label="quant.text"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
+      <Field label="GPU 稼働率の目安（%）" hint="10〜100。低くすると生成に時間がかかります"><input type="number" min={10} max={100} placeholder="100" value={gpuLimit} onChange={e=>setGpuLimit(e.target.value)}/></Field>
+      {mode!=="image"&&<>
+        <Field label="ウィンドウのフレーム数"><input type="number" min={22} max={362} value={windowFrames} onChange={e=>setWindowFrames(e.target.value)}/></Field>
+        <Field label="ウィンドウの合成方法" hint="例: warmup:2:5。各区間を2ステップずつ生成し、5フレームを引き継ぎます"><input value={windowBlend} onChange={e=>setWindowBlend(e.target.value)}/></Field>
+      </>}
+      <Field label="quant.text" hint="既定は int8。nvfp4 と nvfp4a8 は RTX-PRO-6000 専用"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
       <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors"><input value={checkpoint} onChange={e=>setCheckpoint(e.target.value)}/></Field>
     </div></details>
     <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"生成する"}</button></div>

@@ -77,7 +77,7 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 `generate_h3` に `mode: "ref2va"` を指定し、人物の差し替えには `viggle_remake_swap`、動画の編集には `viggle_remake_edit` を選びます。H3 の共通モデルに加えて、使うプリセットに対応する `viggle_remake_swap_pruned_int8_convrot.safetensors` または `viggle_remake_edit_pruned_int8_convrot.safetensors` をモデル Volume の `diffusion_models/` に配置します。[Tela 公式のモデル配置手順](https://github.com/sfumato-ai/tela/blob/v0.4.23/docs/cli.md)
 
-次は、元動画の人物を参照画像の人物に差し替えるリクエスト例です。`refs` にはアップロード済みのガイド動画1本と参照画像1枚以上を渡します。ガイドには出力する `frames` 分の長さが必要です（24 fps 換算）。
+次は、元動画の人物を参照画像の人物に差し替えるリクエスト例です。この例では `refs` にアップロード済みのガイド動画1本と参照画像1枚以上を渡します。ガイドには出力する `frames` 分の長さが必要です（24 fps 換算）。
 
 ```json
 {
@@ -145,7 +145,15 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 }
 ```
 
-同じ RefMod は、`canvas` と `mask` を指定した動画編集でも使えます。Viggle Remake のプリセットでは、RefMod を併用する場合も、`refs` にガイド動画1本と参照画像1枚以上を指定してください。
+同じ RefMod は、`canvas` と `mask` を指定した動画編集でも使えます。Viggle Remake では、画像または動画を収めた RefMod を参照画像の代わりに使えます。たとえば次の依頼では、ガイド動画の人物を保存済みの人物に差し替えます。`pins` でフレームを固定する場合は、対応する参照画像を `refs` に渡してください。
+
+```json
+{"mode":"ref2va","preset":"viggle_remake_swap","prompt":"Replace the dancer with the reference character","refs":["dance.mp4"],"refmods":["character.safetensors"],"request_id":"remake-character-1"}
+```
+
+長い動画で区間の継ぎ目が目立つときは、たとえば `frames: 124`、`window_frames: 56`、`window_blend: "warmup:2:5"` を指定すると、各区間を順番に2ステップ生成し、5フレームを引き継いでから全体を仕上げます。`gpu_limit: 80` は生成中の GPU の稼働時間の割合を調整します。10〜100 の整数で指定でき、既定は 100 です。値を下げると生成時間が延びることがあります。
+
+テキストエンコーダーの既定は従来どおり `int8` です。`quant.text` に `w4a8` を指定する場合は、モデル Volume の `text_encoders/` に `qwen3vl_32b_minimax_h3_int4.safetensors` を用意します。RTX-PRO-6000 では `nvfp4`・`nvfp4a8` も使えます。対応する重みは `qwen3vl_32b_minimax_h3_nvfp4.safetensors` または `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` です。
 
 ## 動画を縦横2倍にアップスケールする
 

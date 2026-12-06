@@ -394,13 +394,14 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
     return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:5,gpu:'RTX-PRO-6000',gpu_reason:'tela',backend:'tela'});
   };
   const args={request_id:'h3-req-1',mode:'ref2va',preset:'viggle_remake_edit',prompt:'edit the background',
-    refs:['guide.mp4','ref.png'],pins:[12],keyframe_until:0,frames:73,quant:{vae_video_dec:'int8:bf16'}};
+    refs:['guide.mp4','ref.png'],pins:[12],keyframe_until:0,frames:73,window_frames:39,window_blend:'warmup:2:5',gpu_limit:80,quant:{vae_video_dec:'int8:bf16',text:'w4a8'}};
   async function submit(args) {
     const request=new Request('https://test.example/mcp',{method:'POST',headers:{
       'content-type':'application/json',accept:'application/json, text/event-stream'},
       body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_h3',arguments:args}})});
     return (await (await remoteMcp(request,send,'https://test.example')).json()).result;
   }
+  assert.ok((await submit({...args,gpu_limit:9})).isError);
   const r = await submit(args);
   assert.ok(!r.isError);
   assert.equal(sent.path,'/_remote_mcp/h3');

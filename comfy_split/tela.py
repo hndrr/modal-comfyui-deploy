@@ -29,10 +29,10 @@ from comfy_split.storage import (
     published_path,
 )
 
-TELA_VERSION = "v0.4.28"
+TELA_VERSION = "v0.4.35"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
-TELA_SHA256 = "cddd313b6c6edc2de7f5cea3bb16cde48e86bf8eb690c0c5cc077e21cc7b5e6d"
+TELA_SHA256 = "24e6b69256bb361b66c397bbcf220d227487b51b1e8d1e484421dcf2c8c659c3"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -47,6 +47,8 @@ DEFAULT_CHECKPOINTS = {
     "image": "minimax_h3_image_pruned_int8_convrot.safetensors",
 }
 REQUIRED_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_int8_convrot.safetensors"
+W4A8_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_int4.safetensors"
+NVFP4_TEXT_ENCODERS = ("qwen3vl_32b_minimax_h3_nvfp4.safetensors", "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
 VIDEO_VAE_FP16 = "minimax_h3_video_vae_fp16.safetensors"
 VIDEO_VAE_INT8 = "minimax_h3_video_vae_int8_convrot.safetensors"
 AUDIO_VAE_FP32 = "minimax_h3_audio_vae_fp32.safetensors"
@@ -105,10 +107,14 @@ DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
 ADA_ONLY_DIT_QUANTS = frozenset({"w4a4"})
 VAE_DEC_QUANTS = ("int8", "int4", "int8:bf16")
-TEXT_QUANTS = ("int8", "int4")
+TEXT_QUANTS = ("int8", "int4", "w4a8", "nvfp4", "nvfp4a8")
 STEP_CACHES = ("off", "reuse", "tea", "taylor")
 CUDA_GRAPHS = ("off", "on", "auto")
-WINDOW_BLENDS = ("auto", "average", "pin")
+_CARRY_FRAMES = r"(?:auto|[5-9]|[1-9][0-9]{1,8})"
+_WINDOW_BLEND_RE = re.compile(
+    rf"auto|average|pin(?::(?:full|{_CARRY_FRAMES}))?"
+    rf"|warmup(?::(?:auto|[1-9][0-9]{{0,8}})(?::{_CARRY_FRAMES})?)?"
+)
 WINDOW_ROPES = ("local", "global")
 MAX_VIDEO_FRAMES = 719  # 17 * 42 + 5 (largest 17k + 5 <= 720)
 TELA_NODE_TYPE = "TelaMiniMaxH3"
@@ -128,8 +134,8 @@ def deployed_workers(app_name):
 
 
 def _requires_blackwell(spec: dict) -> bool:
-    dit_quant = (spec.get("quant") or {}).get("dit")
-    if dit_quant in BLACKWELL_ONLY_QUANTS:
+    quant = spec.get("quant") or {}
+    if quant.get("dit") in BLACKWELL_ONLY_QUANTS or quant.get("text") in BLACKWELL_ONLY_QUANTS:
         return True
     checkpoint = str(spec.get("checkpoint", "")).lower()
     return "nvfp4" in checkpoint
@@ -258,7 +264,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "quant", "sampler", "steps", "knots", "cfg", "shift",
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
         "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
-        "cuda_graph", "gpu",
+        "cuda_graph", "gpu", "gpu_limit",
     }
     unknown = sorted(set(raw) - allowed_fields)
     if unknown:
@@ -367,8 +373,6 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if (first_frame or last_frame) and refs:
         raise ValueError("first_frame/last_frame cannot be combined with refs")
     image_ref_count = len(refs) - video_ref_count - audio_ref_count
-    if is_remake and (not video_ref_count or not image_ref_count):
-        raise ValueError("Viggle Remake requires a guide video and at least one reference image in refs")
 
     canvas = raw.get("canvas")
     if canvas is not None:
@@ -415,6 +419,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if type(copies) is not int or not 1 <= copies <= 10:
             raise ValueError(f"refmods[{idx}].copies must be an integer in 1..10")
         refmods.append({"name": name, "strength": strength, "copies": copies})
+    if is_remake and (not video_ref_count or not (image_ref_count or refmods)):
+        raise ValueError("Viggle Remake requires a guide video and at least one reference image or visual RefMod")
 
     size = raw.get("size")
     width = raw.get("width")
@@ -549,8 +555,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if window_overlap is not None and (type(window_overlap) is not int or not 5 <= window_overlap <= 120):
         raise ValueError("window_overlap must be an integer in 5..120")
     window_blend = raw.get("window_blend")
-    if window_blend is not None and window_blend not in WINDOW_BLENDS:
-        raise ValueError(f"window_blend must be one of: {', '.join(WINDOW_BLENDS)}")
+    if window_blend is not None and (not isinstance(window_blend, str) or not _WINDOW_BLEND_RE.fullmatch(window_blend)):
+        raise ValueError("window_blend must be auto, average, pin[:carry] or warmup[:steps[:carry]] (steps >= 1, carry >= 5)")
+    gpu_limit = raw.get("gpu_limit")
+    if gpu_limit is not None and (type(gpu_limit) is not int or not 10 <= gpu_limit <= 100):
+        raise ValueError("gpu_limit must be an integer in 10..100")
     window_rope = raw.get("window_rope")
     if window_rope is not None and window_rope not in WINDOW_ROPES:
         raise ValueError(f"window_rope must be one of: {', '.join(WINDOW_ROPES)}")
@@ -599,6 +608,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         ("step_cache_thresh", step_cache_thresh),
         ("dwd_adapter", dwd_adapter),
         ("cuda_graph", cuda_graph),
+        ("gpu_limit", gpu_limit),
         ("window_frames", window_frames),
         ("window_overlap", window_overlap),
         ("window_blend", window_blend),
@@ -639,16 +649,25 @@ def normalize_request(raw) -> tuple[dict, str, str]:
 def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
     """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
     require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
-    require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
+    precision = (spec.get("quant") or {}).get("text")
+    encoders = (REQUIRED_TEXT_ENCODER,)
+    if precision in BLACKWELL_ONLY_QUANTS:
+        encoders = NVFP4_TEXT_ENCODERS
+    elif precision == "w4a8":
+        encoders = (W4A8_TEXT_ENCODER,)
+    _require_any_existing_file(models_root / "text_encoders", encoders, "text_encoder")
     for idx, lora in enumerate(spec.get("loras") or ()):
         require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
-    for idx, item in enumerate(spec.get("refmods", ())):
-        require_existing_file(models_root / "refmods", item["name"], f"refmods[{idx}].name")
+    refmods = [require_existing_file(models_root / "refmods", item["name"], f"refmods[{idx}].name")
+               for idx, item in enumerate(spec.get("refmods", ()))]
     if spec.get("dwd_adapter"):
         require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
     vae_root = models_root / "vae"
     refs = spec.get("refs") or ()
     has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
+    if PRESETS.get(spec.get("preset"), {}).get("tela_preset") == "viggle-remake" and not has_image_ref:
+        if not any(_has_visual_refmod(path) for path in refmods):
+            raise ValueError("Viggle Remake requires a reference image or a visual RefMod; audio alone cannot supply it")
     has_video_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in VIDEO_EXTS for ref in refs)
     if (spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
             or has_image_ref or (has_video_ref and spec["mode"] != "image")):
@@ -672,6 +691,22 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
 
 
+def _has_visual_refmod(path: Path) -> bool:
+    # Visual latents are rank 5, audio rank 4. v5 bundles store each latent in ref_N.
+    with path.open("rb") as stream:
+        size = int.from_bytes(stream.read(8), "little")
+        if not 0 < size <= min(path.stat().st_size - 8, 100_000_000):
+            raise ValueError(f"Invalid RefMod header: {path.name}")
+        header = json.loads(stream.read(size))
+    if not isinstance(header, dict):
+        raise ValueError(f"Invalid RefMod header: {path.name}")
+    return any(
+        (name == "latent" or re.fullmatch(r"ref_[0-9]+", name)) and isinstance(tensor, dict)
+        and isinstance(tensor.get("shape"), list) and len(tensor["shape"]) == 5
+        for name, tensor in header.items()
+    )
+
+
 def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict, str, str]:
     """Normalize a generate_h3 request and verify referenced files exist."""
     spec, selected_gpu, reason = normalize_request(raw)
@@ -681,7 +716,9 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
 
 def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[str]:
     """Build deterministic `tela serve` flags for the server-level model configuration."""
-    cmd = ["tela", "serve", "--listen", listen, "--checkpoint", spec["checkpoint"]]
+    models = Path(MOUNTS["models"])
+    cmd = ["tela", "serve", "--listen", listen, "--models", str(models),
+           "--checkpoint", str(models / "diffusion_models" / spec["checkpoint"])]
     if native_preset := PRESETS.get(spec.get("preset"), {}).get("tela_preset"):
         cmd.extend(["--preset", native_preset])
     quant = spec.get("quant") or {}
@@ -689,18 +726,18 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
         cmd.extend(["--quant", f"dit={quant['dit']}"])
     if quant.get("vae_video_dec"):
         cmd.extend(["--quant", f"vae-video-dec={quant['vae_video_dec']}"])
-    if quant.get("text"):
-        cmd.extend(["--quant", f"text={quant['text']}"])
+    # Retain the existing encoder for saved jobs when other weights share the Volume.
+    cmd.extend(["--quant", f"text={quant.get('text', 'int8')}"])
     cmd.extend(["--lora", "none"])
     for lora in spec.get("loras") or ():
-        lora_spec = f"{lora['name']}:{lora.get('strength', 1.0):g}"
+        lora_spec = f"{models / 'loras' / lora['name']}:{lora.get('strength', 1.0):g}"
         if lora.get("mode"):
             lora_spec += f":{lora['mode']}"
         cmd.extend(["--lora", lora_spec])
     if spec["mode"] == "image":
         cmd.extend(["--image-vae", "auto"])
     if spec.get("dwd_adapter"):
-        cmd.extend(["--dwd-adapter", spec["dwd_adapter"]])
+        cmd.extend(["--dwd-adapter", str(models / "loras" / spec["dwd_adapter"])])
     if spec.get("sampler"):
         cmd.extend(["--sampler", spec["sampler"]])
     if spec.get("steps") is not None:
@@ -791,6 +828,8 @@ def build_render_payload(
         payload["window_blend"] = spec["window_blend"]
     if spec.get("window_rope"):
         payload["window_rope"] = spec["window_rope"]
+    if spec.get("gpu_limit") is not None:
+        payload["gpu_limit"] = spec["gpu_limit"]
     return payload
 
 
