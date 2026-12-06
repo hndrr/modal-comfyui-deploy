@@ -12,7 +12,7 @@ from comfy_split import model_provenance
 from comfy_split.storage import catalog_revision
 
 CATEGORIES = frozenset(
-    "checkpoints diffusion_models loras text_encoders audio_encoders clip clip_vision controlnet vae embeddings latent_upscale_models upscale_models detection".split()
+    "checkpoints diffusion_models loras refmods text_encoders audio_encoders clip clip_vision controlnet vae embeddings latent_upscale_models upscale_models detection".split()
 )
 WEIGHTS = {".safetensors", ".gguf", ".onnx", ".bin", ".pt", ".pth", ".ckpt"}
 

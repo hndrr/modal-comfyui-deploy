@@ -395,10 +395,13 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   };
   const args={request_id:'h3-req-1',mode:'ref2va',preset:'viggle_remake_edit',prompt:'edit the background',
     refs:['guide.mp4','ref.png'],pins:[12],keyframe_until:0,frames:73,quant:{vae_video_dec:'int8:bf16'}};
-  const request=new Request('https://test.example/mcp',{method:'POST',headers:{
-    'content-type':'application/json',accept:'application/json, text/event-stream'},
-    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_h3',arguments:args}})});
-  const {result:r}=await (await remoteMcp(request,send,'https://test.example')).json();
+  async function submit(args) {
+    const request=new Request('https://test.example/mcp',{method:'POST',headers:{
+      'content-type':'application/json',accept:'application/json, text/event-stream'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_h3',arguments:args}})});
+    return (await (await remoteMcp(request,send,'https://test.example')).json()).result;
+  }
+  const r = await submit(args);
   assert.ok(!r.isError);
   assert.equal(sent.path,'/_remote_mcp/h3');
   assert.equal(sent.headers['X-Split-Remote-Tool'],'1');
@@ -408,6 +411,14 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   const out=JSON.parse(r.content[0].text);
   assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
   assert.equal(out.backend,'tela');
+  const edit = {request_id:'h3-canvas',mode:'image',prompt:'Restore the portrait',canvas:'portrait.png',
+    mask:{filename:'face.png',invert:false,grow:4,feather:8},denoise:0.6,diff_diffusion:'auto',facefix:true,
+    refmods:[{name:'portrait.safetensors',strength:0.75,copies:2}]};
+  const edited = await submit(edit);
+  assert.ok(!edited.isError);
+  const {request_id:editId,...editPayload} = edit;
+  assert.deepEqual(sent.body,editPayload);
+  assert.equal(sent.headers['Idempotency-Key'],'remote-mcp:'+editId);
   const rejected=await callSplit(async p=>p==='/split/startup'?Response.json({ready:true}):Response.json({error:'NVFP4 requires RTX-PRO-6000'},{status:409}),
     'generate_h3',{request_id:'h3-req-2',mode:'fl2va',prompt:'hi',gpu:'L40S'});
   assert.equal(rejected.isError,true);

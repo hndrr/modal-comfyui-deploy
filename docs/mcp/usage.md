@@ -94,6 +94,43 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 動画 VAE の復号は `quant.vae_video_dec` で選べます。`int8` が既定で、`int8:bf16` は INT8 の重みと BF16 Attention を使います。`int4` を選ぶと L40S で実行します。
 
+### H3 でマスクした部分を描き直す
+
+「ポートレートの顔だけを描き直して」と依頼できます。元画像と、編集する部分を白、残す部分を黒に塗ったマスクを `upload_media` で保存します。それぞれの入力名を `generate_h3` の `canvas` と `mask` に指定します。`facefix` を有効にすると、マスクを囲む領域を拡大して描画し、元の画面に合成します。
+
+```json
+{
+  "request_id": "portrait-edit-01",
+  "mode": "image",
+  "preset": "image_pdd6",
+  "prompt": "Restore the details of the face in the same soft light.",
+  "canvas": "portrait.png",
+  "mask": {"filename": "face-mask.png", "feather": 6},
+  "denoise": 0.65,
+  "facefix": true
+}
+```
+
+`denoise` は 0 より大きく 1 以下で、小さいほど元の絵を残します。マスクにはファイル名だけでも指定でき、境界をぼかす `feather` と白い領域を広げる `grow` はピクセル単位です。`invert: true` で白黒を反転します。濃淡のあるマスクでは `diff_diffusion`（`auto` / `on` / `off`）を選べます。
+
+動画を編集する場合は、たとえば `mode: "fl2va"`、`canvas: "scene.mp4"`、`frames: 22` を指定します。動画は指定フレーム数以上の長さが必要です。固定のマスク画像も、動きに合わせたマスク動画も使えます。
+
+### H3 の生成で同じ参照素材を使い回す
+
+画像・動画・音声をあらかじめエンコードした H3 RefMod（v1〜v5 の `.safetensors`）を、モデル Volume の `refmods/` に置きます。Hugging Face から取り込む場合は `add_model` の `category: "refmods"` を使えます。`generate_h3` に次の引数を渡すと、同じ参照素材を複数のジョブで使えます。マスク編集との併用もできます。
+
+```json
+{
+  "request_id": "refmod-scene-01",
+  "mode": "ref2va",
+  "prompt": "The reference character walks through a sunlit market.",
+  "frames": 73,
+  "refmods": [{"name": "character.safetensors", "strength": 0.75}]
+}
+```
+
+`refmods` の名前は `refmods/` からの相対パスです。ファイル名だけを渡すと `strength` と `copies` はともに 1 になります。参照の強さは 0〜1、同じ参照を繰り返す回数は 1〜10 で指定できます。
+
 ## 動画を縦横2倍にアップスケールする
 
 「さっき H3 で作った動画を、音声を保って2倍にして」と依頼できます。H3 の出力は `upscale_video` に元ジョブの `source_prompt_id` を渡します。出力が複数あれば `list_outputs` の対象行の `index` を `output_index` に指定します（既定は 0）。手元の動画は `upload_media` で保存し、返った入力名を `filename` に渡します。

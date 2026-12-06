@@ -91,10 +91,15 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<string[]>([""]);
   const [pins,setPins]=useState(""),[until,setUntil]=useState("");
+  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("");
+  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState("");
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState(""),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
-  function changeMode(next:Mode){setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("")}
+  function changeMode(next:Mode){
+    setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("");
+    setCanvas("");setMask("");setDenoise("");setFacefix(false);
+  }
   function build(){
     const args:Record<string,unknown>={mode,prompt};
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
@@ -103,6 +108,12 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
     if(mode!=="image")set("audio",audio);
     if(mode==="fl2va"){set("first_frame",first);set("last_frame",last)}
+    if(canvas){
+      args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
+      if(mask&&facefix)args.facefix=true;
+    }
+    const refmodFiles=refmods.split("\n").map(name=>name.trim()).filter(Boolean);
+    if(refmodFiles.length)args.refmods=refmodFiles;
     if(mode==="ref2va"){
       const files=refs.filter(Boolean);if(files.length)args.refs=files;
       const list=pins.split(/[\s,]+/).filter(Boolean).map(Number);if(list.length)args.pins=list;
@@ -125,7 +136,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
-    <InputPicker label={label} value={value} onChange={onChange} inputs={accept==="image/*"?inputs.filter(i=>!i.kind||i.kind==="image"):inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
+    <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
   return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>H3 で生成（Tela）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
@@ -157,6 +168,15 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="GPU"><select value={gpu} onChange={e=>setGpu(e.target.value)}>{H3_GPUS.map(v=><option key={v}>{v}</option>)}</select></Field>
     </div>
     <datalist id="h3-frames">{[22,39,73,124,175,226].map(v=><option key={v} value={v}/>)}</datalist>
+    <details key={mode}><summary>マスク編集・RefMod</summary><div className="form-grid" style={TOP}>
+      {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
+      {canvas&&<>
+        {picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
+        <Field label="編集の強さ" hint="0 より大きく 1 以下。小さいほど元の絵を残します"><input type="number" min={0} max={1} step="any" value={denoise} onChange={e=>setDenoise(e.target.value)}/></Field>
+        {mask&&<label><input type="checkbox" checked={facefix} onChange={e=>setFacefix(e.target.checked)}/> FaceFix（マスク領域を拡大して補正）</label>}
+      </>}
+      <Field label="RefMod" hint="refmods/ 以下の .safetensors を1行に1つ"><textarea rows={2} value={refmods} onChange={e=>setRefmods(e.target.value)}/></Field>
+    </div></details>
     <details><summary>詳細設定</summary><div className="form-grid" style={TOP}>
       <Field label="steps"><input type="number" min={1} max={100} value={steps} onChange={e=>setSteps(e.target.value)}/></Field>
       <Field label="cfg"><input type="number" min={1} max={20} step={0.1} value={cfg} onChange={e=>setCfg(e.target.value)}/></Field>

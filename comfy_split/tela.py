@@ -28,10 +28,10 @@ from comfy_split.storage import (
     published_path,
 )
 
-TELA_VERSION = "v0.4.23"
+TELA_VERSION = "v0.4.27"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
-TELA_SHA256 = "f3225ccf5381a0532cd5f46431b88869b7f533eb7321ff29be1bb11d6c762fbf"
+TELA_SHA256 = "c84c9c07ee1d1d702994b6fbab223c5682028f2896cdd6f824b9bbc5792f2caf"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -251,6 +251,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     allowed_fields = {
         "mode", "preset", "prompt", "prompt_neg", "checkpoint", "loras",
         "first_frame", "last_frame", "refs", "pins", "keyframe_until",
+        "canvas", "mask", "denoise", "diff_diffusion", "facefix", "refmods",
         "size", "width", "height", "frames", "seed", "audio",
         "output_format", "crf",
         "quant", "sampler", "steps", "knots", "cfg", "shift",
@@ -367,6 +368,52 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     image_ref_count = len(refs) - video_ref_count - audio_ref_count
     if is_remake and (not video_ref_count or not image_ref_count):
         raise ValueError("Viggle Remake requires a guide video and at least one reference image in refs")
+
+    canvas = raw.get("canvas")
+    if canvas is not None:
+        canvas_exts = IMAGE_EXTS | VIDEO_EXTS if mode == "image" else VIDEO_EXTS
+        canvas = validate_relpath(canvas, "canvas", exts=canvas_exts)
+    mask = raw.get("mask")
+    if mask is not None:
+        if not canvas:
+            raise ValueError("mask requires a canvas")
+        if isinstance(mask, str):
+            mask = {"filename": mask}
+        if not isinstance(mask, dict) or set(mask) - {"filename", "invert", "grow", "feather"}:
+            raise ValueError("mask must be a filename or an object with filename and optional invert, grow, feather")
+        mask = {**mask, "filename": validate_relpath(mask.get("filename"), "mask.filename", exts=IMAGE_EXTS | VIDEO_EXTS)}
+        if "invert" in mask and type(mask["invert"]) is not bool:
+            raise ValueError("mask.invert must be a boolean")
+        for key in ("grow", "feather"):
+            if key in mask and (type(mask[key]) is not int or not 0 <= mask[key] <= 256):
+                raise ValueError(f"mask.{key} must be an integer in 0..256 pixels")
+    denoise = raw.get("denoise")
+    if denoise is not None and (not canvas or type(denoise) not in (int, float) or not 0 < denoise <= 1):
+        raise ValueError("denoise requires a canvas and a number in (0, 1]")
+    diff_diffusion = raw.get("diff_diffusion")
+    if diff_diffusion is not None and (not mask or diff_diffusion not in ("auto", "on", "off")):
+        raise ValueError("diff_diffusion requires a mask and must be auto, on, or off")
+    facefix = raw.get("facefix")
+    if facefix is not None and (type(facefix) is not bool or (facefix and not mask)):
+        raise ValueError("facefix must be a boolean and requires a mask when enabled")
+
+    raw_refmods = raw.get("refmods", [])
+    if not isinstance(raw_refmods, list) or len(raw_refmods) > 9:
+        raise ValueError("refmods must be an array of at most 9 items")
+    refmods = []
+    for idx, item in enumerate(raw_refmods):
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, dict) or set(item) - {"name", "strength", "copies"}:
+            raise ValueError(f"refmods[{idx}] must be a filename or an object with name, strength, copies")
+        name = validate_relpath(item.get("name"), f"refmods[{idx}].name", exts={".safetensors"})
+        strength = item.get("strength", 1.0)
+        copies = item.get("copies", 1)
+        if type(strength) not in (int, float) or not 0 <= strength <= 1:
+            raise ValueError(f"refmods[{idx}].strength must be in [0, 1]")
+        if type(copies) is not int or not 1 <= copies <= 10:
+            raise ValueError(f"refmods[{idx}].copies must be an integer in 1..10")
+        refmods.append({"name": name, "strength": strength, "copies": copies})
 
     size = raw.get("size")
     width = raw.get("width")
@@ -530,6 +577,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         ("preset", preset_name),
         ("first_frame", first_frame),
         ("last_frame", last_frame),
+        ("canvas", canvas),
+        ("mask", mask),
+        ("denoise", denoise),
+        ("diff_diffusion", diff_diffusion),
+        ("facefix", facefix),
         ("keyframe_until", keyframe_until),
         ("size", size),
         ("width", width),
@@ -557,6 +609,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         spec["refs"] = refs
     if pins:
         spec["pins"] = pins
+    if refmods:
+        spec["refmods"] = refmods
 
     candidates = allowed_gpus(spec)
     if not candidates:
@@ -587,13 +641,16 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
     require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
     for idx, lora in enumerate(spec.get("loras") or ()):
         require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
+    for idx, item in enumerate(spec.get("refmods", ())):
+        require_existing_file(models_root / "refmods", item["name"], f"refmods[{idx}].name")
     if spec.get("dwd_adapter"):
         require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
     vae_root = models_root / "vae"
     refs = spec.get("refs") or ()
     has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
     has_video_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in VIDEO_EXTS for ref in refs)
-    if spec.get("first_frame") or spec.get("last_frame") or has_image_ref or (has_video_ref and spec["mode"] != "image"):
+    if (spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
+            or has_image_ref or (has_video_ref and spec["mode"] != "image")):
         _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
     if spec["mode"] == "image":
         _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
@@ -606,6 +663,10 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(input_root, spec["first_frame"], "first_frame")
     if spec.get("last_frame"):
         require_existing_file(input_root, spec["last_frame"], "last_frame")
+    if spec.get("canvas"):
+        require_existing_file(input_root, spec["canvas"], "canvas")
+    if mask := spec.get("mask"):
+        require_existing_file(input_root, mask["filename"], "mask.filename")
     for idx, ref in enumerate(refs):
         require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
 
@@ -660,7 +721,9 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
     return cmd
 
 
-def build_render_payload(spec: dict, out_path: Path, *, input_root: Path = Path(MOUNTS["input"])) -> dict:
+def build_render_payload(
+    spec: dict, out_path: Path, *, input_root: Path = Path(MOUNTS["input"]), models_root: Path = Path(MOUNTS["models"])
+) -> dict:
     """Build the JSON payload for `POST /render` on the local `tela serve` process."""
     payload: dict = {
         "prompt": spec["prompt"],
@@ -678,6 +741,29 @@ def build_render_payload(spec: dict, out_path: Path, *, input_root: Path = Path(
         payload["pins"] = ",".join(map(str, spec["pins"]))
     if spec.get("keyframe_until") is not None:
         payload["keyframe_until"] = spec["keyframe_until"]
+    # The /render shim accepts creator settings in its per-render options array.
+    options = []
+    if canvas := spec.get("canvas"):
+        options.append(f"canvas={input_root / canvas}")
+    if mask := spec.get("mask"):
+        mask_spec = str(input_root / mask["filename"])
+        if mask.get("invert"):
+            mask_spec += ":invert"
+        for key in ("grow", "feather"):
+            if mask.get(key):
+                mask_spec += f":{key}={mask[key]}"
+        options.append(f"mask={mask_spec}")
+    if spec.get("denoise") is not None:
+        options.append(f"denoise={spec['denoise']}")
+    if spec.get("diff_diffusion"):
+        options.append(f"diff-diffusion={spec['diff_diffusion']}")
+    if spec.get("facefix"):
+        options.append("facefix=on")
+    for item in spec.get("refmods", ()):
+        path = models_root / "refmods" / item["name"]
+        options.append(f"refmod={path}:{item['strength']}:{item['copies']}")
+    if options:
+        payload["options"] = options
     if spec.get("refs"):
         refs = []
         for item in spec["refs"]:

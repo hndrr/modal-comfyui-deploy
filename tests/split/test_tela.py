@@ -100,6 +100,54 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(payload["first_frame"], str(self.inputs / "start.png"))
         self.assertEqual(payload["width"], 832)
         self.assertEqual(payload["frames"], 124)
+        self.assertNotIn("options", payload)  # Existing jobs keep the v0.4.23 request shape.
+
+    def test_masked_canvas_and_refmods_on_a_resident_server(self):
+        refdir = self.models / "refmods" / "characters"
+        refdir.mkdir(parents=True)
+        (refdir / "lead.safetensors").touch()
+        (refdir / "style.safetensors").touch()
+        edit = {"canvas": "start.png", "mask": {"filename": "ref.png", "invert": True, "grow": 3, "feather": 8},
+                "denoise": 0.6, "diff_diffusion": "auto", "facefix": True,
+                "refmods": [{"name": "characters/lead.safetensors", "strength": 0.7, "copies": 2},
+                            "characters/style.safetensors"]}
+        plain, _, _ = tela.normalize_request({"mode": "image", "preset": "image_pdd6", "prompt": "portrait"})
+        edited, _, _ = tela.validate_request({**plain, **edit}, models_root=self.models, input_root=self.inputs)
+        self.assertEqual(tela.normalize_request(edited)[0], edited)
+        self.assertEqual(tela.build_serve_command(plain), tela.build_serve_command(edited))
+        payload = tela.build_render_payload(edited, Path("out.png"), input_root=self.inputs, models_root=self.models)
+        self.assertEqual(payload["options"], [
+            f"canvas={self.inputs}/start.png", f"mask={self.inputs}/ref.png:invert:grow=3:feather=8",
+            "denoise=0.6", "diff-diffusion=auto", "facefix=on",
+            f"refmod={refdir}/lead.safetensors:0.7:2", f"refmod={refdir}/style.safetensors:1.0:1",
+        ])
+        video, _, _ = tela.validate_request({"mode": "fl2va", "prompt": "edit", "canvas": "guide.mp4",
+                                             "mask": "ref.png", "frames": 22}, models_root=self.models, input_root=self.inputs)
+        self.assertEqual(tela.build_render_payload(video, Path("out.mp4"), input_root=self.inputs)["options"],
+                         [f"canvas={self.inputs}/guide.mp4", f"mask={self.inputs}/ref.png"])
+        (self.models / "vae" / tela.VIDEO_VAE_INT8).unlink()
+        with self.assertRaisesRegex(ValueError, "video_vae"):
+            tela.verify_request_files(edited, models_root=self.models, input_root=self.inputs)
+        tela.verify_request_files(plain, models_root=self.models, input_root=self.inputs)
+
+    def test_creator_inputs_are_checked_before_queueing(self):
+        request = {"mode": "image", "prompt": "edit"}
+        for bad in (
+            {"mask": "ref.png"}, {"facefix": True, "canvas": "start.png"}, {"denoise": 0.5},
+            {"canvas": "start.png", "denoise": 0}, {"diff_diffusion": "on"},
+            {"canvas": "../start.png"}, {"mode": "fl2va", "canvas": "start.png"},
+            {"canvas": "start.png", "mask": {"filename": "ref.png", "grow": -1}},
+            {"refmods": ["../outside.safetensors"]},
+            {"refmods": [{"name": "a.safetensors", "copies": 11}]},
+            {"refmods": [{"name": "a.safetensors", "strength": 1.2}]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                tela.normalize_request({**request, **bad})
+        for missing, field in (({"canvas": "missing.png"}, "canvas"),
+                               ({"canvas": "start.png", "mask": "missing.png"}, "mask.filename"),
+                               ({"refmods": ["missing.safetensors"]}, r"refmods\[0\].name")):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, field):
+                tela.validate_request({**request, **missing}, models_root=self.models, input_root=self.inputs)
 
     def test_explicit_steps_drops_preset_knots_and_refs_combinations(self):
         spec, _, _ = tela.validate_request(

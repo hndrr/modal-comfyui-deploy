@@ -64,9 +64,10 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   assert.equal((await call("/studio/api/v1/jobs", unknown)).status, 403);
   assert.equal(hits.length, 0);
 
+  const edit = {mode:"fl2va", prompt:"a cat", canvas:"scene.mp4", mask:"mask.png", facefix:true, refmods:["cat.safetensors"]};
   const response = await call("/studio/api/v1/jobs/h3", service, {method:"POST",
     headers:{"Content-Type":"application/json", "X-Split-Remote-Tool":"forged", "Idempotency-Key":"forged", "CF-Access-Client-Secret":"edge-only"},
-    body:JSON.stringify({request_id:"studio-1", mode:"fl2va", prompt:"a cat"})});
+    body:JSON.stringify({request_id:"studio-1", ...edit})});
   assert.equal(response.status, 200);
   assert.equal((await response.json()).prompt_id, TELA);
   const submit = hits.find(r => r.url === origin + "/_remote_mcp/h3");
@@ -75,7 +76,7 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   assert.equal(submit.headers.get("X-Modal-Execution-Mode"), "split");
   assert.equal(submit.headers.get("Modal-Secret"), "secret");
   for (const name of ["CF-Access-Jwt-Assertion", "CF-Access-Client-Secret"]) assert.equal(submit.headers.get(name), null);
-  assert.deepEqual(await submit.json(), {mode:"fl2va", prompt:"a cat"});
+  assert.deepEqual(await submit.json(), edit);
 });
 
 test("the Studio page and API are limited to the owner, with same-origin writes", async t => {
