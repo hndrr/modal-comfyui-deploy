@@ -8,9 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from fractions import Fraction
-from itertools import zip_longest
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from uuid import UUID
 
@@ -74,6 +74,14 @@ def resolve_output(arguments, jobs):
     return {"volume": "output", "filename": "/".join(filter(None, (row["subfolder"], row["filename"])))}
 
 
+def _positive_ratio(value, fallback):
+    try:
+        ratio = Fraction(str(value).replace(":", "/"))
+    except (ValueError, ZeroDivisionError):
+        return fallback
+    return ratio if ratio > 0 else fallback
+
+
 def upscale(source, destination, model="flashvsr"):
     """Run the selected model and restore the original timeline and audio."""
     import av
@@ -89,8 +97,21 @@ def upscale(source, destination, model="flashvsr"):
         raise ValueError("No video frames found in the input.")
     stream = info["streams"][0]
     width, height = stream["width"], stream["height"]
-    aspect = stream.get("sample_aspect_ratio")
-    sar = Fraction(aspect.replace(":", "/")) if aspect not in (None, "N/A", "0:1") else Fraction(1)
+    sar = _positive_ratio(stream.get("sample_aspect_ratio"), Fraction(1))
+    rate = _positive_ratio(stream.get("avg_frame_rate"), Fraction(24))
+    time_base = _positive_ratio(stream.get("time_base"), None)
+    if time_base is None:
+        raise ValueError("Cannot preserve video timing: invalid stream time base.")
+    frames = info["frames"]
+    try:
+        timestamps = [int(frame["best_effort_timestamp"]) for frame in frames]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Cannot preserve video timing: missing or invalid frame timestamp.") from None
+    if any(a >= b for a, b in pairwise(timestamps)):
+        raise ValueError("Cannot preserve video timing: frame timestamps must be strictly increasing.")
+    end_duration = int(frames[-1].get("duration") or frames[-1].get("pkt_duration") or 0)
+    if end_duration <= 0:
+        end_duration = max(1, round(1 / rate / time_base))
     if any(int(item.get("rotation", 0)) % 180 == 90 for item in stream.get("side_data_list", [])):
         width, height, sar = height, width, 1 / sar
     # The engine center-crops to its target ratio. Pad the right/bottom before
@@ -105,10 +126,6 @@ def upscale(source, destination, model="flashvsr"):
                     f"pad={padded_w}:{padded_h}:0:0,setsar=1,settb=1/24,setpts=N",
                     "-enc_time_base", "1:24", "-fps_mode", "passthrough", "-c:v", "libx264rgb",
                     "-crf", "0", "-preset", "ultrafast", str(padded)], check=True)
-    frames = info["frames"]
-    time_base = Fraction(stream["time_base"])
-    rate = stream.get("avg_frame_rate", "0/0")
-    rate = Fraction(rate) if rate != "0/0" else Fraction(24)
     with ExitStack() as stack:
         if model == "seedvr2":
             from comfy_split import seedvr2
@@ -128,17 +145,14 @@ def upscale(source, destination, model="flashvsr"):
         video.codec_context.time_base = video.time_base = time_base
         video.codec_context.sample_aspect_ratio = sar
         video.options = {"preset": "fast", "crf": "16", "tune": "zerolatency", "bf": "0"}
-        for index, (frame, original) in enumerate(zip_longest(generated, frames)):
-            if frame is None or original is None:
+        for index, (frame, pts) in enumerate(zip_longest(generated, timestamps)):
+            if frame is None or pts is None:
                 raise ValueError("Upscaled frame count differs from the input.")
             pixels = frame.to_ndarray(format="rgb24")[:video.height, :video.width]
             cropped = av.VideoFrame.from_ndarray(pixels, format="rgb24")
             cropped.time_base = time_base
-            cropped.pts = int(original["best_effort_timestamp"])
-            if index + 1 < len(frames):
-                duration = int(frames[index + 1]["best_effort_timestamp"]) - cropped.pts
-            else:
-                duration = int(original.get("duration") or original.get("pkt_duration") or round(1 / rate / time_base))
+            cropped.pts = pts
+            duration = timestamps[index + 1] - pts if index + 1 < len(timestamps) else end_duration
             for packet in video.encode(cropped):
                 packet.duration = duration
                 target.mux(packet)
@@ -188,19 +202,26 @@ async def run_worker(spec, model):
             with (Path(tmp) / "render.log").open("w+b") as log:
                 proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "comfy_split.flashvsr",
                     model, str(source), str(output), stdout=log, stderr=log, start_new_session=True)
+                timeout = asyncio.timeout(int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800")))
+                cancelled = False
                 try:
-                    async with asyncio.timeout(int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))):
+                    async with timeout:
                         while proc.returncode is None:
                             messages = await commands.get_many.aio(20, block=False, partition=job_id)
                             if any(msg.get("type") == "interrupt" for msg in messages):
+                                cancelled = True
                                 break
                             await asyncio.sleep(0.5)
+                except TimeoutError:
+                    if not timeout.expired():
+                        raise
+                    cancelled = True
                 finally:
-                    interrupted = proc.returncode is None
-                    if interrupted:
-                        os.killpg(proc.pid, signal.SIGKILL)
+                    if proc.returncode is None:
+                        with suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGKILL)
                     await proc.wait()
-                if interrupted:
+                if cancelled:
                     result = {"status": "cancelled"}
                 elif proc.returncode:
                     log.seek(max(0, log.tell() - 1500))
