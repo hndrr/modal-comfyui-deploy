@@ -29,6 +29,8 @@ def _seed_models(models_root: Path, input_root: Path) -> None:
         tela.DEFAULT_CHECKPOINTS["ref2va"],
         tela.DEFAULT_CHECKPOINTS["image"],
         "minimax-h3-fl2va-nvfp4.safetensors",
+        "viggle_remake_swap_pruned_int8_convrot.safetensors",
+        "viggle_remake_edit_pruned_int8_convrot.safetensors",
     ):
         (models_root / "diffusion_models" / name).write_bytes(b"dit")
     (models_root / "text_encoders" / tela.REQUIRED_TEXT_ENCODER).write_bytes(b"te")
@@ -90,6 +92,7 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(spec["shift"], "6/3")
         self.assertEqual(spec["loras"][0]["name"], "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors")
         cmd = tela.build_serve_command(spec)
+        self.assertIn("vae-video-dec=int8", cmd)
         self.assertIn("--spark", cmd)
         self.assertIn("on", cmd)
         self.assertIn("--knots", cmd)
@@ -138,12 +141,19 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(tela.allowed_gpus(spec_w4a4), ("L40S",))
 
         spec_int4_vae, gpu_int4_vae, _ = tela.validate_request(
-            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int4:tile"}},
+            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int4"}},
             models_root=self.models,
             input_root=self.inputs,
         )
         self.assertEqual(gpu_int4_vae, "L40S")
         self.assertEqual(tela.allowed_gpus(spec_int4_vae), ("L40S",))
+
+        spec_bf16, _, _ = tela.validate_request(
+            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int8:bf16"}},
+            models_root=self.models, input_root=self.inputs,
+        )
+        self.assertEqual(tela.allowed_gpus(spec_bf16), ("RTX-PRO-6000", "L40S"))
+        self.assertIn("vae-video-dec=int8:bf16", tela.build_serve_command(spec_bf16))
 
         spec_nvfp4, gpu_nvfp4, _ = tela.validate_request(
             {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "nvfp4"}},
@@ -166,6 +176,43 @@ class TelaValidationTests(unittest.TestCase):
                     tela.validate_request({"mode": "fl2va", "prompt": "ok", **bad_quant},
                                           models_root=self.models, input_root=self.inputs)
 
+    def test_viggle_remake_swap_and_pinned_edit(self):
+        request = {"mode": "ref2va", "prompt": "Replace the character", "frames": 226,
+                   "refs": [{"filename": "guide.mp4", "size": "0.28mp"}, "ref.png", "ref2.jpg"]}
+        for preset in ("viggle_remake_swap", "viggle_remake_edit"):
+            with self.subTest(preset=preset):
+                pinned = preset == "viggle_remake_edit"
+                options = {"pins": [12, 190], "keyframe_until": 0} if pinned else {}
+                spec, _, _ = tela.validate_request(
+                    {**request, "preset": preset, **options}, models_root=self.models, input_root=self.inputs,
+                )
+                cmd = tela.build_serve_command(spec)
+                self.assertEqual(cmd[cmd.index("--preset") + 1], "viggle-remake")
+                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], preset + "_pruned_int8_convrot.safetensors")
+                payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
+                self.assertEqual(payload["refs"], [str(self.inputs / "guide.mp4") + ":0.28mp",
+                                                   str(self.inputs / "ref.png"), str(self.inputs / "ref2.jpg")])
+                self.assertEqual(payload["audio"], "forced")
+                if pinned:
+                    self.assertEqual(cmd[cmd.index("--knots") + 1], "1,0.983607,0.96,0.923077,0.857143,0.705882,0")
+                    self.assertEqual(payload["pins"], "12,190")
+                    self.assertEqual(payload["keyframe_until"], 0)
+                else:
+                    self.assertNotIn("--knots", cmd)  # Inherit the native swap schedule.
+                    self.assertNotIn("pins", payload)
+                    self.assertEqual(payload["keyframe_until"], 0.9)
+                self.assertEqual(tela.normalize_request(spec)[0], spec)  # Saved-job replay.
+
+    def test_remake_validates_guide_images_and_keyframes(self):
+        request = {"mode": "ref2va", "preset": "viggle_remake_swap", "prompt": "ok",
+                   "refs": ["guide.mp4", "ref.png"], "frames": 73}
+        for invalid in ({"refs": ["ref.png"]}, {"refs": ["guide.mp4", "voice.wav"]}, {"first_frame": "start.png"},
+                        {"pins": [0, 12]}, {"pins": [-1]}, {"pins": [73]}, {"pins": [True]},
+                        {"keyframe_until": 1.1}, {"pins": [0], "window_frames": 39}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                tela.normalize_request({**request, **invalid})
+        tela.normalize_request({**request, "pins": [0], "window_frames": 39, "keyframe_until": 0})
+
     def test_validation_rejects_traversal_missing_files_and_incompatible_options(self):
         cases = [
             {"mode": "fl2va", "prompt": "ok", "checkpoint": "../escape.safetensors"},
@@ -177,6 +224,8 @@ class TelaValidationTests(unittest.TestCase):
             {"mode": "image", "prompt": "ok", "audio": "generate"},
             {"mode": "image", "prompt": "ok", "frames": 22},
             {"mode": "image", "prompt": "ok", "quant": {"vae_video_dec": "int8"}},
+            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int8:tile"}},
+            {"mode": "fl2va", "prompt": "ok", "quant": {"vae_video_dec": "int4:tile"}},
             {"mode": "fl2va", "prompt": "ok", "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "quant": {"vae_video_dec": "int8"}},
             {"mode": "fl2va", "prompt": "ok", "width": 500, "height": 500},
             {"mode": "fl2va", "prompt": "ok", "frames": 24},

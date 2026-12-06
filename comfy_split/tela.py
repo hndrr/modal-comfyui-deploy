@@ -28,10 +28,10 @@ from comfy_split.storage import (
     published_path,
 )
 
-TELA_VERSION = "v0.4.10"
+TELA_VERSION = "v0.4.23"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_URL = f"https://github.com/sfumato-ai/tela/releases/download/{TELA_VERSION}/{TELA_TARBALL}"
-TELA_SHA256 = "5f376da79a7da933414d2941827d11227e3ec7de366342522011a6bdfbaed671"
+TELA_SHA256 = "f3225ccf5381a0532cd5f46431b88869b7f533eb7321ff29be1bb11d6c762fbf"
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -78,6 +78,17 @@ PRESETS = {
         "checkpoint": DEFAULT_CHECKPOINTS["image"],
         "loras": [],
     },
+    "viggle_remake_swap": {
+        "mode": "ref2va",
+        "checkpoint": "viggle_remake_swap_pruned_int8_convrot.safetensors",
+        "tela_preset": "viggle-remake",
+    },
+    "viggle_remake_edit": {
+        "mode": "ref2va",
+        "checkpoint": "viggle_remake_edit_pruned_int8_convrot.safetensors",
+        "tela_preset": "viggle-remake",
+        "knots": "1.0,0.983607,0.96,0.923077,0.857143,0.705882,0.0",
+    },
 }
 
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
@@ -92,8 +103,7 @@ LORA_MODES = ("fold", "branch", "ref")
 DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
 ADA_ONLY_DIT_QUANTS = frozenset({"w4a4"})
-VAE_DEC_QUANTS = ("int8", "int4", "int8:tile", "int4:tile")
-ADA_ONLY_VAE_DEC_QUANTS = frozenset({"int4", "int4:tile"})
+VAE_DEC_QUANTS = ("int8", "int4", "int8:bf16")
 TEXT_QUANTS = ("int8", "int4")
 STEP_CACHES = ("off", "reuse", "tea", "taylor")
 CUDA_GRAPHS = ("off", "on", "auto")
@@ -128,10 +138,7 @@ def _requires_ada(spec: dict) -> bool:
     quant = spec.get("quant") or {}
     if quant.get("dit") in ADA_ONLY_DIT_QUANTS:
         return True
-    if spec.get("mode") != "image" and not spec.get("dwd_adapter"):
-        if quant.get("vae_video_dec") in ADA_ONLY_VAE_DEC_QUANTS:
-            return True
-    return False
+    return spec.get("mode") != "image" and not spec.get("dwd_adapter") and quant.get("vae_video_dec") == "int4"
 
 
 def allowed_gpus(record_or_spec) -> tuple[str, ...]:
@@ -224,7 +231,7 @@ def _validate_video_frames(frames) -> int:
 
 
 def _is_multi_window(frames: int, window_frames: int | None) -> bool:
-    """Match tela v0.4.10 plan_windows/snap_window_tokens single- vs multi-window split."""
+    """Match Tela's plan_windows/snap_window_tokens single- vs multi-window split."""
     if not window_frames or frames <= 5:
         return False
     total_video_t = (frames - 5) // 17 * 5 + 2
@@ -243,7 +250,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         raise ValueError("Request body must be a JSON object")
     allowed_fields = {
         "mode", "preset", "prompt", "prompt_neg", "checkpoint", "loras",
-        "first_frame", "last_frame", "refs",
+        "first_frame", "last_frame", "refs", "pins", "keyframe_until",
         "size", "width", "height", "frames", "seed", "audio",
         "output_format", "crf",
         "quant", "sampler", "steps", "knots", "cfg", "shift",
@@ -268,6 +275,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             raise ValueError(f"preset '{preset_name}' requires mode='{preset['mode']}'")
     if mode not in MODES:
         raise ValueError(f"mode must be one of: {', '.join(MODES)}")
+    is_remake = preset.get("tela_preset") == "viggle-remake"
 
     prompt = raw.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 16384:
@@ -356,6 +364,9 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         refs.append(ref_item)
     if (first_frame or last_frame) and refs:
         raise ValueError("first_frame/last_frame cannot be combined with refs")
+    image_ref_count = len(refs) - video_ref_count - audio_ref_count
+    if is_remake and (not video_ref_count or not image_ref_count):
+        raise ValueError("Viggle Remake requires a guide video and at least one reference image in refs")
 
     size = raw.get("size")
     width = raw.get("width")
@@ -383,7 +394,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         crf = None
     else:
         frames = _validate_video_frames(raw.get("frames", 73))
-        audio = raw.get("audio", "generate")
+        audio = raw.get("audio", "forced" if is_remake else "generate")
         if audio not in AUDIO_MODES:
             raise ValueError(f"audio must be one of: {', '.join(AUDIO_MODES)}")
         if audio == "forced" and video_ref_count == 0 and audio_ref_count == 0:
@@ -394,6 +405,19 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         crf = raw.get("crf")
         if crf is not None and (type(crf) is not int or not 0 <= crf <= 51):
             raise ValueError("crf must be an integer in 0..51")
+
+    pins = raw.get("pins", [])
+    if not isinstance(pins, list) or any(type(pin) is not int or not 0 <= pin < frames for pin in pins):
+        raise ValueError("pins must be an array of integer frame indices in [0, frames)")
+    if pins and (mode == "image" or len(pins) != image_ref_count):
+        raise ValueError("pins requires video generation and one frame index per reference image in refs")
+    keyframe_until = raw.get("keyframe_until")
+    if is_remake and keyframe_until is None:
+        keyframe_until = 0.9
+    if keyframe_until is not None and (
+        mode == "image" or type(keyframe_until) not in (int, float) or not 0 <= keyframe_until <= 1
+    ):
+        raise ValueError("keyframe_until requires video generation and a number in [0, 1]")
 
     seed = raw.get("seed", -1)
     if type(seed) is not int or not -1 <= seed <= 0xFFFFFFFF:
@@ -487,6 +511,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             raise ValueError("window_frames splitting cannot be combined with dwd_adapter; disable dwd_adapter or increase window_frames")
         if cfg is not None and cfg > 1.0:
             raise ValueError("cfg > 1.0 is not supported with windowed MultiDiffusion; use cfg=1.0 or increase window_frames")
+        if (pins or first_frame or last_frame) and keyframe_until:
+            raise ValueError("windowed keyframes require keyframe_until=0 or a larger window_frames")
 
     spec = {
         "mode": mode,
@@ -504,6 +530,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         ("preset", preset_name),
         ("first_frame", first_frame),
         ("last_frame", last_frame),
+        ("keyframe_until", keyframe_until),
         ("size", size),
         ("width", width),
         ("height", height),
@@ -528,6 +555,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             spec[key] = value
     if refs:
         spec["refs"] = refs
+    if pins:
+        spec["pins"] = pins
 
     candidates = allowed_gpus(spec)
     if not candidates:
@@ -591,6 +620,8 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
 def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[str]:
     """Build deterministic `tela serve` flags for the server-level model configuration."""
     cmd = ["tela", "serve", "--listen", listen, "--checkpoint", spec["checkpoint"]]
+    if native_preset := PRESETS.get(spec.get("preset"), {}).get("tela_preset"):
+        cmd.extend(["--preset", native_preset])
     quant = spec.get("quant") or {}
     if quant.get("dit"):
         cmd.extend(["--quant", f"dit={quant['dit']}"])
@@ -643,6 +674,10 @@ def build_render_payload(spec: dict, out_path: Path, *, input_root: Path = Path(
         payload["first_frame"] = str(input_root / spec["first_frame"])
     if spec.get("last_frame"):
         payload["last_frame"] = str(input_root / spec["last_frame"])
+    if spec.get("pins"):
+        payload["pins"] = ",".join(map(str, spec["pins"]))
+    if spec.get("keyframe_until") is not None:
+        payload["keyframe_until"] = spec["keyframe_until"]
     if spec.get("refs"):
         refs = []
         for item in spec["refs"]:

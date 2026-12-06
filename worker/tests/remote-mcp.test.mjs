@@ -114,6 +114,8 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const upscale=list.result.tools.find(t=>t.name==='upscale_video');
   assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','seedvr2']);
   assert.ok(!upscale.inputSchema.required.includes('model'));
+  const h3=list.result.tools.find(t=>t.name==='generate_h3');
+  assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16']);
   const enqueue=list.result.tools.find(t=>t.name==='enqueue_workflow');
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
   for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3","upscale_video"])
@@ -391,13 +393,18 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
     sent={path,headers:opts.headers,body:JSON.parse(opts.body)};
     return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:5,gpu:'RTX-PRO-6000',gpu_reason:'tela',backend:'tela'});
   };
-  const r=await callSplit(send,'generate_h3',{request_id:'h3-req-1',mode:'fl2va',preset:'fl2va_turbo8',prompt:'hello',frames:124});
+  const args={request_id:'h3-req-1',mode:'ref2va',preset:'viggle_remake_edit',prompt:'edit the background',
+    refs:['guide.mp4','ref.png'],pins:[12],keyframe_until:0,frames:73,quant:{vae_video_dec:'int8:bf16'}};
+  const request=new Request('https://test.example/mcp',{method:'POST',headers:{
+    'content-type':'application/json',accept:'application/json, text/event-stream'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_h3',arguments:args}})});
+  const {result:r}=await (await remoteMcp(request,send,'https://test.example')).json();
   assert.ok(!r.isError);
   assert.equal(sent.path,'/_remote_mcp/h3');
   assert.equal(sent.headers['X-Split-Remote-Tool'],'1');
   assert.equal(sent.headers['Idempotency-Key'],'remote-mcp:h3-req-1');
-  assert.equal('request_id' in sent.body,false);
-  assert.equal(sent.body.mode,'fl2va');
+  const {request_id,...payload}=args;
+  assert.deepEqual(sent.body,payload);
   const out=JSON.parse(r.content[0].text);
   assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
   assert.equal(out.backend,'tela');

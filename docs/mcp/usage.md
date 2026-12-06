@@ -73,6 +73,27 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 24時間の共有リンクを設定した環境では、`get_video` がリンクと有効期限を返します。`list_outputs` は用意済みのリンクを照会するだけなので、最初の共有リンクが必要なときは `get_video` を使ってください。[外部メディア配信の設定](setup.md#任意の外部メディア配信)
 
+### Viggle Remake で人物を差し替える・動画を編集する
+
+`generate_h3` に `mode: "ref2va"` を指定し、人物の差し替えには `viggle_remake_swap`、動画の編集には `viggle_remake_edit` を選びます。H3 の共通モデルに加えて、使うプリセットに対応する `viggle_remake_swap_pruned_int8_convrot.safetensors` または `viggle_remake_edit_pruned_int8_convrot.safetensors` をモデル Volume の `diffusion_models/` に配置します。[Tela 公式のモデル配置手順](https://github.com/sfumato-ai/tela/blob/v0.4.23/docs/cli.md)
+
+次は、元動画の人物を参照画像の人物に差し替えるリクエスト例です。`refs` にはアップロード済みのガイド動画1本と参照画像1枚以上を渡します。ガイドには出力する `frames` 分の長さが必要です（24 fps 換算）。
+
+```json
+{
+  "request_id": "swap-example-1",
+  "mode": "ref2va",
+  "preset": "viggle_remake_swap",
+  "prompt": "Replace the dancer with the character in the reference sheet. Keep the choreography.",
+  "refs": ["dance.mp4", "character.png"],
+  "frames": 73
+}
+```
+
+編集で特定のフレームを指定する場合は、たとえば `preset: "viggle_remake_edit"`、`refs: ["dance.mp4", "pose-a.png", "pose-b.png"]`、`pins: [12, 60]` とします。番号は0始まりで、参照画像と同じ順です。`pins` を省くと画像はフレームに固定されません。固定を解除するノイズレベルは `keyframe_until` で指定でき、既定は `0.9`、`0` は最終ステップまで固定します。
+
+動画 VAE の復号は `quant.vae_video_dec` で選べます。`int8` が既定で、`int8:bf16` は INT8 の重みと BF16 Attention を使います。`int4` を選ぶと L40S で実行します。
+
 ## 動画を縦横2倍にアップスケールする
 
 「さっき H3 で作った動画を、音声を保って2倍にして」と依頼できます。H3 の出力は `upscale_video` に元ジョブの `source_prompt_id` を渡します。出力が複数あれば `list_outputs` の対象行の `index` を `output_index` に指定します（既定は 0）。手元の動画は `upload_media` で保存し、返った入力名を `filename` に渡します。
