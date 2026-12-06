@@ -7,7 +7,7 @@ type Row={index:number;filename:string;subfolder?:string;kind:string;size_bytes?
 type Page={items:Row[];next_offset:number|null;total:number};
 type File_={filename:string;subfolder?:string;type?:string};
 type HistoryJob=Job&{outputs?:Record<string,Record<string,unknown>>};
-type Report={tone:"ok"|"error";text?:string;facts?:unknown};
+type Report={tone:"ok"|"error";text?:string;facts?:unknown;promptId?:string};
 const directTools=["get_image","get_audio","get_video","get_3d","open_split_video_review"];
 export const isDirectMedia=(name:string)=>directTools.includes(name);
 const KIND_LABEL:Record<string,string>={image:"画像",video:"動画",audio:"音声","3d":"3D",none:"出力なし"};
@@ -87,6 +87,8 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
   const [revision,bump]=useState(0),[loading,load]=useState(false),[failure,err]=useState(""),[report,setReport]=useState<Report>(),[busy,act]=useState(false);
   const [dragging,setDragging]=useState(false),[percent,setPercent]=useState<number|null>(null);
   const picker=useRef<HTMLInputElement>(null),sequence=useRef(0),list=useRef<HTMLDivElement>(null),scroll=useRef(0);
+  const [upscaleModel,setUpscaleModel]=useState("flashvsr");
+  const upscaleRequests=useRef(new Map<string,string>());
   const [annotating,annotate]=useState<{job:string;index:number}>();
   const selectionVersion=useRef(0);
   const firstPage=useRef(initial&&["list_inputs","list_outputs"].includes(tool)?initial:undefined);
@@ -129,6 +131,17 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
     window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key)},[selected,show,next,loading,directTarget,mode]);
   async function action(fn:()=>Promise<Report>){if(busy)return;const from=selectedKey;act(true);
     try{const r=await fn();if(from===identityRef.current)setReport(r)}catch(e){if(from===identityRef.current)setReport({tone:"error",text:errorText(e)})}finally{act(false)}}
+  async function upscale():Promise<Report> {
+    const source=mode==="inputs"?{filename:selected.filename}:{source_prompt_id:job,output_index:selected.index};
+    const args={...source,model:upscaleModel};
+    const key=JSON.stringify(args);
+    const requestId=upscaleRequests.current.get(key)??crypto.randomUUID();
+    upscaleRequests.current.set(key,requestId);
+    const result=await call("upscale_video",{...args,request_id:requestId}) as {prompt_id?:string};
+    if(!result?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと、同じ依頼を確認します。");
+    upscaleRequests.current.delete(key);
+    return {tone:"ok",text:"アップスケールを受け付けました。",promptId:result.prompt_id};
+  }
   function startUpload(file:File|undefined){
     if(!file)return;
     void action(async()=>{setPercent(0);try{const r=await upload(file,setPercent);bump(x=>x+1);return {tone:"ok",text:`アップロードしました: ${r.filename??file.name}`}}finally{setPercent(null);if(picker.current)picker.current.value=""}});
@@ -176,7 +189,7 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
       </div>
       <form className="toolbar" onSubmit={e=>{e.preventDefault();setTerm(query)}}><input type="search" aria-label="素材名" placeholder="素材名で絞り込む" value={query} onChange={e=>setQuery(e.target.value)}/><button>検索</button></form>
     </>}
-    {report&&<div className="msg" data-tone={report.tone} role="status">{report.text}{report.facts!==undefined&&<Facts value={report.facts}/>}</div>}
+    {report&&<div className="msg" data-tone={report.tone} role="status">{report.text}{report.promptId&&<button onClick={()=>onJob(report.promptId!)}>ジョブを開く</button>}{report.facts!==undefined&&<Facts value={report.facts}/>}</div>}
     {failure&&<p className="msg" data-tone="error" role="alert">{failure} <button onClick={()=>bump(x=>x+1)}>再取得</button></p>}
     {choosing?<JobPicker jobs={history} failure={failure} onPick={id=>{setJob(id);setShow(false)}}/>:
     <div className={"workspace-split "+(show?"detail-open":"")+(directTarget?" direct-preview":"")}>
@@ -193,6 +206,12 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
         {target&&<Preview key={target.tool+JSON.stringify(target.args)} target={target} initial={directTarget?.tool===tool?initial:undefined}
           onReview={i=>{if(i.prompt_id)void openReview(i.prompt_id,i.index??0,i.filename)}}/>}
         {selected&&!target&&<div className="preview"><h2>{selected.filename}</h2>{mode==="outputs"&&fallback&&<button onClick={()=>void openLink(mediaLink(selected.url)??fallback)}>保存ページを開く</button>}</div>}
+        {!directTarget&&selected?.kind==="video"&&kindOf(selected.filename)==="video"&&<div className="toolbar">
+          <label>アップスケールモデル <select value={upscaleModel} disabled={busy} onChange={e=>setUpscaleModel(e.target.value)}>
+            <option value="flashvsr">FlashVSR+ Turbo</option><option value="seedvr2">SeedVR2 3B</option>
+          </select></label>
+          <button disabled={busy} onClick={()=>void action(upscale)}>2倍に拡大</button>
+        </div>}
         {!directTarget&&selected&&<div className="toolbar"><button disabled={busy} onClick={()=>void action(async()=>({tone:"ok",facts:await call("inspect_media",mode==="inputs"?{filename:selected.filename}:{prompt_id:job,index:selected.index})}))}>情報を調べる</button>
           {mode==="outputs"&&selected.kind!=="3d"&&<button disabled={busy} onClick={()=>void action(async()=>{const r=await call("reuse_output",{prompt_id:job,index:selected.index}) as {filename?:string};return {tone:"ok",text:`入力素材に追加しました: ${r.filename??selected.filename}`}})}>入力素材に追加</button>}</div>}
       </div></div>}

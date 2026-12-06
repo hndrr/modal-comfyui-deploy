@@ -16,13 +16,13 @@ import urllib.request
 import uuid
 from pathlib import Path, PurePosixPath
 
+from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
 from comfy_split.state import write_json
 from comfy_split.storage import (
     JOBS,
     MOUNTS,
     OUTPUT,
     STATE,
-    VOLUME_NAMES,
     catalog_revision,
     output_tag,
     published_path,
@@ -154,52 +154,6 @@ def allowed_gpus(record_or_spec) -> tuple[str, ...]:
     return TELA_GPUS
 
 
-def job_workflow_payload(job: dict) -> dict | None:
-    """Return a generate_h3-specific payload for get_job_workflow when the job used tela."""
-    prompt = job.get("body", {}).get("prompt")
-    if (
-        isinstance(prompt, dict)
-        and len(prompt) == 1
-        and isinstance(node := next(iter(prompt.values())), dict)
-        and node.get("class_type") == TELA_NODE_TYPE
-        and isinstance(node.get("inputs"), dict)
-    ):
-        arguments = dict(node["inputs"])
-        if job.get("gpu") in TELA_GPUS:
-            arguments["gpu"] = job["gpu"]
-        return {
-            "backend": "tela",
-            "tool": "generate_h3",
-            "arguments": arguments,
-            "workflow": None,
-            "note": "Generated via generate_h3 (tela); edit arguments and resubmit with generate_h3, not enqueue_workflow.",
-        }
-    return None
-
-
-def _validate_relpath(raw, label: str, *, exts: frozenset[str] | None = None) -> str:
-    if not isinstance(raw, str) or not 0 < len(raw) <= 512:
-        raise ValueError(f"{label} must be a non-empty relative path")
-    if "\\" in raw or ":" in raw or any(ord(c) < 32 or ord(c) == 127 for c in raw):
-        raise ValueError(f"{label} contains forbidden characters")
-    path = PurePosixPath(raw)
-    if path.is_absolute() or any(part in ("", ".", "..") or part.startswith(".") for part in path.parts):
-        raise ValueError(f"{label} must stay within its root directory")
-    if exts is not None and path.suffix.lower() not in exts:
-        raise ValueError(f"{label} has unsupported file extension: {path.suffix or '(none)'}")
-    return path.as_posix()
-
-
-def _require_existing_file(root: Path, rel: str, label: str) -> Path:
-    root_resolved = root.resolve()
-    target = (root_resolved / rel).resolve()
-    if not target.is_relative_to(root_resolved):
-        raise ValueError(f"{label} escapes {root_resolved}")
-    if not target.is_file():
-        raise ValueError(f"{label} not found: {rel}")
-    return target
-
-
 def _require_any_existing_file(root: Path, rels: tuple[str, ...], label: str) -> Path:
     root_resolved = root.resolve()
     for rel in rels:
@@ -326,7 +280,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if not isinstance(prompt_neg, str) or len(prompt_neg) > 8192:
         raise ValueError("prompt_neg must be a string up to 8192 characters")
 
-    checkpoint = _validate_relpath(
+    checkpoint = validate_relpath(
         raw.get("checkpoint") or preset.get("checkpoint") or DEFAULT_CHECKPOINTS[mode],
         "checkpoint",
         exts=frozenset({".safetensors"}),
@@ -341,7 +295,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             entry = {"name": entry}
         if not isinstance(entry, dict):
             raise ValueError(f"loras[{idx}] must be an object")
-        lora_name = _validate_relpath(entry.get("name"), f"loras[{idx}].name", exts=frozenset({".safetensors"}))
+        lora_name = validate_relpath(entry.get("name"), f"loras[{idx}].name", exts=frozenset({".safetensors"}))
         strength = entry.get("strength", 1.0)
         if not isinstance(strength, (int, float)) or isinstance(strength, bool) or not math.isfinite(strength) or not -4.0 <= float(strength) <= 4.0:
             raise ValueError(f"loras[{idx}].strength must be in [-4.0, 4.0]")
@@ -357,18 +311,18 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if dwd_adapter is not None:
         if mode == "image":
             raise ValueError("dwd_adapter is only supported for video modes")
-        dwd_adapter = _validate_relpath(dwd_adapter, "dwd_adapter", exts=frozenset({".safetensors"}))
+        dwd_adapter = validate_relpath(dwd_adapter, "dwd_adapter", exts=frozenset({".safetensors"}))
 
     first_frame = raw.get("first_frame")
     last_frame = raw.get("last_frame")
     if first_frame is not None:
         if mode != "fl2va":
             raise ValueError("first_frame is only supported with mode='fl2va'")
-        first_frame = _validate_relpath(first_frame, "first_frame", exts=IMAGE_EXTS)
+        first_frame = validate_relpath(first_frame, "first_frame", exts=IMAGE_EXTS)
     if last_frame is not None:
         if mode != "fl2va":
             raise ValueError("last_frame is only supported with mode='fl2va'")
-        last_frame = _validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
+        last_frame = validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
 
     raw_refs = raw.get("refs") or []
     if not isinstance(raw_refs, list) or len(raw_refs) > 9:
@@ -381,7 +335,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             entry = {"filename": entry}
         if not isinstance(entry, dict):
             raise ValueError(f"refs[{idx}] must be an object or filename string")
-        fname = _validate_relpath(entry.get("filename"), f"refs[{idx}].filename", exts=REF_EXTS)
+        fname = validate_relpath(entry.get("filename"), f"refs[{idx}].filename", exts=REF_EXTS)
         ext = PurePosixPath(fname).suffix.lower()
         ref_item = {"filename": fname}
         if ext in VIDEO_EXTS:
@@ -600,12 +554,12 @@ def normalize_request(raw) -> tuple[dict, str, str]:
 
 def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
     """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
-    _require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
-    _require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
+    require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
+    require_existing_file(models_root / "text_encoders", REQUIRED_TEXT_ENCODER, "text_encoder")
     for idx, lora in enumerate(spec.get("loras") or ()):
-        _require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
+        require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
     if spec.get("dwd_adapter"):
-        _require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
+        require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
     vae_root = models_root / "vae"
     refs = spec.get("refs") or ()
     has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
@@ -616,15 +570,15 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
     else:
         if not spec.get("dwd_adapter"):
-            _require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
+            require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
         if spec.get("audio", "generate") in {"generate", "forced"}:
-            _require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
+            require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
     if spec.get("first_frame"):
-        _require_existing_file(input_root, spec["first_frame"], "first_frame")
+        require_existing_file(input_root, spec["first_frame"], "first_frame")
     if spec.get("last_frame"):
-        _require_existing_file(input_root, spec["last_frame"], "last_frame")
+        require_existing_file(input_root, spec["last_frame"], "last_frame")
     for idx, ref in enumerate(refs):
-        _require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+        require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
 
 
 def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict, str, str]:
@@ -860,18 +814,8 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
     started = time.monotonic()
     tela_spec = spec["tela"]
 
-    if allocation := spec.get("allocation"):
-        while time.monotonic() - started < 180:
-            await events.put.aio({"type": "allocation_ready", "allocation": allocation}, partition=session_id)
-            try:
-                decision = await commands.get.aio(partition=allocation, timeout=10)
-            except queue.Empty:
-                continue
-            if decision == "run":
-                break
-            return {"status": "cancelled"}
-        else:
-            return {"status": "failed", "error": "GPUの割り当てをゲートウェイで確認できませんでした。"}
+    if decision := await wait_for_allocation(spec, events, commands):
+        return decision
 
     async def emit(value):
         try:
@@ -1038,24 +982,13 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
     return result
 
 
-def _modal_resources():
-    import modal
-
-    app_name = os.environ["SPLIT_APP"]
-    names = json.loads(os.environ.get("SPLIT_VOLUMES", "")) if os.environ.get("SPLIT_VOLUMES") else VOLUME_NAMES
-    vols = {key: modal.Volume.from_name(names[key]) for key in ("models", "input", "output", "data")}
-    events = modal.Queue.from_name(app_name + "-events")
-    commands = modal.Queue.from_name(app_name + "-commands")
-    return events, commands, vols
-
-
 async def tela_worker_rtx(spec):
     """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
-    events, commands, vols = _modal_resources()
+    events, commands, vols = modal_resources()
     return await run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
 
 
 async def tela_worker_l40s(spec):
     """Modal entrypoint registered from splitapp.py without importing splitapp in the container."""
-    events, commands, vols = _modal_resources()
+    events, commands, vols = modal_resources()
     return await run_tela_worker(spec, events, commands, vols, device="L40S")

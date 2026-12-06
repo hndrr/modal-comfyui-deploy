@@ -9,7 +9,7 @@ from pathlib import Path
 
 from comfy_split.media_server import parts, read_json, catalog_index, saved_job
 from comfy_split.job_progress import snapshot
-from comfy_split.tela import job_workflow_payload
+from comfy_split.dedicated import job_workflow_payload
 
 TERMINAL = {"completed", "failed", "cancelled"}
 MAX_ENTRIES = 10000
@@ -133,8 +133,8 @@ class SavedCatalog:
         if set(q) != {"prompt_id"}:
             raise ValueError("Expected prompt_id")
         job = self.job(q["prompt_id"])
-        if h3 := job_workflow_payload(job):
-            return dict(prompt_id=q["prompt_id"], status=job["status"], **h3,
+        if replay := job_workflow_payload(job):
+            return dict(prompt_id=q["prompt_id"], status=job["status"], **replay,
                         source="storage", live=False)
         graph = job.get("body", {}).get("prompt")
         if not isinstance(graph, dict):
