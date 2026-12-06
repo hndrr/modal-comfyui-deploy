@@ -4,8 +4,10 @@ import {H3_AUDIO,H3_GPUS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDE
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
 // Studio passes a REST adapter, the MCP dashboard passes its tool-call adapter.
 export type Input={filename:string;kind?:string};
+export type InputPage={items?:Input[];next_offset?:number|null};
 export type FormApi={
-  listInputs():Promise<Input[]>;
+  /** One list_inputs page of up to 100 files, optionally of one kind. */
+  listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
   submit(tool:"generate_h3"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
 };
@@ -29,11 +31,24 @@ function useRequestIds(){
   };
 }
 
-function useInputs(api:FormApi){
+/** Every input file (of one kind), following list_inputs pages. */
+function useInputs(api:FormApi,kind?:string){
   const [inputs,setInputs]=useState<Input[]>([]),[error,setError]=useState("");
-  const reload=()=>api.listInputs().then(v=>{setInputs(v);setError("")}).catch(e=>setError(errorText(e)));
+  async function reload(){
+    try{
+      const all:Input[]=[];
+      for(let offset:number|null|undefined=0;offset!=null;){const page=await api.listInputs(kind,offset);all.push(...page.items??[]);offset=page.next_offset}
+      setInputs(all);setError("");
+    }catch(e){setError(errorText(e))}
+  }
   useEffect(()=>{void reload()},[]);
   return {inputs,error,reload};
+}
+
+/** Counts uploads in flight, so a form never submits before its chosen files exist. */
+function useUploads(){
+  const [count,setCount]=useState(0);
+  return {busy:count>0,track:(on:boolean)=>setCount(n=>n+(on?1:-1))};
 }
 
 function Field({label,children,hint}:{label:string;children:ReactNode;hint?:string}){
@@ -41,12 +56,12 @@ function Field({label,children,hint}:{label:string;children:ReactNode;hint?:stri
 }
 
 /** An input file chosen from split inputs, or uploaded from this device. */
-function InputPicker({label,value,onChange,inputs,api,onUploaded,accept}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;accept:string}){
+function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string}){
   const [percent,setPercent]=useState<number|null>(null),[error,setError]=useState(""),file=useRef<HTMLInputElement>(null);
   const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
   async function upload(file:File|undefined){
-    if(!file)return;setError("");setPercent(0);
-    try{onChange(await api.upload(file,setPercent));onUploaded()}catch(e){setError(errorText(e))}finally{setPercent(null)}
+    if(!file)return;setError("");setPercent(0);onBusy(true);
+    try{onChange(await api.upload(file,setPercent));onUploaded()}catch(e){setError(errorText(e))}finally{setPercent(null);onBusy(false)}
   }
   return <div className="field"><span>{label}</span>
     <div className="toolbar" style={{margin:0}}>
@@ -63,7 +78,7 @@ function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
 }
 
 export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:string)=>void}){
-  const {inputs,error,reload}=useInputs(api),requests=useRequestIds();
+  const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
   const [size,setSize]=useState("832x480"),[frames,setFrames]=useState("73"),[seed,setSeed]=useState("-1");
@@ -93,7 +108,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     return args;
   }
   async function submit(){
-    if(busy)return;const args=build();
+    if(busy||uploads.busy)return;const args=build();
     if(!prompt.trim()){setResult({tone:"error",text:"プロンプトを入力してください。"});return}
     setBusy(true);setResult(undefined);
     try{
@@ -103,7 +118,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
-    <InputPicker label={label} value={value} onChange={onChange} inputs={inputs} api={api} onUploaded={reload} accept={accept}/>;
+    <InputPicker label={label} value={value} onChange={onChange} inputs={accept==="image/*"?inputs.filter(i=>!i.kind||i.kind==="image"):inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
   return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>H3 で生成（Tela）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
@@ -144,20 +159,20 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="quant.text"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
       <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors"><input value={checkpoint} onChange={e=>setCheckpoint(e.target.value)}/></Field>
     </div></details>
-    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy}>{busy?"送信中…":"生成する"}</button></div>
+    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"生成する"}</button></div>
     <Result result={result}/>
   </form>;
 }
 
 export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:UpscaleSource;onSubmitted:(promptId:string)=>void}){
-  const {inputs,error,reload}=useInputs(api),requests=useRequestIds();
+  const {inputs,error,reload}=useInputs(api,"video"),requests=useRequestIds(),uploads=useUploads();
   const [from,setFrom]=useState<"job"|"input">(source?"job":"input");
   const [promptId,setPromptId]=useState(source?.source_prompt_id??""),[index,setIndex]=useState(String(source?.output_index??0));
   const [filename,setFilename]=useState(""),[model,setModel]=useState<string>(UPSCALE_MODELS[0]);
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
   useEffect(()=>{if(source){setFrom("job");setPromptId(source.source_prompt_id);setIndex(String(source.output_index))}},[source]);
   async function submit(){
-    if(busy)return;
+    if(busy||uploads.busy)return;
     const args=from==="job"?{source_prompt_id:promptId.trim(),output_index:Number(index),model}:{filename,model};
     if(from==="job"?!promptId.trim():!filename){setResult({tone:"error",text:"元の動画を指定してください。"});return}
     setBusy(true);setResult(undefined);
@@ -178,11 +193,11 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       {from==="job"?<>
         <Field label="元ジョブの prompt_id"><input value={promptId} onChange={e=>setPromptId(e.target.value)} spellCheck={false}/></Field>
         <Field label="出力の番号" hint="出力一覧の index（既定 0）"><input type="number" min={0} value={index} onChange={e=>setIndex(e.target.value)}/></Field>
-      </>:<InputPicker label="動画" value={filename} onChange={setFilename} inputs={inputs.filter(i=>!i.kind||i.kind==="video")} api={api} onUploaded={reload} accept="video/*"/>}
+      </>:<InputPicker label="動画" value={filename} onChange={setFilename} inputs={inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept="video/*"/>}
       <Field label="モデル"><select value={model} onChange={e=>setModel(e.target.value)}>
         <option value="flashvsr">FlashVSR+ Turbo（既定）</option><option value="seedvr2">SeedVR2 3B</option></select></Field>
     </div>
-    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy}>{busy?"送信中…":"拡大する"}</button></div>
+    <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"拡大する"}</button></div>
     <Result result={result}/>
   </form>;
 }

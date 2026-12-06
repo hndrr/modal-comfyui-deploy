@@ -4,7 +4,7 @@ import {Tabs,TabsList,TabsTab} from "@ui-sdk/react/tabs";
 import {call,connect,getLaunch,openLink,payload,subscribe,type Section,type Args} from "./host";
 import {Jobs,type JobsData,type Job} from "./jobs";
 import {Assets,isDirectMedia,upload} from "./assets";
-import {H3Form,UpscaleForm,type FormApi,type Input} from "../studio/forms";
+import {H3Form,UpscaleForm,type FormApi,type InputPage} from "../studio/forms";
 import {Workflows} from "./workflows";
 import {Admin} from "./admin";
 import {Facts,errorText} from "./facts";
@@ -21,7 +21,7 @@ function entry(args:Args):Section{
 }
 // The Tela/VSR forms shared with the standalone Studio page, over MCP tool calls.
 const formApi:FormApi={
-  listInputs:async()=>((await call("list_inputs",{limit:100})) as {items?:Input[]}).items??[],
+  listInputs:(kind,offset)=>call("list_inputs",{limit:100,offset,...(kind?{kind}:{})}) as Promise<InputPage>,
   upload:async(file,progress)=>{const r=await upload(file,progress);if(!r.filename)throw Error("アップロード結果を確認できません。");return r.filename},
   submit:(tool,args)=>call(tool,args) as Promise<{prompt_id?:string}>,
 };

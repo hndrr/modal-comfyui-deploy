@@ -11,6 +11,7 @@ const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECR
 
 // The Worker caches the team's JWKS per isolate, so both tests share one key.
 const {privateKey, publicKey} = await generateKeyPair("RS256");
+const TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
 
 async function setup(t) {
@@ -22,7 +23,12 @@ async function setup(t) {
     hits.push(r);
     const path = new URL(r.url).pathname;
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
-    if (path === "/_remote_mcp/h3") return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555", number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    if (path === "/_remote_mcp/operations") {
+      const {name, arguments:args} = await r.clone().json();
+      if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
+    }
+    if (path === "/_remote_mcp/cancel") return Response.json({prompt_id:(await r.clone().json()).prompt_id, status:"cancel_requested"});
     return new Response("ok");
   });
   const call = (path, token, init = {}) => worker.fetch(new Request("https://" + host + path,
@@ -45,7 +51,7 @@ test("a Studio service token reaches only the Studio API on the split host", asy
     headers:{"Content-Type":"application/json", "X-Split-Remote-Tool":"forged", "Idempotency-Key":"forged", "CF-Access-Client-Secret":"edge-only"},
     body:JSON.stringify({request_id:"studio-1", mode:"fl2va", prompt:"a cat"})});
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).prompt_id, "11111111-2222-4333-8444-555555555555");
+  assert.equal((await response.json()).prompt_id, TELA);
   const submit = hits.find(r => r.url === origin + "/_remote_mcp/h3");
   assert.equal(submit.headers.get("Idempotency-Key"), "remote-mcp:studio-1");
   assert.equal(submit.headers.get("X-Split-Remote-Tool"), "1");
@@ -69,4 +75,22 @@ test("the Studio page and API are limited to the owner, with same-origin writes"
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
   assert.equal(hits.length, 0);
   assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});
+
+test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before Modal", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  for (const request_id of ["", "a b", "x".repeat(97), 7]) {
+    const r = await call("/studio/api/v1/jobs/h3", service, {method:"POST", body:JSON.stringify({request_id, mode:"image", prompt:"a cat"})});
+    assert.equal(r.status, 400);
+  }
+  assert.equal((await call("/studio/api/v1/uploads/" + "a".repeat(64) + "?name=a.png", service)).status, 404);
+  assert.equal(hits.length, 0);
+  const cancels = () => hits.filter(r => r.url === origin + "/_remote_mcp/cancel").length;
+  assert.equal((await call("/studio/api/v1/jobs/" + COMFY + "/cancel", service, {method:"POST"})).status, 403);
+  assert.equal(cancels(), 0);
+  const r = await call("/studio/api/v1/jobs/" + TELA + "/cancel", service, {method:"POST"});
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).status, "cancel_requested");
+  assert.equal(cancels(), 1);
 });

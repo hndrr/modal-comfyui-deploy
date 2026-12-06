@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
-import {H3Form,UpscaleForm,type FormApi,type Input,type UpscaleSource} from "./forms";
+import {H3Form,UpscaleForm,type FormApi,type InputPage,type UpscaleSource} from "./forms";
 import {PHASE_LABEL,STATUS_LABEL,duration,tone,type Job} from "../dashboard/jobs";
 import "../dashboard/dashboard.css";
 import "./studio.css";
@@ -20,14 +20,14 @@ async function request<T>(path:string,init:RequestInit={}):Promise<T>{
 }
 
 const api:FormApi={
-  async listInputs(){return ((await request<{items?:Input[]}>("inputs?limit=100")).items??[])},
+  listInputs:(kind,offset)=>request<InputPage>("inputs?"+new URLSearchParams({limit:"100",offset:String(offset),...(kind?{kind}:{})})),
   async upload(file,progress){
     if(!file.size||file.size>256*1024**2)throw Error("256 MiB以下のファイルを選んでください。");
     const name=new TextEncoder().encode(file.name),hash=new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer()));
     const key=new Uint8Array(32+name.length);key.set(hash);key.set(name,32);
     const id=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",key)),n=>n.toString(16).padStart(2,"0")).join("");
     type Receipt={complete:boolean;next_offset:number;filename?:string};
-    let r=await request<Receipt>(`uploads/${id}?name=${encodeURIComponent(file.name)}`);
+    let r=await request<Receipt>(`uploads/${id}?name=${encodeURIComponent(file.name)}`,{method:"POST"});
     while(!r.complete&&r.next_offset<file.size){
       const offset=r.next_offset,part=file.slice(offset,offset+PART);
       r=await request<Receipt>(`uploads/${id}?offset=${offset}`,{method:"PUT",body:part,headers:{"Content-Type":"application/octet-stream"}});
@@ -41,12 +41,15 @@ const api:FormApi={
   submit:(tool,args)=>request(tool==="generate_h3"?"jobs/h3":"jobs/upscale",{method:"POST",body:JSON.stringify(args)}),
 };
 
-function load():Tracked[]{try{const v=JSON.parse(localStorage.getItem(STORE)??"[]");return Array.isArray(v)?v:[]}catch{return []}}
+// The jobs API reads at most 64 IDs, so the list keeps the newest 64.
+const MAX_TRACKED=64;
+function load():Tracked[]{try{const v=JSON.parse(localStorage.getItem(STORE)??"[]");return Array.isArray(v)?v.slice(0,MAX_TRACKED):[]}catch{return []}}
 
 function Outputs({id,onUpscale}:{id:string;onUpscale:(s:UpscaleSource)=>void}){
-  const [items,setItems]=useState<Output[]|null>(),[error,setError]=useState("");
-  useEffect(()=>{void request<{outputs?:Output[]|null}>(`jobs/${id}`).then(v=>setItems(v.outputs??null)).catch(e=>setError(String(e.message??e)))},[id]);
-  if(error)return <p className="msg" data-tone="error">{error}</p>;
+  const [items,setItems]=useState<Output[]|null>(),[error,setError]=useState(""),[attempt,retry]=useState(0);
+  useEffect(()=>{setItems(undefined);setError("");void request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`)
+    .then(v=>{if(v.outputs_error)setError(v.outputs_error);else setItems(v.outputs??null)}).catch(e=>setError(String(e.message??e)))},[id,attempt]);
+  if(error)return <p className="msg" data-tone="error">{error}<button type="button" onClick={()=>retry(n=>n+1)}>再読み込み</button></p>;
   if(items===undefined)return <p className="muted">出力を確認中…</p>;
   if(!items?.length)return <p className="muted">表示できる出力はありません。</p>;
   return <div className="studio-outputs">{items.map(o=><figure key={o.index}>
@@ -60,7 +63,7 @@ function Studio(){
   const [tab,setTab]=useState<"h3"|"upscale">("h3"),[source,setSource]=useState<UpscaleSource>();
   const [tracked,setTracked]=useState<Tracked[]>(load),[jobs,setJobs]=useState(new Map<string,Job>()),[status,setStatus]=useState("");
   const [open,setOpen]=useState<string>(),timer=useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(tracked.slice(0,64)))},[tracked]);
+  useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(tracked))},[tracked]);
   const ids=tracked.map(t=>t.prompt_id).join(",");
   useEffect(()=>{
     let active=true;
@@ -78,7 +81,7 @@ function Studio(){
     void poll();document.addEventListener("visibilitychange",poll);
     return()=>{active=false;clearTimeout(timer.current);document.removeEventListener("visibilitychange",poll)};
   },[ids]);
-  function submitted(tool:string){return (prompt_id:string)=>{setTracked(t=>[{prompt_id,tool,created:Date.now()},...t.filter(x=>x.prompt_id!==prompt_id)]);setOpen(prompt_id)}}
+  function submitted(tool:string){return (prompt_id:string)=>{setTracked(t=>[{prompt_id,tool,created:Date.now()},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED));setOpen(prompt_id)}}
   async function cancel(id:string){try{await request(`jobs/${id}/cancel`,{method:"POST"});setTracked(t=>[...t])}catch(e){setStatus((e as Error).message)}}
   return <main className="app"><header className="app-header"><strong>Split Studio</strong><small>Tela・VSR の専用ワーカー</small></header>
     <div role="tablist" aria-label="ジョブの種類">

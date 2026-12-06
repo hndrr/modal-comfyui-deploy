@@ -19,7 +19,7 @@ Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要がありま
 - **生成（H3）**: モードとプリセットを選び、プロンプトを入力して「生成する」を押します。
   - `fl2va` では最初と最後のフレームを、`ref2va` では参照素材を指定できます。
   - Viggle Remake（`viggle_remake_swap`・`viggle_remake_edit`）は `ref2va` で選びます。`pins` と `keyframe_until` の意味は [MCP 利用ガイド](../mcp/usage.md#viggle-remake-で人物を差し替える動画を編集する) と同じです。
-  - 入力欄の「アップロード」から、手元の画像・動画・音声を split の入力素材に保存できます。
+  - 入力欄の「アップロード」から、手元の画像・動画・音声を split の入力素材に保存できます。アップロードが終わるまで、送信ボタンは押せません。
 - **アップスケール**: ジョブの出力（`prompt_id` と出力の番号）か入力素材の動画を選び、モデルを選んで「拡大する」を押します。
 - **ジョブ一覧**: このブラウザから投入したジョブを表示します。一覧は `localStorage` に保存され、ほかのブラウザとは共有されません。完了したジョブは「出力」から再生・表示でき、動画は「2倍に拡大」でアップスケールのフォームに渡せます。
 
@@ -40,18 +40,18 @@ Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要がありま
 | `POST /jobs/h3` | H3 を生成する。本文は `generate_h3` の引数（`request_id` を含む） |
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
-| `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る |
-| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する |
+| `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
-| `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧 |
-| `GET /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
+| `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
+| `POST /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
 | `PUT /uploads/<upload_id>?offset=<n>` | 本文に 8 MiB 以下の1パートを送る |
 | `POST /uploads/<upload_id>?total=<バイト数>` | アップロードを完了する。`filename` が `refs` などに渡す入力名 |
 
 - `upload_id` は、クライアントが決める64桁の16進数です。ファイル内容の SHA-256 などを使います。上限は1ファイル 256 MiB です。
 - 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
-- `request_id` は新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
-- split の CPU が起動中のときは 503 と `Retry-After: 2` を返します。数秒待って同じ内容を送り直します。
+- `request_id` は英数字・`_`・`-` の1〜96文字で、新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
+- 不正な引数や存在しないジョブは 400・404 で返ります。split の CPU が起動中のときは 503 と `Retry-After: 2` を返すので、数秒待って同じ内容を送り直します。
 
 ### 例
 
@@ -94,7 +94,7 @@ REST API を機械クライアントから呼ぶには、Cloudflare Access の�
 
 被害の範囲は次のように抑えています。
 
-- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。
+- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。中止できるのも Tela・VSR のジョブだけで、ComfyUI から投入したジョブは止められません。
 - 同時に実行される生成は、gateway の上限で最大3件です。
 - Access の管理画面で、トークンをすぐに失効・更新できます。利用は Access のログに残ります。
 
@@ -104,4 +104,4 @@ REST API を機械クライアントから呼ぶには、Cloudflare Access の�
 - カスタムノードなどでは、トークンを環境変数か設定ファイルから読みます。ノードの入力欄に書くと、ワークフローの JSON や画像のメタデータに保存されて漏れます。
 - 使わなくなったトークンは、`SPLIT_STUDIO_API` から外して失効させます。
 
-ブラウザからの書き込み（POST・PUT）は、同じオリジンのページからだけ受け付けます。ほかのサイトから、ログイン中のブラウザを使ってジョブを投入されることはありません。
+ブラウザからの書き込み（POST・PUT）は、同じオリジンのページからだけ受け付けます。アップロードの開始も POST なので、同じ制限がかかります。ほかのサイトから、ログイン中のブラウザを使ってジョブを投入されることはありません。

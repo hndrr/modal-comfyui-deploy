@@ -7,6 +7,7 @@ import {readAtMost} from "./bounded-response.ts";
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
+const REQUEST_ID = /^[a-zA-Z0-9_-]{1,96}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function json(body:unknown, status = 200, headers:Record<string,string> = {}) {
@@ -23,7 +24,12 @@ function data(result:CallToolResult):unknown {
 function reply(result:CallToolResult):Response {
   const value = data(result);
   if (!result.isError) return json(value);
-  if (value && typeof value === "object") return json(value, (value as {status?:unknown}).status === "not_found" ? 404 : 502);
+  if (value && typeof value === "object") {
+    // Operations answer client errors as JSON {error} with a 4xx; transport failures arrive as text.
+    const {status, error} = value as {status?:unknown; error?:unknown};
+    const missing = status === "not_found" || typeof error === "string" && /not found|unknown or expired/i.test(error);
+    return json(value, missing ? 404 : typeof error === "string" ? 400 : 502);
+  }
   const error = String(value || "Split request failed.");
   if (/is starting/.test(error)) return json({error}, 503, {"Retry-After":"2"});
   const code = Number(/HTTP (\d{3})|rejected \((\d{3})\)/.exec(error)?.slice(1).find(Boolean));
@@ -35,7 +41,8 @@ async function body(request:Request):Promise<Record<string,unknown> | null> {
   if (!bytes) return null;
   try {
     const value = JSON.parse(new TextDecoder().decode(bytes));
-    return value && typeof value === "object" && !Array.isArray(value) && typeof value.request_id === "string" ? value : null;
+    return value && typeof value === "object" && !Array.isArray(value) && typeof value.request_id === "string" &&
+      REQUEST_ID.test(value.request_id) ? value : null;
   } catch { return null; }
 }
 
@@ -78,7 +85,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       }
       if (parts.length === 2 && (parts[1] === "h3" || parts[1] === "upscale") && method === "POST") {
         const args = await body(request);
-        if (!args) return json({error:"Expected a JSON object with request_id."}, 400);
+        if (!args) return json({error:"Expected a JSON object with request_id of 1-96 letters, digits, _ or -."}, 400);
         return reply(await run(parts[1] === "h3" ? "generate_h3" : "upscale_video", args));
       }
       const prompt_id = parts[1]?.toLowerCase() ?? "";
@@ -88,23 +95,38 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         const value = data(progress) as Record<string,unknown>;
         if (progress.isError || value?.status !== "completed") return reply(progress);
         const page = await run("list_outputs", {prompt_id, limit:32});
-        const items = page.isError ? null : (data(page) as {items?:{index:number}[]})?.items;
-        return json({...value, outputs:items?.map(row => ({...row, url:STUDIO_API + "jobs/" + prompt_id + "/outputs/" + row.index})) ?? null});
+        const items = page.isError ? undefined : (data(page) as {items?:{index:number}[]})?.items;
+        // A failed listing is not an empty one: report it so the client can retry.
+        if (!Array.isArray(items)) return json({...value, outputs:null, outputs_error:"Cannot list the outputs now. Retry this read."});
+        return json({...value, outputs:items.map(row => ({...row, url:STUDIO_API + "jobs/" + prompt_id + "/outputs/" + row.index}))});
       }
-      if (parts.length === 3 && parts[2] === "cancel" && method === "POST") return reply(await run("cancel_job", {prompt_id}));
+      if (parts.length === 3 && parts[2] === "cancel" && method === "POST") {
+        // Studio may stop only Tela/VSR jobs. Read the live controller record, not the saved copy.
+        const plan = await callSplit(send, "get_job_workflow", {prompt_id}, origin);
+        if (plan.isError) return reply(plan);
+        const tool = (data(plan) as {tool?:unknown})?.tool;
+        if (tool !== "generate_h3" && tool !== "upscale_video")
+          return json({error:"Studio can cancel only generate_h3 and upscale_video jobs."}, 403);
+        return reply(await run("cancel_job", {prompt_id}));
+      }
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
         return output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
     }
     if (parts[0] === "inputs" && parts.length === 1 && method === "GET") {
-      const args:Record<string,unknown> = {};
-      for (const key of ["kind","query"]) if (q.has(key)) args[key] = q.get(key);
-      for (const key of ["offset","limit"]) if (q.has(key)) args[key] = Number(q.get(key));
-      return reply(await run("list_inputs", args));
+      // Empty parameters mean "not set"; the rest is checked here so mistakes return 400.
+      const args:Record<string,unknown> = {}, kind = q.get("kind") || undefined, query = q.get("query") || undefined;
+      const offset = q.get("offset") || undefined, limit = q.get("limit") || undefined;
+      if (kind !== undefined && !["image","audio","video"].includes(kind) || (query?.length ?? 0) > 120 ||
+          offset !== undefined && !/^\d{1,9}$/.test(offset) || limit !== undefined && !(/^\d{1,3}$/.test(limit) && +limit >= 1 && +limit <= 100))
+        return json({error:"kind is image, audio or video; query is up to 120 characters; offset >= 0; limit is 1-100."}, 400);
+      Object.assign(args, {kind, query, offset:offset && +offset, limit:limit && +limit});
+      return reply(await run("list_inputs", Object.fromEntries(Object.entries(args).filter(([,v]) => v !== undefined))));
     }
     if (parts[0] === "uploads" && parts.length === 2 && /^[0-9a-f]{64}$/.test(parts[1])) {
       const upload_id = parts[1];
-      if (method === "GET" && q.get("name")) return reply(await run("upload_media", {upload_id, filename:q.get("name")}));
-      if (method === "POST" && /^\d+$/.test(q.get("total") ?? "")) return reply(await run("upload_media", {upload_id, total_bytes:Number(q.get("total"))}));
+      // Starting a transfer creates staging files, so it is a POST like finishing one.
+      if (method === "POST" && q.get("name") && !q.has("total")) return reply(await run("upload_media", {upload_id, filename:q.get("name")}));
+      if (method === "POST" && /^\d+$/.test(q.get("total") ?? "") && !q.has("name")) return reply(await run("upload_media", {upload_id, total_bytes:Number(q.get("total"))}));
       if (method === "PUT" && /^\d+$/.test(q.get("offset") ?? "")) {
         const bytes = await readAtMost(new Response(request.body, {headers:request.headers}), PART);
         if (!bytes?.length) return json({error:"Send one part of 1 byte to 8 MiB."}, 413);
@@ -112,7 +134,8 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
           {method:"POST", headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/octet-stream"}, body:bytes, signal:AbortSignal.timeout(45_000)});
         const text = new TextDecoder().decode(await readAtMost(r, 4096) ?? new Uint8Array());
         if (r.ok) return new Response(text, {headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
-        return json({error:"Upload rejected (" + r.status + "): " + text.slice(0, 220)}, r.status < 500 ? r.status : 502);
+        if (r.status === 503) return json({error:"Split CPU is starting. Retry this part."}, 503, {"Retry-After":"2"});
+        return json({error:"Upload rejected (" + r.status + "): " + text.slice(0, 220)}, r.status >= 400 && r.status < 500 ? r.status : 502);
       }
     }
     return json({error:"Not found."}, 404);
