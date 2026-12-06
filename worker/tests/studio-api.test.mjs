@@ -37,6 +37,13 @@ async function setup(t) {
       if (r.headers.get("Range") === "bytes=9-") return new Response("gone", {status:404});
       return new Response("mp4", {status:206, headers:{"Content-Type":"video/mp4", "Content-Range":"bytes 0-2/10", "Set-Cookie":"leak=1"}});
     }
+    if (path === "/_remote_mcp/media") {
+      const q = new URL(r.url).searchParams;
+      if (q.get("name") === "cold.png") return new Response("starting", {status:503});
+      if (q.get("op") === "status" && q.get("name").length > 220) return new Response("Invalid filename", {status:400});
+      if (q.get("op") === "finish" && q.get("total") === "0") return new Response("Invalid size", {status:400});
+      return Response.json({upload_id:q.get("id"), next_offset:0, complete:false});
+    }
     if (path === "/_remote_mcp/cancel") return Response.json({prompt_id:(await r.clone().json()).prompt_id, status:"cancel_requested"});
     return new Response("ok");
   });
@@ -125,4 +132,25 @@ test("Studio streams outputs safely and keeps upstream error classes", async t =
   assert.equal(fileOutage.status, 503);
   assert.equal(fileOutage.headers.get("Retry-After"), "2");
   assert.equal((await call("/studio/api/v1/jobs/" + TELA + "/outputs/0", service, {headers:{Range:"bytes=9-"}})).status, 404);
+});
+
+test("Studio uploads relay Modal's own validation and startup status", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const upload = "/studio/api/v1/uploads/" + "b".repeat(64);
+  const start = await call(upload + "?name=a.png", service, {method:"POST"});
+  assert.equal(start.status, 200);
+  const sent = new URL(hits.at(-1).url).searchParams;
+  assert.equal(sent.get("op"), "status");
+  assert.equal(sent.get("name"), "a.png");
+  assert.equal(hits.at(-1).headers.get("X-Split-Remote-Tool"), "1");
+  assert.equal((await call(upload + "?name=" + "x".repeat(221), service, {method:"POST"})).status, 400);
+  assert.equal((await call(upload + "?total=0", service, {method:"POST"})).status, 400);
+  const cold = await call(upload + "?name=cold.png", service, {method:"POST"});
+  assert.equal(cold.status, 503);
+  assert.equal(cold.headers.get("Retry-After"), "2");
+  const before = hits.length;
+  const big = await call(upload + "?offset=0", service, {method:"PUT", body:new Uint8Array(8 * 1024 ** 2 + 1)});
+  assert.equal(big.status, 413);
+  assert.equal(hits.length, before);
 });

@@ -128,18 +128,23 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
     }
     if (parts[0] === "uploads" && parts.length === 2 && /^[0-9a-f]{64}$/.test(parts[1])) {
       const upload_id = parts[1];
-      // Starting a transfer creates staging files, so it is a POST like finishing one.
-      if (method === "POST" && q.get("name") && !q.has("total")) return reply(await run("upload_media", {upload_id, filename:q.get("name")}));
-      if (method === "POST" && /^\d+$/.test(q.get("total") ?? "") && !q.has("name")) return reply(await run("upload_media", {upload_id, total_bytes:Number(q.get("total"))}));
-      if (method === "PUT" && /^\d+$/.test(q.get("offset") ?? "")) {
-        const bytes = await readAtMost(new Response(request.body, {headers:request.headers}), PART);
-        if (!bytes?.length) return json({error:"Send one part of 1 byte to 8 MiB."}, 413);
-        const r = await send("/_remote_mcp/media?" + new URLSearchParams({id:upload_id, op:"part", offset:q.get("offset")!}),
-          {method:"POST", headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/octet-stream"}, body:bytes, signal:AbortSignal.timeout(45_000)});
+      // All three steps go straight to Modal's transfer handler, which validates the name, offset and size
+      // and answers 400/409 itself. Its status is returned as is; 503 means the CPU is starting.
+      const transfer = async (fields:Record<string,string>, body?:Uint8Array) => {
+        const r = await send("/_remote_mcp/media?" + new URLSearchParams({id:upload_id, ...fields}),
+          {method:"POST", headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/octet-stream"}, body, signal:AbortSignal.timeout(45_000)});
         const text = new TextDecoder().decode(await readAtMost(r, 4096) ?? new Uint8Array());
         if (r.ok) return new Response(text, {headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
-        if (r.status === 503) return json({error:"Split CPU is starting. Retry this part."}, 503, {"Retry-After":"2"});
+        if (r.status === 503) return json({error:"Split CPU is starting. Retry this step."}, 503, {"Retry-After":"2"});
         return json({error:"Upload rejected (" + r.status + "): " + text.slice(0, 220)}, r.status >= 400 && r.status < 500 ? r.status : 502);
+      };
+      // Starting a transfer creates staging files, so it is a POST like finishing one.
+      if (method === "POST" && q.has("name") && !q.has("total")) return await transfer({op:"status", name:q.get("name")!});
+      if (method === "POST" && q.has("total") && !q.has("name")) return await transfer({op:"finish", total:q.get("total")!});
+      if (method === "PUT" && q.has("offset")) {
+        const bytes = await readAtMost(new Response(request.body, {headers:request.headers}), PART);
+        if (!bytes?.length) return json({error:"Send one part of 1 byte to 8 MiB."}, 413);
+        return await transfer({op:"part", offset:q.get("offset")!}, bytes);
       }
     }
     return json({error:"Not found."}, 404);

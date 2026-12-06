@@ -11,8 +11,14 @@ const TERMINAL=new Set(["completed","failed","cancelled","not_found"]);
 type Output={index:number;filename:string;kind:string;url:string};
 type Tracked={prompt_id:string;tool:string;created:number};
 
+// Every call is safe to repeat (request_id and upload IDs make retries idempotent), so a 503 while the
+// split CPU starts is retried a few times before the error reaches the form.
 async function request<T>(path:string,init:RequestInit={}):Promise<T>{
-  const r=await fetch(API+path,{...init,headers:typeof init.body==="string"?{"Content-Type":"application/json"}:init.headers});
+  let r=await fetch(API+path,{...init,headers:typeof init.body==="string"?{"Content-Type":"application/json"}:init.headers});
+  for(let retry=0;r.status===503&&retry<10;retry++){
+    await new Promise(done=>setTimeout(done,1000*Number(r.headers.get("Retry-After")||2)));
+    r=await fetch(API+path,{...init,headers:typeof init.body==="string"?{"Content-Type":"application/json"}:init.headers});
+  }
   const text=await r.text();let data:unknown=text;
   try{data=JSON.parse(text)}catch{/* plain-text errors come from the proxy */}
   if(!r.ok)throw Error(data&&typeof data==="object"&&"error" in data?String(data.error):`HTTP ${r.status}: ${text.slice(0,200)}`);
