@@ -16,6 +16,8 @@ const MODE_LABEL:Record<Mode,string>={fl2va:"動画（T2V・I2V・最初と最�
 const PRESET_LABEL:Record<string,string>={viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
 // Fields with hints are taller; keep labels on one line across the row.
 const TOP={alignItems:"start"} as const;
+// Even vertical rhythm between the form's blocks; buttons keep their natural width.
+const FORM={display:"grid",gap:12} as const, START={justifySelf:"start"} as const;
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 
 /** Keeps one request_id per distinct submission, so pressing again after a lost reply never renders twice. */
@@ -102,7 +104,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
     <InputPicker label={label} value={value} onChange={onChange} inputs={inputs} api={api} onUploaded={reload} accept={accept}/>;
-  return <form className="panel" onSubmit={e=>{e.preventDefault();void submit()}}>
+  return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>H3 で生成（Tela）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
     <div className="form-grid" style={TOP}>
@@ -117,7 +119,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     {mode==="ref2va"&&<>
       {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
         {refs.length>1&&<button type="button" onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
-      {refs.length<9&&<button type="button" onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
+      {refs.length<9&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
       <div className="form-grid" style={TOP}>
         <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>
         <Field label="keyframe_until（任意）" hint="0〜1。Viggle Remake の既定は 0.9、0 で最終ステップまで固定"><input type="number" min={0} max={1} step={0.05} value={until} onChange={e=>setUntil(e.target.value)}/></Field>
@@ -165,10 +167,10 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
-  return <form className="panel" onSubmit={e=>{e.preventDefault();void submit()}}>
+  return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>動画を縦横2倍に拡大（VSR）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div className="segmented" role="group" aria-label="元の動画">
+    <div className="segmented" role="group" aria-label="元の動画" style={START}>
       <button type="button" aria-pressed={from==="job"} onClick={()=>setFrom("job")}>ジョブの出力</button>
       <button type="button" aria-pressed={from==="input"} onClick={()=>setFrom("input")}>入力素材</button>
     </div>
