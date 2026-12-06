@@ -22,7 +22,10 @@ GPU = "L40S"
 NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x"}
 MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"
+ENGINE_REPO = "OpenImagingLab/FlashVSR_Plus"
+MODEL_REPO = "ruchangyao/FlashVSR_plus"
 MODEL_REV = "46b79520946ac67dec94d1566490690953c7debc"
+MODEL_FILES = ("turbo/dit.safetensors", "turbo/lq_proj_in.safetensors", "TCDecoder.ckpt")
 ENGINE = "/opt/flashvsr"
 FORMATS = {".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska"}
 
@@ -30,17 +33,17 @@ FORMATS = {".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska"
 def image():
     import modal
 
-    models = f"https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/{MODEL_REV}"
+    models = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"
     return (modal.Image.debian_slim(python_version="3.12")
             .apt_install("ca-certificates", "curl", "ffmpeg", "git", "libgomp1")
             .run_commands(f"git init {ENGINE} && cd {ENGINE} && git fetch --depth=1 "
-                          f"https://github.com/OpenImagingLab/FlashVSR_Plus.git {SOURCE_REV} && git checkout FETCH_HEAD")
+                          f"https://github.com/{ENGINE_REPO}.git {SOURCE_REV} && git checkout FETCH_HEAD")
             .pip_install("torch==2.7.1", index_url="https://download.pytorch.org/whl/cu128")
             .run_commands(f"cd {ENGINE} && python -m pip install -r requirements.txt")
             .pip_install("av==15.1.0")
             .run_commands("mkdir -p /opt/flashvsr/ckpts/turbo", *(
                 f"curl -fL --retry 3 '{models}/{name}' -o {ENGINE}/ckpts/{name}"
-                for name in ("turbo/dit.safetensors", "turbo/lq_proj_in.safetensors", "TCDecoder.ckpt")))
+                for name in MODEL_FILES))
             .add_local_python_source("comfy_split", copy=True))
 
 

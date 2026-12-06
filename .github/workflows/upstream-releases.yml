@@ -26,4 +26,4 @@ jobs:
       - name: Check official stable releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/notify_upstream_releases.py
+        run: python3 -m scripts.notify_upstream_releases
