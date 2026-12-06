@@ -1,0 +1,107 @@
+# Split Studio：Tela と VSR を ComfyUI なしで使う
+
+Split Studio は、MiniMax-H3（Tela）の生成と動画の縦横2倍アップスケール（FlashVSR+ Turbo・SeedVR2）を、ComfyUI やチャットを使わずに投入する画面と REST API です。どちらのジョブも、ComfyUI を通らない専用 GPU ワーカーで実行されます。中身は MCP の `generate_h3` と `upscale_video` と同じで、入力の検証、GPU の選択、出力の保存先も変わりません。
+
+使い方は3通りあります。
+
+- ブラウザで `https://<SPLIT_PUBLIC_HOST>/studio` を開く
+- MCP の制作画面の「生成」タブを使う
+- 機械クライアント（curl、ComfyUI のカスタムノードなど）から REST API `/studio/api/v1` を呼ぶ
+
+## 前提
+
+Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要があります（[MCP 設定・運用ガイド](../mcp/setup.md)）。Studio はその `split_hostname` のホストで動き、`owner_email` と一致するブラウザの利用者だけが開けます。Modal 側の追加設定はありません。
+
+## ブラウザで使う
+
+`https://<SPLIT_PUBLIC_HOST>/studio` を開き、Cloudflare Access でログインします。
+
+- **生成（H3）**: モードとプリセットを選び、プロンプトを入力して「生成する」を押します。
+  - `fl2va` では最初と最後のフレームを、`ref2va` では参照素材を指定できます。
+  - Viggle Remake（`viggle_remake_swap`・`viggle_remake_edit`）は `ref2va` で選びます。`pins` と `keyframe_until` の意味は [MCP 利用ガイド](../mcp/usage.md#viggle-remake-で人物を差し替える動画を編集する) と同じです。
+  - 入力欄の「アップロード」から、手元の画像・動画・音声を split の入力素材に保存できます。
+- **アップスケール**: ジョブの出力（`prompt_id` と出力の番号）か入力素材の動画を選び、モデルを選んで「拡大する」を押します。
+- **ジョブ一覧**: このブラウザから投入したジョブを表示します。一覧は `localStorage` に保存され、ほかのブラウザとは共有されません。完了したジョブは「出力」から再生・表示でき、動画は「2倍に拡大」でアップスケールのフォームに渡せます。
+
+進捗は、未完了のジョブがあれば約5秒ごと、なければ約30秒ごとに確認します。タブが裏にある間は確認を止めます。Tela は段階（キュー待ち・初期化・実行・保存など）しか報告しないので、ステップ数は表示されません。
+
+同じ内容で「生成する」を押し直すと、前回と同じ `request_id` で送ります。応答が途切れても、ジョブが二重に作られることはありません。
+
+## MCP の制作画面で使う
+
+チャットで「制作画面を開いて」と頼み、「生成」タブを開きます。フォームは Studio と同じです。投入したジョブは「ジョブ」タブで確認できます。
+
+## REST API
+
+ベースは `https://<SPLIT_PUBLIC_HOST>/studio/api/v1` です。本文と応答は JSON です。
+
+| メソッドとパス | 内容 |
+| --- | --- |
+| `POST /jobs/h3` | H3 を生成する。本文は `generate_h3` の引数（`request_id` を含む） |
+| `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
+| `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
+| `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する |
+| `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
+| `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧 |
+| `GET /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
+| `PUT /uploads/<upload_id>?offset=<n>` | 本文に 8 MiB 以下の1パートを送る |
+| `POST /uploads/<upload_id>?total=<バイト数>` | アップロードを完了する。`filename` が `refs` などに渡す入力名 |
+
+- `upload_id` は、クライアントが決める64桁の16進数です。ファイル内容の SHA-256 などを使います。上限は1ファイル 256 MiB です。
+- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
+- `request_id` は新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
+- split の CPU が起動中のときは 503 と `Retry-After: 2` を返します。数秒待って同じ内容を送り直します。
+
+### 例
+
+次の例は、サービストークンで H3 の動画を1本生成し、完了後に出力を保存します。
+
+```bash
+API="https://<SPLIT_PUBLIC_HOST>/studio/api/v1"
+AUTH=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+curl -sS "${AUTH[@]}" -H "Content-Type: application/json" "$API/jobs/h3" \
+  -d '{"request_id":"cat-001","mode":"fl2va","preset":"fl2va_turbo8","prompt":"A cat walking on the beach","frames":73}'
+# 返った prompt_id で進捗を確認する
+curl -sS "${AUTH[@]}" "$API/jobs/<prompt_id>"
+# status が completed になったら出力を保存する
+curl -sS "${AUTH[@]}" -o out.mp4 "$API/jobs/<prompt_id>/outputs/0"
+```
+
+## 機械クライアント用のサービストークンを設定する
+
+REST API を機械クライアントから呼ぶには、Cloudflare Access のサービストークンを使います。ブラウザだけで使う場合、この設定は不要です。
+
+1. Zero Trust の Access → Service credentials でサービストークンを作成します。期限は運用できる範囲で短くします。Client ID と Client Secret は作成時にしか表示されないので、すぐに保管します。
+2. split ホストの Access アプリケーションに、このトークンを含む Service Auth ポリシーを追加します。
+3. Worker の secret `SPLIT_STUDIO_API` に Client ID を登録します。
+
+   ```bash
+   cd worker
+   npx wrangler secret put SPLIT_STUDIO_API
+   # 入力: {"client_ids":["<CF_ACCESS_CLIENT_ID>"]}
+   ```
+
+4. 次の2点を確認します。
+   - `curl "${AUTH[@]}" "$API/jobs"` が 200 を返す
+   - 同じトークンで `https://<SPLIT_PUBLIC_HOST>/object_info` を開くと 403 になる
+
+トークンを止めるときは、`SPLIT_STUDIO_API` から Client ID を外すか、Access でトークンを失効させます。どちらも即時に反映されます。
+
+## サービストークンの安全性
+
+サービストークンは、期限付きの固定された ID とシークレットの組です。漏れると、失効させるまで誰でも API を呼べます。主な被害は GPU の利用料金と、入力素材・出力の閲覧です。
+
+被害の範囲は次のように抑えています。
+
+- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。
+- 同時に実行される生成は、gateway の上限で最大3件です。
+- Access の管理画面で、トークンをすぐに失効・更新できます。利用は Access のログに残ります。
+
+運用では次を守ります。
+
+- トークンは短めの期限で発行し、使う場所ごとに分けます。
+- カスタムノードなどでは、トークンを環境変数か設定ファイルから読みます。ノードの入力欄に書くと、ワークフローの JSON や画像のメタデータに保存されて漏れます。
+- 使わなくなったトークンは、`SPLIT_STUDIO_API` から外して失効させます。
+
+ブラウザからの書き込み（POST・PUT）は、同じオリジンのページからだけ受け付けます。ほかのサイトから、ログイン中のブラウザを使ってジョブを投入されることはありません。

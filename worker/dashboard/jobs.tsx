@@ -39,7 +39,7 @@ const TERMINAL = new Set<string>(["completed", "failed", "cancelled","not_found"
 export const STATUS_LABEL: Record<string, string> = {
   unknown: "状態不明", not_found: "保存期間終了・不明", queued: "待機", dispatching: "割り当て中", running: "実行中", completed: "完了", failed: "失敗", cancelled: "中止",
 };
-const PHASE_LABEL: Record<string, string> = {
+export const PHASE_LABEL: Record<string, string> = {
   queued: "キュー待ち", dispatching: "割り当て", waiting_for_gpu: "GPU確保待ち", initializing: "初期化",
   executing: "実行", saving: "保存", finished: "終了", unknown: "状態不明",
 };

@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import worker from "../src/index.ts";
+
+const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
+const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
+  MODAL_ORIGINS:JSON.stringify({[host]:origin, "models.example.com":"https://models.modal.run"}),
+  SPLIT_STUDIO_API:JSON.stringify({client_ids:["studio.access"]}),
+  SPLIT_REMOTE_MCP:JSON.stringify({hostname:"mcp.example.com", split_hostname:host, origin, audience:"oauth", owner_email:"owner@example.com"})};
+
+// The Worker caches the team's JWKS per isolate, so both tests share one key.
+const {privateKey, publicKey} = await generateKeyPair("RS256");
+const jwk = {...await exportJWK(publicKey), kid:"studio"};
+
+async function setup(t) {
+  const sign = claims => new SignJWT({type:"app", ...claims}).setProtectedHeader({alg:"RS256", kid:jwk.kid})
+    .setIssuer(team).setAudience("browser").setExpirationTime("5m").sign(privateKey);
+  const hits = [];
+  t.mock.method(globalThis, "fetch", async r => {
+    if (r === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
+    hits.push(r);
+    const path = new URL(r.url).pathname;
+    if (path === "/split/startup") return Response.json({ready:true, failed:false});
+    if (path === "/_remote_mcp/h3") return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555", number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    return new Response("ok");
+  });
+  const call = (path, token, init = {}) => worker.fetch(new Request("https://" + host + path,
+    {...init, headers:{"CF-Access-Jwt-Assertion":token, ...init.headers}}), env);
+  return {sign, hits, call};
+}
+
+test("a Studio service token reaches only the Studio API on the split host", async t => {
+  const {sign, hits, call} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const unknown = await sign({sub:"", common_name:"other.access"});
+  for (const path of ["/studio", "/studio/app.js", "/object_info", "/api/prompt", "/mcp-approvals/x", "/split/mode"])
+    assert.equal((await call(path, service)).status, 403, path);
+  assert.equal((await worker.fetch(new Request("https://models.example.com/studio/api/v1/jobs",
+    {headers:{"CF-Access-Jwt-Assertion":service}}), env)).status, 403);
+  assert.equal((await call("/studio/api/v1/jobs", unknown)).status, 403);
+  assert.equal(hits.length, 0);
+
+  const response = await call("/studio/api/v1/jobs/h3", service, {method:"POST",
+    headers:{"Content-Type":"application/json", "X-Split-Remote-Tool":"forged", "Idempotency-Key":"forged", "CF-Access-Client-Secret":"edge-only"},
+    body:JSON.stringify({request_id:"studio-1", mode:"fl2va", prompt:"a cat"})});
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).prompt_id, "11111111-2222-4333-8444-555555555555");
+  const submit = hits.find(r => r.url === origin + "/_remote_mcp/h3");
+  assert.equal(submit.headers.get("Idempotency-Key"), "remote-mcp:studio-1");
+  assert.equal(submit.headers.get("X-Split-Remote-Tool"), "1");
+  assert.equal(submit.headers.get("X-Modal-Execution-Mode"), "split");
+  assert.equal(submit.headers.get("Modal-Secret"), "secret");
+  for (const name of ["CF-Access-Jwt-Assertion", "CF-Access-Client-Secret"]) assert.equal(submit.headers.get(name), null);
+  assert.deepEqual(await submit.json(), {mode:"fl2va", prompt:"a cat"});
+});
+
+test("the Studio page and API are limited to the owner, with same-origin writes", async t => {
+  const {sign, hits, call} = await setup(t);
+  const owner = await sign({sub:"user", email:"Owner@example.com"}), other = await sign({sub:"user", email:"another@example.com"});
+  assert.equal((await call("/studio", other)).status, 403);
+  assert.equal((await call("/studio/api/v1/jobs", other)).status, 403);
+  const page = await call("/studio", owner);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
+  assert.equal((await call("/studio/app.js", owner)).status, 200);
+  const body = JSON.stringify({request_id:"studio-2", mode:"image", prompt:"a cat"});
+  for (const headers of [{}, {Origin:"https://evil.example"}, {Origin:"null"}])
+    assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
+  assert.equal(hits.length, 0);
+  assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});

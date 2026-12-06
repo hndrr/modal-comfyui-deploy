@@ -6,5 +6,5 @@
     "noUnusedLocals": true, "noUnusedParameters": true,
     "allowImportingTsExtensions": true, "jsx": "react-jsx"
   },
-  "include": ["*.ts", "../dashboard/**/*.ts", "../dashboard/**/*.tsx"]
+  "include": ["*.ts", "../dashboard/**/*.ts", "../dashboard/**/*.tsx", "../studio/**/*.ts", "../studio/**/*.tsx"]
 }

@@ -19,6 +19,8 @@ Modal 上の ComfyUI の手前に Cloudflare Access を置き、許可した利�
 | `TEAM_DOMAIN` | 必須 | Access の Team domain。`<ACCESS_TEAM_ORIGIN>`。Zero Trust → Settings → Custom Pages で確認する |
 | `POLICY_AUD` | 必須 | Access アプリの Application Audience (AUD) Tag。アプリの Overview で確認する |
 
+Split 構成の MCP や Studio で使う secret（`SPLIT_REMOTE_MCP`、`SPLIT_STUDIO_API` など）は、それぞれのガイドで説明する。Studio の REST API を機械クライアントから呼ぶ場合は、[Split Studio のサービストークン設定](../guides/split-studio.md#機械クライアント用のサービストークンを設定する)に従い、split ホストの Access アプリに Service Auth ポリシーを追加して、Client ID を `SPLIT_STUDIO_API` に登録する。
+
 **Proxy Auth トークンは Modal ワークスペース単位で発行する。** `MODAL_KEY` / `MODAL_SECRET` は、そのうち 1 つのワークスペースのペアを既定値として置く設定であり、別ワークスペースにも通用するキーではない。同じワークスペース内の複数のModal Appには同じペアを使える。
 
 `MODAL_ORIGINS` / `TEAM_DOMAIN` / `POLICY_AUD` は秘密情報というより「リポジトリに置きたくない環境固有の値」である。`wrangler dev` / `wrangler deploy` には `--var key:value` があるのでコマンドラインからも渡せるが、値がシェル履歴に残るうえ毎回指定が必要になるため、デプロイ用の値は secret に寄せている。

@@ -1,0 +1,122 @@
+import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
+import {callSplit} from "./remote-mcp.ts";
+import {readAtMost} from "./bounded-response.ts";
+
+// REST surface for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
+// Every operation reuses the MCP tool path, so Modal still validates each submission once.
+type Send = (path:string, init:RequestInit) => Promise<Response>;
+export const STUDIO_API = "/studio/api/v1/";
+const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function json(body:unknown, status = 200, headers:Record<string,string> = {}) {
+  return new Response(JSON.stringify(body), {status, headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",...headers}});
+}
+
+function data(result:CallToolResult):unknown {
+  if (result.structuredContent) return result.structuredContent;
+  const item = result.content.find(c => c.type === "text");
+  const text = item?.type === "text" ? item.text : "";
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+function reply(result:CallToolResult):Response {
+  const value = data(result);
+  if (!result.isError) return json(value);
+  if (value && typeof value === "object") return json(value, (value as {status?:unknown}).status === "not_found" ? 404 : 502);
+  const error = String(value || "Split request failed.");
+  if (/is starting/.test(error)) return json({error}, 503, {"Retry-After":"2"});
+  const code = Number(/HTTP (\d{3})|rejected \((\d{3})\)/.exec(error)?.slice(1).find(Boolean));
+  return json({error}, code >= 400 && code < 500 ? code : 502);
+}
+
+async function body(request:Request):Promise<Record<string,unknown> | null> {
+  const bytes = await readAtMost(new Response(request.body, {headers:request.headers}), JSON_LIMIT);
+  if (!bytes) return null;
+  try {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    return value && typeof value === "object" && !Array.isArray(value) && typeof value.request_id === "string" ? value : null;
+  } catch { return null; }
+}
+
+async function output(request:Request, run:(name:string,args:Record<string,unknown>)=>Promise<CallToolResult>, media:Send, prompt_id:string, index:number) {
+  const page = await run("list_outputs", {prompt_id, offset:index, limit:1});
+  if (page.isError) return reply(page);
+  const row = (data(page) as {items?:{index:number;filename:string;subfolder?:string}[]})?.items?.[0];
+  if (row?.index !== index) return json({error:"No output at that index."}, 404);
+  const headers = new Headers();
+  for (const name of ["Range","If-Range","If-None-Match"]) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  const r = await media("/view?" + new URLSearchParams({type:"output", filename:row.filename, subfolder:row.subfolder ?? ""}),
+    {method:"GET", headers, signal:request.signal});
+  if (![200,206,304,416].includes(r.status)) {
+    await r.body?.cancel();
+    return json({error:"Cannot read the output (HTTP " + r.status + ")."}, 502);
+  }
+  const out = new Headers({"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+    "Content-Security-Policy":"sandbox; default-src 'none'",
+    "Content-Disposition":"inline; filename*=UTF-8''" + encodeURIComponent(row.filename)});
+  for (const name of ["Content-Type","Content-Length","Content-Range","Accept-Ranges","ETag","Last-Modified"]) {
+    const value = r.headers.get(name);
+    if (value) out.set(name, value);
+  }
+  return new Response(r.body, {status:r.status, headers:out});
+}
+
+export async function studioApi(request:Request, send:Send, mediaSend:Send | undefined, origin:string):Promise<Response> {
+  const url = new URL(request.url), q = url.searchParams, method = request.method;
+  const parts = url.pathname.slice(STUDIO_API.length).split("/");
+  const run = (name:string, args:Record<string,unknown>) => callSplit(send, name, args, origin, undefined, mediaSend);
+  try {
+    if (parts[0] === "jobs") {
+      if (parts.length === 1 && method === "GET") {
+        const ids = (q.get("ids") ?? "").split(",").filter(Boolean);
+        if (ids.length > 64 || !ids.every(id => UUID.test(id))) return json({error:"ids must be up to 64 prompt_ids."}, 400);
+        return reply(await run("read_split_dashboard_jobs", {prompt_ids:ids.map(id => id.toLowerCase())}));
+      }
+      if (parts.length === 2 && (parts[1] === "h3" || parts[1] === "upscale") && method === "POST") {
+        const args = await body(request);
+        if (!args) return json({error:"Expected a JSON object with request_id."}, 400);
+        return reply(await run(parts[1] === "h3" ? "generate_h3" : "upscale_video", args));
+      }
+      const prompt_id = parts[1]?.toLowerCase() ?? "";
+      if (!UUID.test(prompt_id)) return json({error:"Not found."}, 404);
+      if (parts.length === 2 && method === "GET") {
+        const progress = await run("get_job_progress", {prompt_id});
+        const value = data(progress) as Record<string,unknown>;
+        if (progress.isError || value?.status !== "completed") return reply(progress);
+        const page = await run("list_outputs", {prompt_id, limit:32});
+        const items = page.isError ? null : (data(page) as {items?:{index:number}[]})?.items;
+        return json({...value, outputs:items?.map(row => ({...row, url:STUDIO_API + "jobs/" + prompt_id + "/outputs/" + row.index})) ?? null});
+      }
+      if (parts.length === 3 && parts[2] === "cancel" && method === "POST") return reply(await run("cancel_job", {prompt_id}));
+      if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
+        return output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
+    }
+    if (parts[0] === "inputs" && parts.length === 1 && method === "GET") {
+      const args:Record<string,unknown> = {};
+      for (const key of ["kind","query"]) if (q.has(key)) args[key] = q.get(key);
+      for (const key of ["offset","limit"]) if (q.has(key)) args[key] = Number(q.get(key));
+      return reply(await run("list_inputs", args));
+    }
+    if (parts[0] === "uploads" && parts.length === 2 && /^[0-9a-f]{64}$/.test(parts[1])) {
+      const upload_id = parts[1];
+      if (method === "GET" && q.get("name")) return reply(await run("upload_media", {upload_id, filename:q.get("name")}));
+      if (method === "POST" && /^\d+$/.test(q.get("total") ?? "")) return reply(await run("upload_media", {upload_id, total_bytes:Number(q.get("total"))}));
+      if (method === "PUT" && /^\d+$/.test(q.get("offset") ?? "")) {
+        const bytes = await readAtMost(new Response(request.body, {headers:request.headers}), PART);
+        if (!bytes?.length) return json({error:"Send one part of 1 byte to 8 MiB."}, 413);
+        const r = await send("/_remote_mcp/media?" + new URLSearchParams({id:upload_id, op:"part", offset:q.get("offset")!}),
+          {method:"POST", headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/octet-stream"}, body:bytes, signal:AbortSignal.timeout(45_000)});
+        const text = new TextDecoder().decode(await readAtMost(r, 4096) ?? new Uint8Array());
+        if (r.ok) return new Response(text, {headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+        return json({error:"Upload rejected (" + r.status + "): " + text.slice(0, 220)}, r.status < 500 ? r.status : 502);
+      }
+    }
+    return json({error:"Not found."}, 404);
+  } catch {
+    return json({error:"Split request failed. Retry submissions with the same request_id."}, 502);
+  }
+}

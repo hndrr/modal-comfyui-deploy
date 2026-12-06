@@ -3,13 +3,14 @@ import {createRoot} from "react-dom/client";
 import {Tabs,TabsList,TabsTab} from "@ui-sdk/react/tabs";
 import {call,connect,getLaunch,openLink,payload,subscribe,type Section,type Args} from "./host";
 import {Jobs,type JobsData,type Job} from "./jobs";
-import {Assets,isDirectMedia} from "./assets";
+import {Assets,isDirectMedia,upload} from "./assets";
+import {H3Form,UpscaleForm,type FormApi,type Input} from "../studio/forms";
 import {Workflows} from "./workflows";
 import {Admin} from "./admin";
 import {Facts,errorText} from "./facts";
 import "./dashboard.css";
 
-const labels={jobs:"ジョブ",workflows:"ワークフロー",assets:"素材・出力",admin:"管理"};
+const labels={jobs:"ジョブ",generate:"生成",workflows:"ワークフロー",assets:"素材・出力",admin:"管理"};
 const tool=window.splitDashboardConfig.tool;
 function entry(args:Args):Section{
   if(tool==="open_split_dashboard")return Object.hasOwn(labels,String(args.section))?args.section as Section:"jobs";
@@ -18,6 +19,12 @@ function entry(args:Args):Section{
   if(["enqueue_workflow","generate_h3","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
   return "admin";
 }
+// The Tela/VSR forms shared with the standalone Studio page, over MCP tool calls.
+const formApi:FormApi={
+  listInputs:async()=>((await call("list_inputs",{limit:100})) as {items?:Input[]}).items??[],
+  upload:async(file,progress)=>{const r=await upload(file,progress);if(!r.filename)throw Error("アップロード結果を確認できません。");return r.filename},
+  submit:(tool,args)=>call(tool,args) as Promise<{prompt_id?:string}>,
+};
 const CANCEL:Record<string,string>={cancel_requested:"中断を要求しました。実行中のノードが終わるまで処理が続くことがあります。",cancelled:"ジョブを中止しました。"};
 /** A short summary of a tool reply opened directly from chat. */
 function Receipt({tool,value}:{tool:string;value:unknown}){
@@ -97,6 +104,8 @@ function Workspace(){
     {!launch.ready||!launch.result?(!launch.error&&<p className="msg" data-tone="info" role="status">MCPに接続中…</p>):<>
       {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);requestEdit(n=>n+1);navigate("workflows")}}/>}
         <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span className="muted" role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}</div>{err&&<p className="msg" data-tone="error" role="alert">{err}</p>}</>}
+      {(section==="generate"||visited.includes("generate"))&&<div hidden={section!=="generate"}>
+        <H3Form api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><UpscaleForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/></div>}
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined} onJob={id=>{choose(id);navigate("jobs")}}/>}
       {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows request={editRequest} promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}

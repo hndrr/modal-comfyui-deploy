@@ -4,7 +4,7 @@
 
 ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと、制作画面専用の内部ツールをまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
 
-`open_split_dashboard` は制作画面を開きます。任意の `section` は `jobs`（既定）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
+`open_split_dashboard` は制作画面を開きます。任意の `section` は `jobs`（既定）、`generate`（H3 の生成とアップスケールのフォーム）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
 
 履歴照会、検索、生成、管理操作の結果はチャットに返ります。画面で確認したいときは「制作画面を開いて」と依頼してください。画像・音声・動画・3Dのビューアと動画の赤入れは個別に開けます。
 
