@@ -16,7 +16,8 @@ concurrency:
 
 jobs:
   notify:
-    if: github.repository == 'hndrr/modal-comfyui-deploy' && github.ref_name == github.event.repository.default_branch
+    # schedule イベントの payload には repository が含まれず、定期実行は常に既定ブランチで動く。
+    if: github.repository == 'hndrr/modal-comfyui-deploy' && (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
