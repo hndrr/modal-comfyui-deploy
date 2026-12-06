@@ -4,7 +4,7 @@ import tempfile
 from itertools import islice
 from pathlib import Path
 
-ENGINE_REV = "2759cb05c1ece1408506bcced0f094af9e823e10"
+ENGINE_REV = "825c96f06ddbe1611a128b9365cac15383deb20c"
 ENGINE_REPO = "leejet/stable-diffusion.cpp"
 MODEL_REPO = "Comfy-Org/SeedVR2"
 MODEL_REV = "a31b4bb015e3c4c5e0f518cfbe071c808e3929ce"
