@@ -1,5 +1,5 @@
 import {useEffect,useId,useRef,useState,type ReactNode} from "react";
-import {H3_AUDIO,H3_GPUS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
+import {H3_AUDIO,H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
 
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
 // Studio passes a REST adapter, the MCP dashboard passes its tool-call adapter.
@@ -90,19 +90,36 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
   const [size,setSize]=useState("832x480"),[frames,setFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<string[]>([""]);
+  const [gpuLimit,setGpuLimit]=useState("");
+  const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
   const [pins,setPins]=useState(""),[until,setUntil]=useState("");
+  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("");
+  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState("");
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState(""),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
-  function changeMode(next:Mode){setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("")}
+  const remake=preset.startsWith("viggle_remake_");
+  function changeMode(next:Mode){
+    setMode(next);setPreset(PRESETS[next][0]);setFrames(next==="image"?"1":"73");setFormat("");
+    setCanvas("");setMask("");setDenoise("");setFacefix(false);
+  }
   function build(){
     const args:Record<string,unknown>={mode,prompt};
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",number(frames));set("seed",number(seed));
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
-    if(mode!=="image")set("audio",audio);
+    set("gpu_limit",number(gpuLimit));
+    if(mode!=="image"){
+      set("audio",audio);set("window_frames",number(windowFrames));set("window_blend",windowBlend.trim());
+    }
     if(mode==="fl2va"){set("first_frame",first);set("last_frame",last)}
+    if(canvas){
+      args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
+      if(mask&&facefix)args.facefix=true;
+    }
+    const refmodFiles=refmods.split("\n").map(name=>name.trim()).filter(Boolean);
+    if(refmodFiles.length)args.refmods=refmodFiles;
     if(mode==="ref2va"){
       const files=refs.filter(Boolean);if(files.length)args.refs=files;
       const list=pins.split(/[\s,]+/).filter(Boolean).map(Number);if(list.length)args.pins=list;
@@ -125,7 +142,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
-    <InputPicker label={label} value={value} onChange={onChange} inputs={accept==="image/*"?inputs.filter(i=>!i.kind||i.kind==="image"):inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
+    <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
   return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>H3 で生成（Tela）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
@@ -139,10 +156,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     <Field label="ネガティブプロンプト（任意）"><textarea rows={2} value={negative} onChange={e=>setNegative(e.target.value)} maxLength={8192}/></Field>
     {mode==="fl2va"&&<div className="form-grid" style={TOP}>{picker("最初のフレーム（任意）",first,setFirst)}{picker("最後のフレーム（任意）",last,setLast)}</div>}
     {mode==="ref2va"&&<>
+      <small>{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>
       {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
         {/* A finished upload writes to its row index, so rows stay put while one is in flight. */}
         {refs.length>1&&<button type="button" disabled={uploads.busy} onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
-      {refs.length<9&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
+      {refs.length<(remake ? 9 : H3_MAX_REFS)&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
       <div className="form-grid" style={TOP}>
         <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>
         <Field label="keyframe_until（任意）" hint="0〜1。Viggle Remake の既定は 0.9、0 で最終ステップまで固定"><input type="number" min={0} max={1} step={0.05} value={until} onChange={e=>setUntil(e.target.value)}/></Field>
@@ -157,6 +175,22 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="GPU"><select value={gpu} onChange={e=>setGpu(e.target.value)}>{H3_GPUS.map(v=><option key={v}>{v}</option>)}</select></Field>
     </div>
     <datalist id="h3-frames">{[22,39,73,124,175,226].map(v=><option key={v} value={v}/>)}</datalist>
+    <details key={mode}><summary>マスク編集・RefMod</summary><div className="form-grid" style={TOP}>
+      {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
+      {canvas&&<>
+        {picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
+        <Field label="編集の強さ" hint="0 より大きく 1 以下。小さいほど元の絵を残します">
+          <input type="number" min={0} max={1} step="any" value={denoise} onChange={e=>setDenoise(e.target.value)}
+            ref={input=>{
+              if (!input) return;
+              const value = input.valueAsNumber;
+              input.setCustomValidity(value <= 0 || value > 1 ? "編集の強さは 0 より大きく 1 以下で指定してください。" : "");
+            }}/>
+        </Field>
+        {mask&&<label><input type="checkbox" checked={facefix} onChange={e=>setFacefix(e.target.checked)}/> FaceFix（マスク領域を拡大して補正）</label>}
+      </>}
+      <Field label="RefMod" hint="refmods/ 以下の .safetensors を1行に1つ"><textarea rows={2} value={refmods} onChange={e=>setRefmods(e.target.value)}/></Field>
+    </div></details>
     <details><summary>詳細設定</summary><div className="form-grid" style={TOP}>
       <Field label="steps"><input type="number" min={1} max={100} value={steps} onChange={e=>setSteps(e.target.value)}/></Field>
       <Field label="cfg"><input type="number" min={1} max={20} step={0.1} value={cfg} onChange={e=>setCfg(e.target.value)}/></Field>
@@ -164,7 +198,12 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       <Field label="shift" hint="例: 6/3"><input value={shift} onChange={e=>setShift(e.target.value)}/></Field>
       <Field label="quant.dit"><select value={dit} onChange={e=>setDit(e.target.value)}><option value="">既定</option>{H3_QUANT_DIT.map(v=><option key={v}>{v}</option>)}</select></Field>
       {mode!=="image"&&<Field label="quant.vae_video_dec" hint="int4 は L40S で実行"><select value={vae} onChange={e=>setVae(e.target.value)}><option value="">既定</option>{H3_QUANT_VAE_VIDEO_DEC.map(v=><option key={v}>{v}</option>)}</select></Field>}
-      <Field label="quant.text"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
+      <Field label="GPU 稼働率の目安（%）" hint="10〜100。低くすると生成に時間がかかります"><input type="number" min={10} max={100} placeholder="100" value={gpuLimit} onChange={e=>setGpuLimit(e.target.value)}/></Field>
+      {mode!=="image"&&<>
+        <Field label="ウィンドウのフレーム数"><input type="number" min={22} max={362} value={windowFrames} onChange={e=>setWindowFrames(e.target.value)}/></Field>
+        <Field label="ウィンドウの合成方法" hint="例: warmup:2:5。各区間を2ステップずつ生成し、5フレームを引き継ぎます"><input value={windowBlend} onChange={e=>setWindowBlend(e.target.value)}/></Field>
+      </>}
+      <Field label="quant.text" hint="既定は int8。nvfp4 と nvfp4a8 は RTX-PRO-6000 専用"><select value={text} onChange={e=>setText(e.target.value)}><option value="">既定</option>{H3_QUANT_TEXT.map(v=><option key={v}>{v}</option>)}</select></Field>
       <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors"><input value={checkpoint} onChange={e=>setCheckpoint(e.target.value)}/></Field>
     </div></details>
     <div className="toolbar"><button type="submit" data-variant="primary" disabled={busy||uploads.busy}>{busy?"送信中…":uploads.busy?"アップロード中…":"生成する"}</button></div>

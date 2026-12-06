@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import {H3_AUDIO, H3_GPUS, H3_MODES, H3_OUTPUT_FORMATS, H3_PRESETS, H3_QUANT_DIT, H3_QUANT_TEXT, H3_QUANT_VAE_VIDEO_DEC, H3_SAMPLERS, UPSCALE_MODELS} from "./h3-options.ts";
+import {H3_AUDIO, H3_GPUS, H3_MAX_REFS, H3_MODES, H3_OUTPUT_FORMATS, H3_PRESETS, H3_QUANT_DIT, H3_QUANT_TEXT, H3_QUANT_VAE_VIDEO_DEC, H3_SAMPLERS, UPSCALE_MODELS} from "./h3-options.ts";
 
 import {libraryRequest} from "../../mcp/library.mjs";
 import {adminTools} from "./admin-tools.ts";
@@ -276,7 +276,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     _meta:{...dashboard("upload_media"),"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
   server.registerTool("list_models",{_meta:dashboard("list_models"),description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
-  server.registerTool("get_job_progress",{_meta:dashboard("get_job_progress"),description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : ""),annotations:deliveryRead,
+  server.registerTool("get_job_progress",{_meta:dashboard("get_job_progress"),description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max; H3 video generation reports unit=percent and max=100), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : ""),annotations:deliveryRead,
     inputSchema:{prompt_id:z.uuid(),...(delivery ? {outputs_offset:z.number().int().nonnegative().optional()} : {})}}, a=>call("get_job_progress",a));
   server.registerTool("cancel_job",{_meta:dashboard("cancel_job"),description:"Cancel exactly one queued or running split prompt_id. cancel_requested means interruption is pending; check queue status. Finished outputs are retained.",
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
@@ -296,7 +296,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       model:z.enum(UPSCALE_MODELS).optional().describe("Upscaler: flashvsr = FlashVSR+ Turbo (default), seedvr2 = SeedVR2 3B INT8."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
-  server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated Tela GPU worker. For Viggle Remake character swaps and video edits, use ref2va with a guide video and reference images. Returns prompt_id immediately. Inspect progress and outputs with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files must already be stored in split inputs (via upload_media, reuse_output or list_inputs).",
+  server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated Tela GPU worker. For Viggle Remake character swaps and video edits, use ref2va with a guide video and reference images or visual RefMods. Returns prompt_id immediately. Inspect progress and outputs with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files must already be stored in split inputs (via upload_media, reuse_output or list_inputs).",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{
       request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
@@ -308,8 +308,19 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       loras:z.array(z.union([relative,z.object({name:relative,strength:z.number().min(-4).max(4).optional(),mode:z.enum(["fold","branch","ref"]).optional()})])).max(4).optional(),
       first_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
       last_frame:relative.optional().describe("Input image filename under split inputs (mode=fl2va only)."),
-      refs:z.array(z.union([relative,z.object({filename:relative,size:z.string().max(32).optional()})])).max(9).optional().describe("Input image/video/audio filenames under split inputs (mutually exclusive with first_frame/last_frame)."),
-      pins:z.array(z.number().int().nonnegative()).max(9).optional().describe("Zero-based output frame indices, one per reference image in order. Omit for unpinned reference sheets."),
+      refs:z.array(z.union([relative,z.object({filename:relative,size:z.string().max(32).optional()})])).max(H3_MAX_REFS).optional().describe("Split input filenames, mutually exclusive with first_frame/last_frame. In ref2va, refer to videos in order as <Video 1>, <Video 2>, etc. Multiple videos require no window_frames; forced audio requires a separate audio file. Viggle Remake takes one video."),
+      canvas:relative.optional().describe("Split input to edit. For video output, supply a video with at least the requested number of frames."),
+      mask:z.union([relative,z.object({
+        filename:relative, invert:z.boolean().optional(), grow:z.number().int().min(0).max(256).optional(),
+        feather:z.number().int().min(0).max(256).optional(),
+      })]).optional().describe("Image or video mask under split inputs. White edits the canvas, black preserves it. Grow and feather are in pixels."),
+      denoise:z.number().gt(0).max(1).optional().describe("Canvas edit strength. Lower values preserve more of the source."),
+      diff_diffusion:z.enum(["auto","on","off"]).optional().describe("Differential diffusion for a canvas mask."),
+      facefix:z.boolean().optional().describe("Render a crop around the masked region and composite it back. Requires canvas and mask."),
+      refmods:z.array(z.union([relative,z.object({
+        name:relative, strength:z.number().min(0).max(1).optional(), copies:z.number().int().min(1).max(10).optional(),
+      })])).max(9).optional().describe("Pre-encoded H3 reference .safetensors files under models/refmods/. Strength and copies default to 1."),
+      pins:z.array(z.number().int().nonnegative()).max(H3_MAX_REFS).optional().describe("Zero-based output frame indices, one per reference image in order. Omit for unpinned reference sheets."),
       keyframe_until:z.number().min(0).max(1).optional().describe("Release pinned keyframes when denoising sigma falls below this value. Viggle Remake defaults to 0.9. Use 0 to hold through the last step."),
       size:z.string().max(32).optional().describe("Target resolution such as '832x480' or '0.92mp' (alternative to width+height)."),
       width:z.number().int().min(256).max(4096).optional(),
@@ -319,7 +330,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       audio:z.enum(H3_AUDIO).optional().describe("Video audio mode (video modes only; pass external audio files via refs)."),
       output_format:z.enum(H3_OUTPUT_FORMATS).optional(),
       crf:z.number().int().min(0).max(51).optional(),
-      quant:z.object({dit:z.enum(H3_QUANT_DIT).optional(),vae_video_dec:z.enum(H3_QUANT_VAE_VIDEO_DEC).optional(),text:z.enum(H3_QUANT_TEXT).optional()}).optional(),
+      quant:z.object({dit:z.enum(H3_QUANT_DIT).optional(),vae_video_dec:z.enum(H3_QUANT_VAE_VIDEO_DEC).optional(),text:z.enum(H3_QUANT_TEXT).optional().describe("Defaults to int8. w4a8 uses compact INT4 encoder weights. nvfp4 and nvfp4a8 require RTX-PRO-6000.")}).optional(),
       sampler:z.enum(H3_SAMPLERS).optional(),
       steps:z.number().int().min(1).max(100).optional(),
       knots:z.union([z.string().max(1024),z.array(z.number().min(0).max(1)).min(2).max(101)]).optional(),
@@ -332,9 +343,10 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       dwd_adapter:relative.optional().describe("Optional pi-H3 DWD adapter filename under loras/ (video modes only)."),
       window_frames:z.number().int().min(22).max(362).optional(),
       window_overlap:z.number().int().min(5).max(120).optional(),
-      window_blend:z.enum(["auto","average","pin"]).optional(),
+      window_blend:z.string().max(32).optional().describe("Multi-window blending: auto, average, pin[:carry] or warmup[:steps[:carry]]. Example: warmup:2:5."),
       window_rope:z.enum(["local","global"]).optional(),
       cuda_graph:z.enum(["off","on","auto"]).optional(),
+      gpu_limit:z.number().int().min(10).max(100).optional().describe("GPU duty cycle in percent for this render (default 100). Lower values may increase render time."),
       gpu:z.enum(H3_GPUS).optional().describe("GPU choice (default auto -> RTX-PRO-6000, or L40S when w4a4/int4 video VAE is requested; L40S is also available for non-NVFP4 runs)."),
     }},a=>call("generate_h3",a,browserOrigin));
   server.registerTool("queue",{_meta:dashboard("queue"),description:"List jobs or check prompt_id status.",annotations:read,

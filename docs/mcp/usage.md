@@ -73,11 +73,21 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 24時間の共有リンクを設定した環境では、`get_video` がリンクと有効期限を返します。`list_outputs` は用意済みのリンクを照会するだけなので、最初の共有リンクが必要なときは `get_video` を使ってください。[外部メディア配信の設定](setup.md#任意の外部メディア配信)
 
+### 複数の動画を参照して生成する
+
+`generate_h3` で `mode: "ref2va"` を選ぶと、参照動画を並べた順に `<Video 1>`、`<Video 2>` とプロンプトで指定できます。次の例は1本目からカメラの動き、2本目から照明を参照します。
+
+```json
+{"request_id":"two-video-1","mode":"ref2va","prompt":"Use the camera movement from <Video 1> and the lighting from <Video 2>.","refs":["camera.mp4",{"filename":"lighting.mp4","size":"0.28mp"}]}
+```
+
+Split では画像・動画・音声を合わせて16件まで指定できます。動画を複数使う場合は `window_frames` を省きます。音声を固定する場合は `audio: "forced"` を指定し、使いたい音声ファイルを1つ `refs` に加えます。Viggle Remake のガイド動画は従来どおり1本です。
+
 ### Viggle Remake で人物を差し替える・動画を編集する
 
 `generate_h3` に `mode: "ref2va"` を指定し、人物の差し替えには `viggle_remake_swap`、動画の編集には `viggle_remake_edit` を選びます。H3 の共通モデルに加えて、使うプリセットに対応する `viggle_remake_swap_pruned_int8_convrot.safetensors` または `viggle_remake_edit_pruned_int8_convrot.safetensors` をモデル Volume の `diffusion_models/` に配置します。[Tela 公式のモデル配置手順](https://github.com/sfumato-ai/tela/blob/v0.4.23/docs/cli.md)
 
-次は、元動画の人物を参照画像の人物に差し替えるリクエスト例です。`refs` にはアップロード済みのガイド動画1本と参照画像1枚以上を渡します。ガイドには出力する `frames` 分の長さが必要です（24 fps 換算）。
+次は、元動画の人物を参照画像の人物に差し替えるリクエスト例です。この例では `refs` にアップロード済みのガイド動画1本と参照画像1枚以上を渡します。ガイドには出力する `frames` 分の長さが必要です（24 fps 換算）。
 
 ```json
 {
@@ -93,6 +103,69 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 編集で特定のフレームを指定する場合は、たとえば `preset: "viggle_remake_edit"`、`refs: ["dance.mp4", "pose-a.png", "pose-b.png"]`、`pins: [12, 60]` とします。番号は0始まりで、参照画像と同じ順です。`pins` を省くと画像はフレームに固定されません。固定を解除するノイズレベルは `keyframe_until` で指定でき、既定は `0.9`、`0` は最終ステップまで固定します。
 
 動画 VAE の復号は `quant.vae_video_dec` で選べます。`int8` が既定で、`int8:bf16` は INT8 の重みと BF16 Attention を使います。`int4` を選ぶと L40S で実行します。
+
+### H3 でマスクした部分を描き直す
+
+「ポートレートの顔だけを描き直して」と依頼できます。元画像と、編集する部分を白、残す部分を黒に塗ったマスクを `upload_media` で保存します。それぞれの入力名を `generate_h3` の `canvas` と `mask` に指定します。`facefix` を有効にすると、マスクを囲む領域を拡大して描画し、元の画面に合成します。
+
+```json
+{
+  "request_id": "portrait-edit-01",
+  "mode": "image",
+  "preset": "image_pdd6",
+  "prompt": "Restore the details of the face in the same soft light.",
+  "canvas": "portrait.png",
+  "mask": {"filename": "face-mask.png", "feather": 6},
+  "denoise": 0.65,
+  "facefix": true
+}
+```
+
+`denoise` は 0 より大きく 1 以下で、小さいほど元の絵を残します。マスクにはファイル名だけでも指定でき、境界をぼかす `feather` と白い領域を広げる `grow` はピクセル単位です。`invert: true` で白黒を反転します。濃淡のあるマスクでは `diff_diffusion`（`auto` / `on` / `off`）を選べます。
+
+動画を編集する場合は、たとえば `mode: "fl2va"`、`canvas: "scene.mp4"`、`frames: 22` を指定します。動画は指定フレーム数以上の長さが必要です。固定のマスク画像も、動きに合わせたマスク動画も使えます。
+
+### H3 の生成で同じ参照素材を使い回す
+
+画像・動画・音声をあらかじめエンコードした H3 RefMod（v1〜v5 の `.safetensors`）を、モデル Volume の `refmods/` に置きます。Hugging Face から取り込む場合は `add_model` の `category: "refmods"` を使えます。`generate_h3` に次の引数を渡すと、同じ参照素材を複数のジョブで使えます。マスク編集との併用もできます。
+
+```json
+{
+  "request_id": "refmod-scene-01",
+  "mode": "ref2va",
+  "prompt": "The reference character walks through a sunlit market.",
+  "frames": 73,
+  "refmods": [{"name": "character.safetensors", "strength": 0.75}]
+}
+```
+
+`refmods` の名前は `refmods/` からの相対パスです。ファイル名だけを渡すと `strength` と `copies` はともに 1 になります。参照の強さは 0〜1、同じ参照を繰り返す回数は 1〜10 で指定できます。
+
+2人のキャラクターを同じ動画に登場させる場合は、それぞれの RefMod を並べます。たとえば次の引数では、2人目の参照の強さを 0.85 にして約1メガピクセルの横長動画を生成します。
+
+```json
+{
+  "request_id": "two-characters-01",
+  "mode": "ref2va",
+  "preset": "ref2va_pika6",
+  "prompt": "The two reference characters greet each other in a sunlit courtyard.",
+  "size": "1344x768",
+  "frames": 73,
+  "refmods": ["character-a.safetensors", {"name": "character-b.safetensors", "strength": 0.85}]
+}
+```
+
+同じ RefMod は、`canvas` と `mask` を指定した動画編集でも使えます。Viggle Remake では、画像または動画を収めた RefMod を参照画像の代わりに使えます。たとえば次の依頼では、ガイド動画の人物を保存済みの人物に差し替えます。`pins` でフレームを固定する場合は、対応する参照画像を `refs` に渡してください。
+
+```json
+{"mode":"ref2va","preset":"viggle_remake_swap","prompt":"Replace the dancer with the reference character","refs":["dance.mp4"],"refmods":["character.safetensors"],"request_id":"remake-character-1"}
+```
+
+長い動画で区間の継ぎ目が目立つときは、たとえば `frames: 124`、`window_frames: 56`、`window_blend: "warmup:2:5"` を指定すると、各区間を順番に2ステップ生成し、5フレームを引き継いでから全体を仕上げます。映像と音声の引き継ぎには同じ長さが使われます。区間ごとに場面を変えるには、プロンプトを `The train arrives. || The doors open.` のように前後に空白のある `||` で区切ります。区間が多い場合は最後の指示が残りの区間にも使われます。
+
+`gpu_limit: 80` は生成中の GPU の稼働時間の割合を調整します。10〜100 の整数で指定でき、既定は 100 です。値を下げると生成時間が延びることがあります。
+
+テキストエンコーダーの既定は従来どおり `int8` です。`quant.text` に `w4a8` を指定する場合は、モデル Volume の `text_encoders/` に `qwen3vl_32b_minimax_h3_int4.safetensors` を用意します。RTX-PRO-6000 では `nvfp4`・`nvfp4a8` も使えます。対応する重みは `qwen3vl_32b_minimax_h3_nvfp4.safetensors` または `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` です。
 
 ## 動画を縦横2倍にアップスケールする
 

@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {H3Form,UpscaleForm,type FormApi,type InputPage,type UpscaleSource} from "./forms";
-import {PHASE_LABEL,STATUS_LABEL,duration,tone,type Job} from "../dashboard/jobs";
+import {PHASE_LABEL,STATUS_LABEL,determinate,duration,tone,type Job} from "../dashboard/jobs";
 import "../dashboard/dashboard.css";
 import "./studio.css";
 
@@ -100,10 +100,12 @@ function Studio(){
       {status&&<p className="muted" role="status">{status}</p>}
       {!tracked.length&&<p className="empty">まだジョブはありません。</p>}
       <ul className="rows">{tracked.map(t=>{const j=jobs.get(t.prompt_id),done=j?.status==="completed";
+        const progress=j&&determinate(j);
         return <li key={t.prompt_id}>
           <div className="row-actions"><span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"確認中"}</span>
             <strong>{t.tool==="generate_h3"?"H3":"アップスケール"}</strong>
             <code className="small">{t.prompt_id}</code>
+            {progress?.percent&&<strong>動画生成 {progress.value}%</strong>}
             <span className="muted small">{[j?.phase&&!TERMINAL.has(j.status)?PHASE_LABEL[j.phase]??j.phase:null,j?.gpu,duration(j?.elapsed_seconds)].filter(Boolean).join("・")}</span>
             {j&&!TERMINAL.has(j.status)&&<button type="button" data-variant="danger" onClick={()=>void cancel(t.prompt_id)}>中止</button>}
             {done&&<button type="button" aria-expanded={open===t.prompt_id} onClick={()=>setOpen(open===t.prompt_id?undefined:t.prompt_id)}>出力</button>}

@@ -17,7 +17,7 @@ export type Job = {
   gpu?: string | null;
   gpu_reason?: string | null;
   cancel_requested?: boolean;
-  progress?: {node: string; value?: number; max?: number; node_type?: string} | null;
+  progress?: {node: string; value?: number; max?: number; unit?: "percent"; node_type?: string} | null;
   elapsed_seconds?: number | null;
   execution_seconds?: number | null;
   worker_seconds?: number | null;
@@ -58,13 +58,13 @@ export function duration(seconds: number | null | undefined) {
 }
 
 // A bar is shown only for a running node that reported value/max.
-function determinate(job: Job) {
+export function determinate(job: Job) {
   const p = job.progress;
   if (job.status !== "running" || job.phase !== "executing" || !p) return null;
   const {value, max} = p;
   if (typeof value !== "number" || typeof max !== "number" || !Number.isFinite(value) || !Number.isFinite(max) ||
       max <= 0 || value < 0 || value > max) return null;
-  return {value, max};
+  return {value, max, percent: p.unit === "percent" && max === 100};
 }
 
 function nodeLabel(p: NonNullable<Job["progress"]>) {
@@ -202,7 +202,7 @@ export function Jobs({data, receivedAt, initialId, onOutputs, onEdit, call, refr
               <span className="jobs-row-num">{job.number != null ? `#${job.number}` : "番号なし"}</span>
               <span className="jobs-row-state">
                 {rowState(job)}
-                {det && <span className="jobs-row-step">{det.value}/{det.max}</span>}
+                {det && <span className="jobs-row-step">{det.percent ? `${det.value}%` : `${det.value}/${det.max}`}</span>}
               </span>
               <span className="jobs-row-time">{duration(elapsed(job))}</span>
               <span className="jobs-row-id">{job.title ?? job.prompt_id.slice(0, 8)}</span>
@@ -410,10 +410,10 @@ function Detail({job, elapsed, focusRef, call, refresh, onOutputs, onEdit}: {
           max={det.max}
           value={det.value}
           locale="ja-JP"
-          getValueLabel={value => `${det.max}単位中 ${value ?? 0}単位`}
+          getValueLabel={value => det.percent ? `${value}%` : `${det.max}単位中 ${value ?? 0}単位`}
         >
-          <ProgressLabel className="jobs-progress-label">ノード {nodeLabel(job.progress)}</ProgressLabel>
-          <span className="jobs-progress-value" aria-hidden="true">{det.value} / {det.max}</span>
+          <ProgressLabel className="jobs-progress-label">{det.percent ? "動画生成" : `ノード ${nodeLabel(job.progress)}`}</ProgressLabel>
+          <span className="jobs-progress-value" aria-hidden="true">{det.percent ? `${det.value}%` : `${det.value} / ${det.max}`}</span>
           <ProgressTrack className="jobs-progress-track">
             <ProgressIndicator className="jobs-progress-indicator" style={{width: `${det.value / det.max * 100}%`}} />
           </ProgressTrack>
