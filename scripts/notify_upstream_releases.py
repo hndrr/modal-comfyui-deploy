@@ -74,8 +74,8 @@ def web_json(url):
         return json.load(response)
 
 
-def stable_releases():
-    for upstream in UPSTREAMS:
+def stable_releases(upstream):
+    if upstream != MODAL:
         releases = api_items(f"repos/{upstream}/releases?per_page=100")
         previous = ""
         for r in sorted(releases, key=lambda r: (r["published_at"] or "", r["id"])):
@@ -83,6 +83,7 @@ def stable_releases():
                 continue
             yield Release(upstream, r["tag_name"], str(r["id"]), r["published_at"], r["html_url"], r.get("body") or "", previous)
             previous = r["tag_name"]
+        return
 
     releases = []
     for version, files in web_json("https://pypi.org/pypi/modal/json")["releases"].items():
@@ -185,11 +186,29 @@ def marker(source, key):
     return f"<!-- upstream-release {source} {key} -->"
 
 
-def post(repository, title, body, key):
+RELEASE_MARKER = re.compile(r"^<!-- upstream-release (\S+) \S+ -->$", re.MULTILINE)
+
+
+def notification_bodies(updates):
+    # One notification per scan when it fits GitHub's 65,536-character body limit.
+    body = ""
+    for text, key in updates:
+        section = text.removeprefix("@hndrr ") + "\n\n" + key
+        if body and len(body) + len(section) + 7 > 65536:
+            yield body
+            body = ""
+        body = body + "\n\n---\n\n" + section if body else "@hndrr " + section
+    if body:
+        yield body
+
+
+def post(repository, number, title, body):
     with NamedTemporaryFile("w", encoding="utf-8") as f:
-        f.write(body + "\n\n" + key + "\n")
+        f.write(body)
         f.flush()
-        subprocess.run(["gh", "issue", "create", "--repo", repository, "--title", title, "--body-file", f.name], check=True)
+        target = ["comment", str(number)] if number else ["create", "--title", title]
+        url = subprocess.check_output(["gh", "issue", *target, "--repo", repository, "--body-file", f.name], text=True)
+        return number or int(url.strip().rsplit("/", 1)[1])
 
 
 def model_files(info, files):
@@ -206,7 +225,7 @@ def pinned_updates(seen):
             continue
         body = (f"@hndrr 採用中の固定 SHA `{pin[:12]}` → 上流 HEAD `{head[:12]}`\n\n"
                 f"{compare(repo, pin, head)}\n\n## この環境で確認する箇所\n\n{scope}")
-        yield f"{name} の推論エンジンに更新があります（{head[:7]}）", body, key
+        yield repo, f"{name} の推論エンジンの更新を確認する", body, key
 
     for name, repo, pin, paths in MODELS:
         url = f"https://huggingface.co/api/models/{repo}/revision"
@@ -232,29 +251,50 @@ def pinned_updates(seen):
             change = "削除" if path not in new else "追加" if path not in old else "内容変更"
             body += f"| `{path}` | {change} |\n"
         body += "\n既存のエンジンでの重み読み込み、2倍アップスケールの出力・フレーム数・音声保持を確認します。"
-        yield f"{name} の Hugging Face モデルに更新があります（{head[:7]}）", body, key
+        yield f"hf/{repo}", f"{name} の Hugging Face モデルの更新を確認する", body, key
 
 
 def notify_releases(repository, installed_at):
     issues = api_items(f"repos/{repository}/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100")
-    seen = {line for issue in issues if "pull_request" not in issue for line in (issue["body"] or "").splitlines()
-            if line.startswith("<!-- upstream-release ")}
-    count = 0
-    for r in stable_releases():
-        key = marker(r.source, r.key)
-        if key in seen or datetime.fromisoformat(r.published) <= installed_at:
+    seen = set()
+    open_issues = {}
+    for issue in issues:
+        markers = list(RELEASE_MARKER.finditer((issue["body"] or "").replace("\r\n", "\n")))
+        if "pull_request" in issue or not markers:
             continue
-        name = "Modal SDK" if r.source == MODAL else r.source.split("/")[1]
-        title = (f"{name} {r.tag} の変更を MCP・Studio に反映するか確認する" if r.source == TELA
-                 else f"{name} {r.tag} の安定版が公開されました")
-        post(repository, title, release_body(r), key)
-        seen.add(key)
+        source = markers[0][1]
+        seen.update(m[0] for m in markers)
+        if issue["state"] == "open":
+            open_issues[source] = issue["number"]
+        if issue.get("comments"):
+            for comment in api_items(f"repos/{repository}/issues/{issue['number']}/comments?per_page=100"):
+                if comment["user"]["login"] == "github-actions[bot]":
+                    seen.update(m[0] for m in RELEASE_MARKER.finditer((comment["body"] or "").replace("\r\n", "\n")))
+
+    def publish(source, title, entries):
+        number = open_issues.get(source)
+        for body in notification_bodies(entries):
+            number = post(repository, number, title, body)
+
+    count = 0
+    for source in (*UPSTREAMS, MODAL):
+        entries = []
+        for release in stable_releases(source):
+            key = marker(source, release.key)
+            if key in seen or datetime.fromisoformat(release.published) <= installed_at:
+                continue
+            entries.append((release_body(release), key))
+            seen.add(key)
+        if entries:
+            name = "Modal SDK" if source == MODAL else source.split("/")[1]
+            title = (f"{name} の更新を MCP・Studio に反映するか確認する" if source == TELA
+                     else f"{name} の安定版の更新を確認する")
+            publish(source, title, entries)
+            count += len(entries)
+    for source, title, body, key in pinned_updates(seen):
+        publish(source, title, [(body, key)])
         count += 1
-    for title, body, key in pinned_updates(seen):
-        post(repository, title, body, key)
-        seen.add(key)
-        count += 1
-    print(f"Created {count} release issue(s).")
+    print(f"Notified {count} update(s).")
 
 
 if __name__ == "__main__":
