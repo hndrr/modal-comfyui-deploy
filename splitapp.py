@@ -16,7 +16,7 @@ from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
 from comfy_split.extension_sources import enabled_sources
-from comfy_split.release import REVISION_ENV, comfy_revision
+from comfy_split.release import REVISION_ENV, TELA_TARBALL, comfy_revision, tela_release
 from comfy_split.storage import MOUNTS, VOLUME_NAMES
 from comfy_split.state import GENERATION_LIMIT
 from comfyapp import (
@@ -288,17 +288,19 @@ async def cpu_worker(spec):
 
 
 # Dedicated MiniMax-H3 inference workers (zero PyTorch/ComfyUI, network blocked).
-tela_image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .apt_install("curl", "ca-certificates", "ffmpeg")
-    .run_commands(
-        f"curl -fsSL --retry 3 {tela.TELA_URL} -o /tmp/{tela.TELA_TARBALL}",
-        f"echo '{tela.TELA_SHA256}  /tmp/{tela.TELA_TARBALL}' | sha256sum --check -",
+tela_image = modal.Image.debian_slim(python_version="3.12").apt_install("curl", "ca-certificates", "ffmpeg")
+# The deployed workers already run the built image. Resolve the release only on the client.
+if modal.is_local():
+    tela_url, tela_sha256 = tela_release()
+    tela_image = tela_image.run_commands(
+        f"curl -fsSL --retry 3 {tela_url} -o /tmp/{TELA_TARBALL}",
+        f"echo '{tela_sha256}  /tmp/{TELA_TARBALL}' | sha256sum --check -",
         "mkdir -p /opt/tela",
-        f"tar -xzf /tmp/{tela.TELA_TARBALL} -C /opt/tela",
-        f"rm -f /tmp/{tela.TELA_TARBALL}",
+        f"tar -xzf /tmp/{TELA_TARBALL} -C /opt/tela",
+        f"rm -f /tmp/{TELA_TARBALL}",
     )
-    .pip_install("modal==1.7.0")
+tela_image = (
+    tela_image.pip_install("modal==1.7.0")
     .add_local_dir(
         "comfy_split",
         "/opt/split/comfy_split",

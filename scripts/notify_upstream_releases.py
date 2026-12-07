@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from comfy_split import flashvsr, seedvr2, tela
+from comfy_split import flashvsr, seedvr2
 
 
 UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
@@ -22,7 +22,9 @@ COMFY, TELA, MCP = UPSTREAMS
 MODAL = "pypi/modal"
 SCOPE = {
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
-    TELA: "Split の H3 専用ワーカー。generate_h3 の画像・動画生成、プリセット、GPU と量子化設定の互換性。",
+    TELA: "Tela 本体は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
+          "引数、プリセットを generate_h3 や Studio に公開するか、この Issue で判断します。"
+          "既存の画像・動画生成、GPU と量子化設定への影響も確認します。",
     MCP: "Split のワークフロー編集・ノード照会。上流のツールや引数をリモート MCP で公開できるか。",
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
 }
@@ -159,11 +161,9 @@ def release_body(r):
         section = re.search(rf"^### {re.escape(r.tag)}(?= |$)[^\n]*\n(.*?)(?=^#{{1,3}} |\Z)", changelog, re.S | re.M)
         notes = section[1].replace("](/docs/", "](https://modal.com/docs/") if section else ""
         url += " · [Python SDK の変更履歴](https://modal.com/docs/sdk/py/releases)"
-    elif r.source == TELA:
-        base = tela.TELA_VERSION
     elif r.source == MCP:
         base = "v" + json.loads(Path("mcp/package.json").read_text())["dependencies"]["comfyui-mcp"]
-    baseline = "直前の安定版" if r.source == COMFY else "リポジトリの固定版"
+    baseline = "直前の安定版" if r.source in (COMFY, TELA) else "リポジトリの固定版"
     text = (f"@hndrr {baseline} `{base or '不明'}` → 今回 `{r.tag}`（公開 {r.published[:10]} UTC）\n\n"
             f"{url}\n\n## 公式の変更内容（抜粋）\n\n"
             f"{excerpts(notes) or 'この版の変更説明は公式ノートに掲載されていません。'}")
@@ -245,7 +245,9 @@ def notify_releases(repository, installed_at):
         if key in seen or datetime.fromisoformat(r.published) <= installed_at:
             continue
         name = "Modal SDK" if r.source == MODAL else r.source.split("/")[1]
-        post(repository, f"{name} {r.tag} の安定版が公開されました", release_body(r), key)
+        title = (f"{name} {r.tag} の変更を MCP・Studio に反映するか確認する" if r.source == TELA
+                 else f"{name} {r.tag} の安定版が公開されました")
+        post(repository, title, release_body(r), key)
         seen.add(key)
         count += 1
     for title, body, key in pinned_updates(seen):
