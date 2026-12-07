@@ -206,6 +206,8 @@ def post(repository, number, title, body):
     with NamedTemporaryFile("w", encoding="utf-8") as f:
         f.write(body)
         f.flush()
+        if number and gh_json(f"repos/{repository}/issues/{number}")["state"] != "open":
+            number = None
         target = ["comment", str(number)] if number else ["create", "--title", title]
         url = subprocess.check_output(["gh", "issue", *target, "--repo", repository, "--body-file", f.name], text=True)
         return number or int(url.strip().rsplit("/", 1)[1])

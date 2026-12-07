@@ -115,6 +115,7 @@ class UpstreamReleaseTests(unittest.TestCase):
     def test_follow_up_uses_open_issue_and_starts_a_new_one_after_closure(self):
         source = watcher.TELA
         issue = {"number": 12, "state": "open", "comments": 1, "body": watcher.marker(source, "1") + "\r\n"}
+        current = {"state": "open"}
         comments = [{"user": {"login": "contributor"}, "body": watcher.marker(source, "2")}]
         releases = [watcher.Release(source, "v2", "2", "2026-12-02T00:00:00Z", "https://example.org/v2")]
         start = datetime.fromisoformat("2026-12-01T00:00:00Z")
@@ -129,16 +130,19 @@ class UpstreamReleaseTests(unittest.TestCase):
 
         with (
             patch.object(watcher, "api_items", side_effect=lambda url: comments if "/comments?" in url else [issue]),
+            patch.object(watcher, "gh_json", return_value=current) as read_issue,
             patch.object(watcher, "stable_releases", side_effect=lambda repo: releases if repo == source else ()),
             patch.object(watcher, "pinned_updates", return_value=()),
             patch.object(watcher.subprocess, "check_output", side_effect=send),
         ):
             watcher.notify_releases("example/deploy", start)
             watcher.notify_releases("example/deploy", start)
-            issue["state"] = "closed"
+            # The listing still says open when the issue has closed before publication.
+            current["state"] = "closed"
             releases.append(watcher.Release(source, "v3", "3", "2026-12-03T00:00:00Z", "https://example.org/v3"))
             watcher.notify_releases("example/deploy", start)
         self.assertEqual(commands, [["comment", "12"], ["create", "--title"]])
+        self.assertEqual([c.args for c in read_issue.call_args_list], [("repos/example/deploy/issues/12",)] * 2)
 
     def test_pinned_engines_and_model_files(self):
         def hub(head, *, turbo="new", note="v2"):
