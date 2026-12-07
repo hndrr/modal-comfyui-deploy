@@ -30,7 +30,8 @@ class UpstreamReleaseTests(unittest.TestCase):
                 release(6, 4), release(4, 3, body="## What's Changed\n- Fix sampling by @alice in https://github.com/test/repo/pull/10"), release(3, 2), release(2, 2, prerelease=True),
                 release(1, 1), release(0, 1, published_at="2026-11-29T01:00:00Z"),
             ],
-            "sfumato-ai/tela": [release(4, 4), release(5, 4, draft=True, published_at=None)],
+            "sfumato-ai/tela": [release(3, 1, published_at="2026-11-30T00:00:00Z"),
+                                release(4, 4), release(5, 4, draft=True, published_at=None)],
             "artokun/comfyui-mcp": [release(4, 4), release(5, 4, prerelease=True)],
         }
 
@@ -72,6 +73,10 @@ class UpstreamReleaseTests(unittest.TestCase):
                 self.assertIn("| comfyui-manager | 4.0 | 4.1 |", body)
                 self.assertIn("| comfyui-frontend-package | 1.2 | 1.2 |", body)
                 self.assertIn("| comfy-kitchen | 指定なし | 0.2 |", body)
+            if command[command.index("--title") + 1].startswith("tela v4 "):
+                self.assertIn("直前の安定版 `v3` → 今回 `v4`", body)
+                self.assertIn("sfumato-ai/tela/compare/v3...v4", body)
+                self.assertIn("generate_h3 や Studio に公開するか", body)
             if command[command.index("--title") + 1].startswith("Modal SDK 1.7.0 "):
                 self.assertIn("SDK note for 1.7.0", body)
                 self.assertNotIn("Old SDK note", body)
@@ -98,7 +103,7 @@ class UpstreamReleaseTests(unittest.TestCase):
         self.assertEqual(created, [
             "ComfyUI v4 の安定版が公開されました",
             "ComfyUI v6 の安定版が公開されました",
-            "tela v4 の安定版が公開されました",
+            "tela v4 の変更を MCP・Studio に反映するか確認する",
             "comfyui-mcp v4 の安定版が公開されました",
             "Modal SDK 1.7.0 の安定版が公開されました",
             "Modal SDK 1.7.0.post1 の安定版が公開されました",

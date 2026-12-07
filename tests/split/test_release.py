@@ -13,8 +13,29 @@ class ReleaseTests(unittest.TestCase):
         env = patch.dict(release.os.environ)
         env.start()
         self.addCleanup(env.stop)
-        for key in (release.REVISION_ENV, "GH_TOKEN", "GITHUB_TOKEN"):
+        for key in (release.REVISION_ENV, "SPLIT_TELA_VERSION", "GH_TOKEN", "GITHUB_TOKEN"):
             release.os.environ.pop(key, None)
+
+    def test_tela_uses_selected_release_tag_and_linux_digest(self):
+        digest = "c" * 64
+        assets = [{"name": "other.zip", "digest": "sha256:" + "d" * 64},
+                  {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}]
+        for requested, tag, endpoint in [("", "v2", "latest"), ("v1", "v1", "tags/v1")]:
+            data = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+            with self.subTest(tag=tag), patch.dict(release.os.environ, SPLIT_TELA_VERSION=requested), \
+                 patch.object(release, "github_json", return_value=data) as api:
+                self.assertEqual(release.tela_release(), (
+                    f"https://github.com/sfumato-ai/tela/releases/download/{tag}/{release.TELA_TARBALL}", digest))
+                api.assert_called_once_with("releases/" + endpoint, repo="sfumato-ai/tela")
+
+    def test_tela_requires_a_stable_release_with_verifiable_linux_asset(self):
+        asset = {"name": release.TELA_TARBALL, "digest": "sha256:" + "a" * 64}
+        data = {"tag_name": "v1", "draft": False, "prerelease": False, "assets": [asset]}
+        for change in ({"draft": True}, {"prerelease": True}, {"assets": []},
+                       {"assets": [dict(asset, digest=None)]}, {"assets": [dict(asset, digest="sha256:abc")]}):
+            with self.subTest(change=change), patch.object(release, "github_json", return_value=data | change), \
+                 self.assertRaises(ValueError):
+                release.tela_release()
 
     def test_resolves_tag_not_moving_target_branch(self):
         """Resolve the release tag rather than its moving branch for each empty local default."""

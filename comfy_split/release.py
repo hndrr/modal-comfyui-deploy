@@ -1,4 +1,4 @@
-"""Choose ComfyUI once on the deploying machine; containers reuse the image revision."""
+"""Resolve upstream releases on the deploying machine."""
 
 import json
 import os
@@ -8,16 +8,18 @@ from urllib.request import Request, urlopen
 
 
 REVISION_ENV = "SPLIT_COMFYUI_REVISION"
-API = "https://api.github.com/repos/Comfy-Org/ComfyUI"
+API = "https://api.github.com/repos"
+TELA_REPO = "sfumato-ai/tela"
+TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 
 
-def github_json(path):
-    """Read ComfyUI repository metadata using an optional local GitHub token."""
+def github_json(path, *, repo="Comfy-Org/ComfyUI"):
+    """Read repository metadata using an optional local GitHub token."""
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = Request(f"{API}/{path}", headers=headers)
+    request = Request(f"{API}/{repo}/{path}", headers=headers)
     with urlopen(request, timeout=15) as response:
         return json.load(response)
 
@@ -45,3 +47,19 @@ def comfy_revision(*, local):
     if local:
         print(f"Split ComfyUI revision: {sha}", flush=True)
     return sha
+
+
+def tela_release():
+    """Resolve a stable release and its Linux asset digest in one GitHub response."""
+    requested = os.environ.get("SPLIT_TELA_VERSION", "").strip()
+    ref = f"tags/{quote(requested, safe='')}" if requested else "latest"
+    release = github_json(f"releases/{ref}", repo=TELA_REPO)
+    tag = release["tag_name"]
+    if release["draft"] or release["prerelease"] or not tag:
+        raise ValueError(f"Expected a published stable Tela release for {ref}")
+    asset = next((a for a in release["assets"] if a["name"] == TELA_TARBALL), {})
+    digest = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
+    if not digest:
+        raise ValueError(f"Tela {tag} requires {TELA_TARBALL} with a SHA-256 digest")
+    print(f"Split Tela release: {tag}", flush=True)
+    return f"https://github.com/{TELA_REPO}/releases/download/{quote(tag, safe='')}/{TELA_TARBALL}", digest[1]

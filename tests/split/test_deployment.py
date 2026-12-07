@@ -25,6 +25,10 @@ ADAPTER_SECRET, ADAPTER_TOKEN = ADAPTER["secrets"][0]
 
 
 class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        self.tela_release = self.enterContext(patch(
+            "comfy_split.release.tela_release", return_value=("https://example.org/tela.tar.gz", "c" * 64)))
+
     def test_cpu_execution_worker_has_no_gpu_and_shares_worker_resources(self):
         import modal
         import comfyapp
@@ -91,6 +95,7 @@ with (
     patch('dotenv.load_dotenv', side_effect=lambda path, **kwargs:
           load_dotenv(stream=StringIO(f'{REVISION_ENV}={"a" * 40}'), **kwargs)),
     patch('comfy_split.release.github_json', side_effect=AssertionError('Unexpected GitHub lookup')),
+    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64)),
 ):
     runpy.run_path('scripts/verify_split_gpus.py')
     import splitapp
@@ -122,6 +127,7 @@ def record(image, source, *args, **kwargs):
     return original(image, source, *args, **kwargs)
 with (
     patch('comfy_split.release.comfy_revision', return_value='a' * 40),
+    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64)),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
     patch.object(modal.Image, 'pip_install_private_repos', side_effect=AssertionError('Unexpected private repository')),
@@ -134,7 +140,7 @@ assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'exte
 print(json.dumps({'standalone': True}))
 '''
         result = subprocess.run([sys.executable, "-c", script], cwd=ROOT,
-            env={**os.environ, **PLAIN}, text=True, capture_output=True, check=False)
+            env={**os.environ, **PLAIN, "SPLIT_MEDIA_DELIVERY_SECRET": ""}, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"standalone": true', result.stdout)
 
@@ -222,9 +228,12 @@ print(json.dumps({'standalone': True}))
         # A container has image env + injected credentials, but no local .env.
         # Import as a GPU container; the CPU snapshot additionally preloads its gateway.
         image_env.pop("SPLIT_CPU_MEMORY_SNAPSHOT", None)
+        self.tela_release.assert_called_once_with()
+        self.tela_release.reset_mock()
         with patch.dict(os.environ, image_env, clear=True), patch.object(modal, "is_local", return_value=False), \
              patch("comfy_split.release.github_json", side_effect=AssertionError("Cold start contacted GitHub")):
             remote = runpy.run_path(path)
+        self.tela_release.assert_not_called()
         self.assertEqual(remote["COMFY_REVISION"], local["COMFY_REVISION"])
         self.assertEqual(remote["DEPLOYMENT_ID"], local["DEPLOYMENT_ID"])
         with patch.dict(os.environ, settings), deploy_release(commits[1]):
