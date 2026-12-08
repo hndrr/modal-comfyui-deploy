@@ -409,6 +409,13 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   assert.equal(sent.headers['Idempotency-Key'],'remote-mcp:h3-req-1');
   const {request_id,...payload}=args;
   assert.deepEqual(sent.body,payload);
+  for (const [preset,mode] of [["anyflow2_t2va","fl2va"],["anyflow2_ref2va","ref2va"]]) {
+    const body={preset,mode,prompt:"a rolling ball"};
+    assert.ok(!(await submit({request_id:preset,...body})).isError);
+    assert.deepEqual(sent.body,body);
+  }
+  assert.ok(!(await submit({request_id:"res",mode:"ref2va",prompt:"a rolling ball",sampler:"res_multistep"})).isError);
+  assert.equal(sent.body.sampler,"res_multistep");
   const out=JSON.parse(r.content[0].text);
   assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
   assert.equal(out.backend,'tela');

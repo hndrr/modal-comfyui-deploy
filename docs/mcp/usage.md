@@ -83,6 +83,19 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 Split では画像・動画・音声を合わせて16件まで指定できます。動画を複数使う場合は `window_frames` を省きます。音声を固定する場合は `audio: "forced"` を指定し、使いたい音声ファイルを1つ `refs` に加えます。Viggle Remake のガイド動画は従来どおり1本です。
 
+### AnyFlow 2.0 で4ステップの動画を生成する
+
+Tela v0.5.8 で確認した構成です。Studio では動画のモードを選び、プリセット欄で AnyFlow 2.0 を選択します。`generate_h3` では次の組み合わせを使います。
+
+| 用途 | モード / プリセット | `diffusion_models/` のベースモデル | `loras/` の専用 LoRA |
+| --- | --- | --- | --- |
+| テキストから動画 | `fl2va` / `anyflow2_t2va` | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | `anyflow2_h3_t2va_33b_4step_bf16.safetensors` |
+| 参照素材から動画 | `ref2va` / `anyflow2_ref2va` | `Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors` | `anyflow2_h3_ref2va_33b_4step_bf16.safetensors` |
+
+既定は Euler、4ステップ、CFG 1、shift `12/3` です。`loras` を明示する場合も対応する専用 LoRA を含めます。[AnyFlow 2.0 の配布元](https://huggingface.co/sfumato-ai/AnyFlow2-H3-safetensors)
+
+H3 の詳細設定では `res_multistep` も選べます。長い動画を複数区間に分ける場合は `window_blend: "pin"` を指定すると、ガイド動画がある場合も使用できます。
+
 ### Viggle Remake で人物を差し替える・動画を編集する
 
 `generate_h3` に `mode: "ref2va"` を指定し、人物の差し替えには `viggle_remake_swap`、動画の編集には `viggle_remake_edit` を選びます。H3 の共通モデルに加えて、使うプリセットに対応する `viggle_remake_swap_pruned_int8_convrot.safetensors` または `viggle_remake_edit_pruned_int8_convrot.safetensors` をモデル Volume の `diffusion_models/` に配置します。[Tela 公式のモデル配置手順](https://github.com/sfumato-ai/tela/blob/v0.4.23/docs/cli.md)
