@@ -13,9 +13,9 @@ export type FormApi={
 };
 export type UpscaleSource={source_prompt_id:string;output_index:number};
 type Mode="fl2va"|"ref2va"|"image";
-const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8"],ref2va:["ref2va_pika6","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
+const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8","anyflow2_t2va"],ref2va:["ref2va_pika6","anyflow2_ref2va","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
 const MODE_LABEL:Record<Mode,string>={fl2va:"動画（T2V・I2V・最初と最後のフレーム）",ref2va:"動画（参照素材・Viggle Remake）",image:"静止画"};
-const PRESET_LABEL:Record<string,string>={viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
+const PRESET_LABEL:Record<string,string>={anyflow2_t2va:"AnyFlow 2.0（テキストから動画・4ステップ）",anyflow2_ref2va:"AnyFlow 2.0（参照素材から動画・4ステップ）",viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
 // Fields with hints are taller; keep labels on one line across the row.
 const TOP={alignItems:"start"} as const;
 // Even vertical rhythm between the form's blocks; buttons keep their natural width.
