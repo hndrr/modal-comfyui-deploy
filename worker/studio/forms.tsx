@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type InputHTMLAttributes} from "react";
 import {Button,Checkbox,ComboBox,Dialog,DialogTrigger,Disclosure,DisclosurePanel,DropZone,FieldError,FileTrigger,Form,Heading,Input,Label,ListBox,ListBoxItem,
-  Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup} from "react-aria-components";
+  Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup,type FileDropItem} from "react-aria-components";
 import {H3_AUDIO,H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
 import "./forms.css";
 
@@ -91,31 +91,34 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
   const [upload,setUpload]=useState<{name:string;percent:number}|null>(null),[error,setError]=useState(""),[done,setDone]=useState("");
   const [open,setOpen]=useState(false),[preview,setPreview]=useState<{url:string;video:boolean;name:string}>();
   // A picker removed by a mode or source switch must not write its finished upload into the form.
-  const mounted=useRef(true);
+  const mounted=useRef(true),inFlight=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url)},[preview]);
   const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
   const acceptedTypes=accept.split(",");
   const kinds=acceptedTypes.map(a=>KIND_LABEL[a]).join("・");
   if(acceptedTypes.includes("audio/*"))acceptedTypes.push("application/ogg");
-  async function start(f:File|undefined){
-    if(!f||upload)return;setError("");setDone("");setOpen(false);
-    // Drops skip the file dialog's accept filter.
-    if(f.type && f.type!=="application/octet-stream" && !acceptedTypes.includes(f.type) && !acceptedTypes.includes(f.type.split("/")[0]+"/*"))return setError(`${kinds}のファイルを選んでください。`);
-    setUpload({name:f.name,percent:0});onBusy(true);
+  async function start(source:File|FileDropItem|undefined){
+    if(!source||inFlight.current||!mounted.current)return;
+    inFlight.current=true;onBusy(true);
+    setUpload({name:source.name,percent:0});setError("");setDone("");setOpen(false);
     try{
-      const name=await api.upload(f,percent=>setUpload({name:f.name,percent}));
+      const f="getFile" in source?await source.getFile():source;
+      if(!mounted.current)return;
+      // Drops skip the file dialog's accept filter.
+      if(f.type && f.type!=="application/octet-stream" && !acceptedTypes.includes(f.type) && !acceptedTypes.includes(f.type.split("/")[0]+"/*"))throw Error(`${kinds}のファイルを選んでください。`);
+      const name=await api.upload(f,percent=>{if(mounted.current)setUpload({name:f.name,percent})});
       if(mounted.current){onChange(name);setDone(name);
         if(/^(image|video)\//.test(f.type))setPreview({url:URL.createObjectURL(f),video:f.type.startsWith("video/"),name})}
       onUploaded();
-    }catch(e){if(mounted.current)setError(errorText(e))}finally{if(mounted.current)setUpload(null);onBusy(false)}
+    }catch(e){if(mounted.current)setError(errorText(e))}finally{inFlight.current=false;if(mounted.current)setUpload(null);onBusy(false)}
   }
   const shown=preview?.name===value?preview:undefined;
   return <div className="c-attach" data-filled={value||undefined} data-busy={upload?true:undefined}>
-    <DropZone className="c-attach-drop" aria-label={`${label}（ファイルをドロップしてアップロード）`}
-      onDrop={e=>{const item=e.items.find(i=>i.kind==="file");if(item&&item.kind==="file")void item.getFile().then(start)}}>
+    <DropZone className="c-attach-drop" isDisabled={!!upload} aria-label={`${label}（ファイルをドロップしてアップロード）`}
+      onDrop={e=>{const item=e.items.find(i=>i.kind==="file");if(item?.kind==="file")void start(item)}}>
       <DialogTrigger isOpen={open} onOpenChange={setOpen}>
-        <Button className="c-attach-button">
+        <Button className="c-attach-button" isDisabled={!!upload}>
           <span className="c-attach-media">{shown?(shown.video?<video src={shown.url} muted playsInline preload="metadata"/>:<img src={shown.url} alt=""/>)
             :<span className="c-attach-icon"><Plus/></span>}</span>
           <span className="c-attach-text"><span className="c-attach-label">{label}</span>
@@ -126,7 +129,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
             <Heading slot="title" className="c-dialog-title">{label}</Heading>
             <div className="c-upload-zone">
               <FileTrigger acceptedFileTypes={acceptedTypes} onSelect={files=>void start(files?.[0])}>
-                <Button className="c-button c-accent">端末から{kinds}をアップロード</Button>
+                <Button className="c-button c-accent" isDisabled={!!upload}>端末から{kinds}をアップロード</Button>
               </FileTrigger>
               <Text className="c-muted">またはこの枠へドロップ（256 MiBまで）</Text>
             </div>
@@ -138,7 +141,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
                 {options.map(i=><ListBoxItem key={i.filename} id={i.filename} textValue={i.filename} className="c-option">{i.filename}</ListBoxItem>)}
               </ListBox></Popover>
             </ComboBox>
-            {value&&<Button className="c-button" onPress={()=>{onChange("");setDone("");setOpen(false)}}>選択を解除</Button>}
+            {value&&<Button className="c-button" isDisabled={!!upload} onPress={()=>{onChange("");setDone("");setOpen(false)}}>選択を解除</Button>}
           </Dialog>
         </Popover>
       </DialogTrigger>
@@ -155,8 +158,8 @@ function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
   return result?<p className="c-result" data-tone={result.tone} role={result.tone==="error"?"alert":"status"}>{result.text}</p>:null;
 }
 
-function Submit({busy,uploading,label}:{busy:boolean;uploading:boolean;label:string}){
-  return <Button type="submit" className="c-submit" isDisabled={busy||uploading}>
+function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:boolean;enhancing?:boolean;label:string}){
+  return <Button type="submit" className="c-submit" isDisabled={busy||uploading||enhancing}>
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
 
@@ -179,7 +182,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [enhancing,setEnhancing]=useState(false),[draft,setDraft]=useState<string>();
   const remake=preset.startsWith("viggle_remake_");
   async function enhance(){
-    if(!api.enhance||enhancing||!prompt.trim())return;
+    if(!api.enhance||enhancing||busy||!prompt.trim())return;
     setEnhancing(true);setResult(undefined);
     try{const next=await api.enhance(prompt,mode);setDraft(prompt);setPrompt(next)}
     catch(e){setResult({tone:"error",text:errorText(e)})}finally{setEnhancing(false)}
@@ -219,7 +222,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   // The settings popover is closed at submit time, so its one cross-field rule is checked here.
   const denoiseError=(v:string)=>canvas&&v.trim()!==""&&!(Number(v)>0&&Number(v)<=1)?"編集の強さは 0 より大きく 1 以下で指定してください。":undefined;
   async function submit(){
-    if(busy||uploads.busy)return;const args=build();
+    if(busy||uploads.busy||enhancing)return;const args=build();
     if(!prompt.trim()){setResult({tone:"error",text:"プロンプトを入力してください。"});return}
     const invalid=denoiseError(denoise);if(invalid){setResult({tone:"error",text:invalid});return}
     setBusy(true);setResult(undefined);
@@ -236,7 +239,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2 className="c-title">H3 で生成（Tela）</h2>
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div className="c-attachments">
+    <div className="c-attachments" key={mode}>
       {mode==="fl2va"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
       {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
       {mode==="ref2va"&&<>{refs.map((value,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*",
@@ -246,7 +249,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
       {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
-    <TextField className="c-prompt" aria-label="プロンプト" value={prompt} onChange={v=>{setPrompt(v);setDraft(undefined)}} maxLength={16384} isDisabled={enhancing}>
+    <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={v=>{setPrompt(v);setDraft(undefined)}} maxLength={16384} isDisabled={enhancing}>
       <TextArea rows={3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
     </TextField>
@@ -298,10 +301,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
           </Dialog>
         </Popover>
       </DialogTrigger></div>
-      {draft!==undefined&&<Button className="c-pill" onPress={()=>{setPrompt(draft);setDraft(undefined)}}>元に戻す</Button>}
-      {api.enhance&&<Button className="c-pill c-enhance" isDisabled={enhancing||!prompt.trim()} onPress={()=>void enhance()}>
+      {draft!==undefined&&<Button className="c-pill" isDisabled={busy||enhancing} onPress={()=>{setPrompt(draft);setDraft(undefined)}}>元に戻す</Button>}
+      {api.enhance&&<Button className="c-pill c-enhance" isDisabled={busy||enhancing||!prompt.trim()} onPress={()=>void enhance()}>
         <Sparkle/>{enhancing?"強化中…":"強化"}</Button>}
-      <Submit busy={busy} uploading={uploads.busy} label="生成"/>
+      <Submit busy={busy} uploading={uploads.busy} enhancing={enhancing} label="生成"/>
     </div>
     <Result result={result}/>
   </Form>;

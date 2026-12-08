@@ -54,25 +54,27 @@ const MAX_TRACKED=64;
 function load():Tracked[]{try{const v=JSON.parse(localStorage.getItem(STORE)??"[]");return Array.isArray(v)?v.slice(0,MAX_TRACKED):[]}catch{return []}}
 
 // A completed job's outputs never change: cards and the detail view share one read per job,
-// and the reads run one at a time so a long library does not burst the split CPU.
+// while thumbnails load one at a time so a long library does not burst the split CPU.
 const outputReads=new Map<string,Promise<Output[]|null>>();
 let readQueue:Promise<unknown>=Promise.resolve();
 function readOutputs(id:string){
   let read=outputReads.get(id);
   if(!read){
-    read=readQueue.then(()=>request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`))
+    read=request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`)
       .then(v=>{if(v.outputs_error)throw Error(v.outputs_error);return v.outputs??null});
-    readQueue=read.catch(()=>{});outputReads.set(id,read);read.catch(()=>outputReads.delete(id));
+    outputReads.set(id,read);read.catch(()=>outputReads.delete(id));
   }
   return read;
 }
-function useOutputs(id:string|undefined){
+function useOutputs(id:string|undefined,immediate=false){
   const [state,setState]=useState<{items?:Output[]|null;error?:string}>({}),[attempt,setAttempt]=useState(0);
   useEffect(()=>{
     if(!id)return;let live=true;setState({});
-    readOutputs(id).then(items=>{if(live)setState({items})},(e:Error)=>{if(live)setState({error:e.message})});
+    const read=immediate?readOutputs(id):readQueue.then(()=>readOutputs(id));
+    if(!immediate)readQueue=read.catch(()=>{});
+    read.then(items=>{if(live)setState({items})},(e:Error)=>{if(live)setState({error:e.message})});
     return()=>{live=false};
-  },[id,attempt]);
+  },[id,attempt,immediate]);
   return {...state,retry:()=>setAttempt(n=>n+1)};
 }
 
@@ -103,8 +105,18 @@ function Thumb({t,j}:{t:Tracked;j?:Job}){
   return <span className="s-thumb" ref={frame}>{content}</span>;
 }
 
-function Detail({t,j,onClose,onUpscale,onCancel,onRemove}:{t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancel:()=>void;onRemove:()=>void}){
-  const done=j?.status==="completed",{items,error,retry}=useOutputs(done?t.prompt_id:undefined),progress=j&&determinate(j);
+function Detail({t,j,onClose,onUpscale,onCancelled,onRemove}:{t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancelled:()=>void;onRemove:()=>void}){
+  const done=j?.status==="completed",{items,error,retry}=useOutputs(done?t.prompt_id:undefined,true),progress=j&&determinate(j);
+  const [cancelState,setCancelState]=useState<"idle"|"sending"|"accepted">("idle"),[cancelError,setCancelError]=useState("");
+  const cancelRequested=cancelState==="accepted"||j?.cancel_requested;
+  async function cancel(){
+    if(cancelState!=="idle"||cancelRequested)return;
+    setCancelState("sending");setCancelError("");
+    try{
+      await request(`jobs/${t.prompt_id}/cancel`,{method:"POST"});
+      setCancelState("accepted");onCancelled();
+    }catch(e){setCancelState("idle");setCancelError((e as Error).message)}
+  }
   return <div className="s-detail">
     <div className="s-detail-media">
       {!done?<div className="s-pending"><span>{stateLabel(j)}</span></div>
@@ -132,9 +144,11 @@ function Detail({t,j,onClose,onUpscale,onCancel,onRemove}:{t:Tracked;j?:Job;onCl
         <dt>投入</dt><dd>{when(t.created)}</dd><dt>prompt_id</dt><dd><code>{t.prompt_id}</code></dd>
       </dl>
       <div className="s-actions">
-        {j&&!TERMINAL.has(j.status)&&<Button className="s-button s-danger" onPress={onCancel}>中止</Button>}
+        {j&&!TERMINAL.has(j.status)&&<Button className="s-button s-danger" isDisabled={cancelState==="sending"||cancelRequested} onPress={()=>void cancel()}>
+          {cancelRequested?"中止を依頼しました":cancelState==="sending"?"中止を依頼中…":"中止"}</Button>}
         <Button className="s-button" onPress={onRemove}>一覧から外す</Button>
       </div>
+      {cancelError&&<p className="msg" data-tone="error" role="alert">{cancelError}</p>}
     </div>
   </div>;
 }
@@ -143,7 +157,11 @@ function Studio(){
   const [tab,setTab]=useState<Key>("h3"),[source,setSource]=useState<UpscaleSource>();
   const [tracked,setTracked]=useState<Tracked[]>(load),[jobs,setJobs]=useState(new Map<string,Job>()),[status,setStatus]=useState("");
   const [open,setOpen]=useState<string>(),timer=useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(tracked))},[tracked]);
+  const [storageFailed,setStorageFailed]=useState(false),[refresh,setRefresh]=useState(0);
+  useEffect(()=>{
+    try{localStorage.setItem(STORE,JSON.stringify(tracked));setStorageFailed(false)}
+    catch{setStorageFailed(true)}
+  },[tracked]);
   const ids=tracked.map(t=>t.prompt_id).join(",");
   useEffect(()=>{
     // Each poll takes a ticket; a newer poll (tab shown again) makes older replies stale.
@@ -161,14 +179,14 @@ function Studio(){
     }
     void poll();document.addEventListener("visibilitychange",poll);
     return()=>{active=false;clearTimeout(timer.current);document.removeEventListener("visibilitychange",poll)};
-  },[ids]);
+  },[ids,refresh]);
   function submitted(tool:string){return (prompt_id:string,prompt:string)=>setTracked(t=>[{prompt_id,tool,created:Date.now(),prompt},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED))}
-  async function cancel(id:string){try{await request(`jobs/${id}/cancel`,{method:"POST"});setTracked(t=>[...t])}catch(e){setStatus((e as Error).message)}}
   const current=tracked.find(t=>t.prompt_id===open);
   return <div className="studio">
     <header className="s-header"><span className="s-logo" aria-hidden/><strong>Split Studio</strong><small>Tela・VSR の専用ワーカー</small>
       {status&&<span className="s-status" role="status">{status}</span>}</header>
     <main className="s-main">
+      {storageFailed&&<p role="status">このブラウザにジョブ履歴を保存できません。ページを閉じると今回の変更は失われます。</p>}
       {tracked.length?<><h1 className="s-section">このブラウザから投入したジョブ</h1>
         <ul className="s-grid">{tracked.map(t=>{const j=jobs.get(t.prompt_id),running=j&&!TERMINAL.has(j.status);
           return <li key={t.prompt_id} className="s-card" data-running={running||undefined}
@@ -195,7 +213,7 @@ function Studio(){
     </div>
     <ModalOverlay className="s-overlay" isDismissable isOpen={!!current} onOpenChange={o=>{if(!o)setOpen(undefined)}}>
       <Modal className="s-modal"><Dialog className="s-dialog">
-        {current&&<Detail t={current} j={jobs.get(current.prompt_id)} onClose={()=>setOpen(undefined)} onCancel={()=>void cancel(current.prompt_id)}
+        {current&&<Detail key={current.prompt_id} t={current} j={jobs.get(current.prompt_id)} onClose={()=>setOpen(undefined)} onCancelled={()=>setRefresh(n=>n+1)}
           onRemove={()=>{setTracked(x=>x.filter(y=>y.prompt_id!==current.prompt_id));setOpen(undefined)}}
           onUpscale={s=>{setSource(s);setTab("upscale");setOpen(undefined)}}/>}
       </Dialog></Modal>

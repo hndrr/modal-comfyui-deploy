@@ -1,12 +1,12 @@
 /* Studio: a dark gallery with the prompt composer docked at the bottom. */
 :root{color-scheme:dark;--paper:#0a0a0b;--surface:#17171a;--ink:#f4f4f5;--muted:#9b9ba4;--line:#2d2d33;--accent:#e9e9ee;--wash:#25252a;background:var(--paper)}
 body{min-height:100vh;background:var(--paper);-webkit-font-smoothing:antialiased}
-.studio{min-height:100vh}
+.studio{min-height:100vh;--composer-max-height:min(64vh,640px)}
 .s-header{position:sticky;top:0;z-index:5;display:flex;gap:10px;align-items:center;height:60px;padding:0 clamp(16px,3vw,36px);background:linear-gradient(var(--paper) 55%,transparent)}
 .s-header strong{font-size:16px;letter-spacing:-.02em}
 .s-logo{width:22px;height:22px;border-radius:7px;background:conic-gradient(from 200deg,#7dd3fc,#a78bfa,#f472b6,#fbbf24,#7dd3fc)}
 .s-status{margin-left:auto;padding:4px 12px;border-radius:999px;background:var(--wash);font-size:12px;color:var(--muted)}
-.s-main{padding:4px clamp(16px,3vw,36px) 340px}
+.s-main{padding:4px clamp(16px,3vw,36px) calc(var(--composer-max-height) + 80px + max(16px,env(safe-area-inset-bottom)))}
 .s-section{margin:6px 0 16px;font-size:13px;font-weight:600;color:var(--muted)}
 .s-hero{display:grid;place-content:center;gap:10px;min-height:52vh;text-align:center}
 .s-hero h1{margin:0;font-size:clamp(30px,5vw,48px);font-weight:600;letter-spacing:-.035em}
@@ -39,7 +39,7 @@ body{min-height:100vh;background:var(--paper);-webkit-font-smoothing:antialiased
 .s-tab[data-focus-visible]{outline:2px solid var(--accent)}
 .s-panel{outline:none}
 .s-panel[data-inert]{display:none}
-.studio .composer{max-height:min(64vh,640px);overflow:auto;border-color:#34343b;background:rgb(23 23 26/.92);box-shadow:0 24px 70px rgb(0 0 0/.6);backdrop-filter:blur(20px)}
+.studio .composer{max-height:var(--composer-max-height);overflow:auto;border-color:#34343b;background:rgb(23 23 26/.92);box-shadow:0 24px 70px rgb(0 0 0/.6);backdrop-filter:blur(20px)}
 .studio .c-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 /* Job detail */
@@ -80,6 +80,5 @@ body{min-height:100vh;background:var(--paper);-webkit-font-smoothing:antialiased
 @media (max-width:760px){
   .s-detail{grid-template-columns:1fr}
   .s-detail-info{border-left:0;border-top:1px solid var(--line)}
-  .s-main{padding-bottom:420px}
 }
 @media (prefers-reduced-motion:reduce){.s-pending,.s-overlay[data-entering],.s-overlay[data-entering] .s-modal{animation:none}}

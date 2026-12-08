@@ -228,15 +228,15 @@ test("prompt enhancement reserves and settles Studio's daily budget", async t =>
   assert.equal(store.get("usage").used, settled);
 });
 
-test("budget outages return a non-retryable JSON error from prompt enhancement", async t => {
+test("enhancement needs a reservation and returns the prompt if only the refund fails", async t => {
   const {sign} = await setup(t);
   const token = await sign({sub:"", common_name:"studio.access"});
-  for (const phase of ["/reserve", "/settle"]) {
+  for (const [phase, promptTokens, expected] of [["/reserve", 10, 502], ["/settle", 10, 200], ["/settle", 20000, 502]]) {
     for (const throws of [true, false]) {
       let calls = 0;
       const AI = {run:async () => {
         calls++;
-        return {usage:{prompt_tokens:10,completion_tokens:10},choices:[{message:{content:"結果"}}]};
+        return {usage:{prompt_tokens:promptTokens,completion_tokens:10},choices:[{message:{content:"結果"}}]};
       }};
       const AI_BUDGET = {getByName:() => ({fetch:async url => {
         if (new URL(url).pathname !== phase) return new Response(null, {status:204, headers:{"X-Budget-Day":"2026-01-01"}});
@@ -246,10 +246,27 @@ test("budget outages return a non-retryable JSON error from prompt enhancement",
       const response = await worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {
         method:"POST", headers:{"CF-Access-Jwt-Assertion":token}, body:JSON.stringify({prompt:"テスト"})
       }), {...env, AI, AI_BUDGET});
-      assert.equal(response.status, 502);
+      assert.equal(response.status, expected);
       assert.equal(response.headers.get("Retry-After"), null);
-      assert.match((await response.json()).error, /強化/);
+      const body = await response.json();
+      if (expected === 200) assert.equal(body.prompt, "結果");
+      else assert.match(body.error, /強化/);
       assert.equal(calls, phase === "/reserve" ? 0 : 1);
     }
+  }
+});
+
+test("enhancement reports an unavailable model binding or an incomplete prompt", async t => {
+  const {sign} = await setup(t);
+  const token = await sign({sub:"", common_name:"studio.access"});
+  const enhance = bindings => worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {
+    method:"POST", headers:{"CF-Access-Jwt-Assertion":token}, body:JSON.stringify({prompt:"テスト"})
+  }), {...env, ...bindings});
+  assert.equal((await enhance({})).status, 501);
+  const AI_BUDGET = {getByName:() => ({fetch:async () => new Response(null, {status:204, headers:{"X-Budget-Day":"2026-01-01"}})})};
+  for (const choice of [{message:{content:"途中"},finish_reason:"length"}, {message:{content:" "},finish_reason:"stop"}]) {
+    const response = await enhance({AI_BUDGET, AI:{run:async () => ({choices:[choice]})}});
+    assert.equal(response.status, 502);
+    assert.match((await response.json()).error, /強化の結果/);
   }
 });

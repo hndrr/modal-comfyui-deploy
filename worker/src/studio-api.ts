@@ -88,7 +88,15 @@ async function enhance(request:Request, enhancer:Enhancer | undefined):Promise<R
     return json({error:"プロンプトを強化できませんでした。Workers AI が一時的に使えません。"}, 502);
   }
   const usage = answer.usage;
-  if (usage) await settle(Math.ceil(usage.prompt_tokens * NEURONS_IN + usage.completion_tokens * NEURONS_OUT));
+  if (usage) {
+    const actual = Math.ceil(usage.prompt_tokens * NEURONS_IN + usage.completion_tokens * NEURONS_OUT);
+    if (actual > reserved) await settle(actual);
+    if (actual < reserved) {
+      // The reservation already covers this call. A failed refund can leave it in place.
+      try { await settle(actual); }
+      catch { console.warn("Studio prompt enhancement budget refund failed"); }
+    }
+  }
   const choice = answer.choices?.[0], text = choice?.message?.content?.trim();
   if (!text || choice?.finish_reason === "length") return json({error:"強化の結果を受け取れませんでした。短いプロンプトで試してください。"}, 502);
   return json({prompt:text, model:ENHANCE_MODEL});
