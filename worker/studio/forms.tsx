@@ -95,11 +95,13 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url)},[preview]);
   const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
-  const kinds=accept.split(",").map(a=>KIND_LABEL[a]).join("・");
+  const acceptedTypes=accept.split(",");
+  const kinds=acceptedTypes.map(a=>KIND_LABEL[a]).join("・");
+  if(acceptedTypes.includes("audio/*"))acceptedTypes.push("application/ogg");
   async function start(f:File|undefined){
     if(!f||upload)return;setError("");setDone("");setOpen(false);
     // Drops skip the file dialog's accept filter.
-    if(f.type && f.type!=="application/octet-stream" && !accept.split(",").includes(f.type.split("/")[0]+"/*"))return setError(`${kinds}のファイルを選んでください。`);
+    if(f.type && f.type!=="application/octet-stream" && !acceptedTypes.includes(f.type) && !acceptedTypes.includes(f.type.split("/")[0]+"/*"))return setError(`${kinds}のファイルを選んでください。`);
     setUpload({name:f.name,percent:0});onBusy(true);
     try{
       const name=await api.upload(f,percent=>setUpload({name:f.name,percent}));
@@ -123,7 +125,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
           <Dialog className="c-dialog" aria-label={label}>
             <Heading slot="title" className="c-dialog-title">{label}</Heading>
             <div className="c-upload-zone">
-              <FileTrigger acceptedFileTypes={accept.split(",")} onSelect={files=>void start(files?.[0])}>
+              <FileTrigger acceptedFileTypes={acceptedTypes} onSelect={files=>void start(files?.[0])}>
                 <Button className="c-button c-accent">端末から{kinds}をアップロード</Button>
               </FileTrigger>
               <Text className="c-muted">またはこの枠へドロップ（256 MiBまで）</Text>

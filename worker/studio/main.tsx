@@ -81,14 +81,26 @@ const when=(ms:number)=>new Date(ms).toLocaleString("ja-JP",{month:"numeric",day
 const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.status]??j.status:PHASE_LABEL[j.phase]??j.phase:"確認中";
 
 function Thumb({t,j}:{t:Tracked;j?:Job}){
-  const done=j?.status==="completed",{items,error}=useOutputs(done?t.prompt_id:undefined);
+  const frame=useRef<HTMLSpanElement>(null),[seen,setSeen]=useState(false);
+  const done=j?.status==="completed";
+  useEffect(()=>{
+    if(!done||seen||!frame.current)return;
+    const observer=new IntersectionObserver(([entry])=>{
+      if(entry.isIntersecting){setSeen(true);observer.disconnect()}
+    });
+    observer.observe(frame.current);
+    return ()=>observer.disconnect();
+  },[done,seen]);
+  const {items,error}=useOutputs(done&&seen?t.prompt_id:undefined);
   const media=items?.find(o=>o.kind==="video"||o.kind==="image");
-  if(media)return media.kind==="video"?<video src={media.url} muted loop playsInline preload="metadata"/>:<img src={media.url} alt="" loading="lazy"/>;
   const progress=j&&determinate(j);
-  if(j&&TERMINAL.has(j.status)&&(!done||error||items!==undefined))
-    return <div className="s-thumb-note" data-tone={tone(j)}>{done?error?"出力を読み込めません":"プレビューなし":stateLabel(j)}</div>;
-  return <div className="s-pending"><span>{done?"読み込み中…":stateLabel(j)}</span>
+  let content;
+  if(media)content=media.kind==="video"?<video src={media.url} muted loop playsInline preload="metadata"/>:<img src={media.url} alt="" loading="lazy"/>;
+  else if(j&&TERMINAL.has(j.status)&&(!done||error||items!==undefined))
+    content=<div className="s-thumb-note" data-tone={tone(j)}>{done?error?"出力を読み込めません":"プレビューなし":stateLabel(j)}</div>;
+  else content=<div className="s-pending"><span>{done?"読み込み中…":stateLabel(j)}</span>
     {progress&&<span className="s-bar" aria-hidden><span style={{width:`${progress.value/progress.max*100}%`}}/></span>}</div>;
+  return <span className="s-thumb" ref={frame}>{content}</span>;
 }
 
 function Detail({t,j,onClose,onUpscale,onCancel,onRemove}:{t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancel:()=>void;onRemove:()=>void}){
@@ -162,7 +174,7 @@ function Studio(){
           return <li key={t.prompt_id} className="s-card" data-running={running||undefined}
             onPointerEnter={e=>void e.currentTarget.querySelector("video")?.play().catch(()=>{})} onPointerLeave={e=>e.currentTarget.querySelector("video")?.pause()}>
             <Button className="s-card-button" onPress={()=>setOpen(t.prompt_id)}>
-              <span className="s-thumb"><Thumb t={t} j={j}/></span>
+              <Thumb t={t} j={j}/>
               <span className="s-card-caption">
                 <span className="s-card-prompt">{t.prompt||t.prompt_id}</span>
                 <span className="s-card-meta">{j?.status!=="completed"&&<span className="status-chip" data-tone={j?tone(j):"queue"}>{stateLabel(j)}</span>}

@@ -171,16 +171,17 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   assert.equal(hits.length, before);
 });
 
-test("prompt enhancement stays inside the free Workers AI allocation", async t => {
+test("prompt enhancement reserves and settles Studio's daily budget", async t => {
   const {sign} = await setup(t);
   const service = await sign({sub:"", common_name:"studio.access"});
   const store = new Map(), budget = new AiBudget({storage:{get:async k => store.get(k), put:async (k, v) => { store.set(k, v); }}});
   const runs = [];
   let fail = false;
+  let promptTokens = 1000;
   const AI = {run:async (model, input) => {
     runs.push({model, input});
     if (fail) throw new Error("4006: daily free allocation used up");
-    return {choices:[{message:{content:"  夕暮れの砂漠を、ゆっくり横移動するカメラで  "}, finish_reason:"stop"}], usage:{prompt_tokens:1000, completion_tokens:1000}};
+    return {choices:[{message:{content:"  夕暮れの砂漠を、ゆっくり横移動するカメラで  "}, finish_reason:"stop"}], usage:{prompt_tokens:promptTokens, completion_tokens:1000}};
   }};
   const AI_BUDGET = {getByName:() => ({fetch:(url, init) => budget.fetch(new Request(url, init))})};
   const enhance = prompt => worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {method:"POST",
@@ -202,10 +203,53 @@ test("prompt enhancement stays inside the free Workers AI allocation", async t =
   store.set("usage", {day:"2000-01-01", used:DAILY_NEURONS});
   assert.equal((await enhance("砂漠のキャラバン")).status, 200);
 
-  // A failed model call is not a 503, so Studio does not retry it and spend more.
+  // A failed call releases its own reservation without disturbing earlier usage.
+  const beforeFailure = store.get("usage").used;
   fail = true;
   assert.equal((await enhance("砂漠のキャラバン")).status, 502);
+  assert.equal(store.get("usage").used, beforeFailure);
   assert.equal(runs.length, 3);
   assert.equal((await enhance("x".repeat(4001))).status, 400);
   assert.equal(runs.length, 3);
+
+  // A reservation fits but the reported cost takes us over budget. Record it in full.
+  fail = false;
+  promptTokens = 3000;
+  const day = new Date().toISOString().slice(0, 10);
+  const startingUsage = DAILY_NEURONS - 370;
+  store.set("usage", {day, used:startingUsage});
+  assert.equal((await enhance("砂漠のキャラバン")).status, 200);
+  const settled = startingUsage + Math.ceil((promptTokens * 40909 + 1000 * 290909) / 1e6);
+  assert.ok(settled > DAILY_NEURONS);
+  assert.equal(store.get("usage").used, settled);
+  assert.equal((await enhance("砂漠のキャラバン")).status, 429);
+  assert.equal(runs.length, 4);
+  await budget.fetch(new Request("https://ai-budget/settle?day=2000-01-01&neurons=-300", {method:"POST"}));
+  assert.equal(store.get("usage").used, settled);
+});
+
+test("budget outages return a non-retryable JSON error from prompt enhancement", async t => {
+  const {sign} = await setup(t);
+  const token = await sign({sub:"", common_name:"studio.access"});
+  for (const phase of ["/reserve", "/settle"]) {
+    for (const throws of [true, false]) {
+      let calls = 0;
+      const AI = {run:async () => {
+        calls++;
+        return {usage:{prompt_tokens:10,completion_tokens:10},choices:[{message:{content:"結果"}}]};
+      }};
+      const AI_BUDGET = {getByName:() => ({fetch:async url => {
+        if (new URL(url).pathname !== phase) return new Response(null, {status:204, headers:{"X-Budget-Day":"2026-01-01"}});
+        if (throws) throw Error("storage unavailable");
+        return new Response(null, {status:503});
+      }})};
+      const response = await worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {
+        method:"POST", headers:{"CF-Access-Jwt-Assertion":token}, body:JSON.stringify({prompt:"テスト"})
+      }), {...env, AI, AI_BUDGET});
+      assert.equal(response.status, 502);
+      assert.equal(response.headers.get("Retry-After"), null);
+      assert.match((await response.json()).error, /強化/);
+      assert.equal(calls, phase === "/reserve" ? 0 : 1);
+    }
+  }
 });

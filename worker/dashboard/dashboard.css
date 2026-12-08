@@ -22,9 +22,3 @@ dl.facts{display:grid;grid-template-columns:minmax(6em,max-content) 1fr;gap:4px 
 .steps{padding-left:1.4em;display:grid;gap:14px;margin:14px 0 0}.steps>li{padding:10px 12px;border:1px solid var(--line);border-radius:8px}.steps h4{margin:0 0 4px}.steps .small{display:block;margin-top:4px}
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;align-items:end}.form-grid details{grid-column:1/-1}.management .field{display:grid;gap:3px}.management .panel>h3,.management .toolbar h3{margin:0}
 .management [role=tablist]{margin-bottom:12px}.management td code{font-size:12px}
-.input-slot-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.input-slot-head button{padding:2px 10px}
-.input-slot{display:grid;gap:10px;padding:12px;border:2px dashed var(--line);border-radius:8px;background:var(--paper)}.input-slot.over{border-color:var(--accent);background:var(--wash)}.input-slot.filled{border-style:solid;border-color:var(--accent)}
-.input-slot-upload,.input-slot .upload-progress{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}.input-slot progress{flex:1;min-width:8em;accent-color:var(--accent)}
-.app button[data-variant=upload]{border-color:var(--accent);background:var(--wash);color:var(--accent);font-weight:600}
-.input-slot-saved{display:grid;gap:3px;padding-top:10px;border-top:1px solid var(--line)}
-.input-slot-done{color:light-dark(#2f7d4f,#6cc58f)}.input-slot-error{color:light-dark(#b42318,#f07a6e)}

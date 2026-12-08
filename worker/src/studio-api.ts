@@ -65,22 +65,30 @@ async function enhance(request:Request, enhancer:Enhancer | undefined):Promise<R
   // Not 503: Studio retries 503, and each retry of a model call would spend more of the free allocation.
   if (!enhancer) return json({error:"Workers AI is not configured."}, 501);
   const content = `Target: ${input?.mode === "image" ? "a still image" : "a video clip"}.\nDraft:\n${prompt}`;
-  // Reserve the most this call can cost (at most 2 tokens per UTF-16 unit, plus chat framing), then refund the unused part.
+  // Reserve an estimate for the prompt and maximum output, then settle against reported token usage.
   const reserved = Math.ceil(((ENHANCE_SYSTEM.length + content.length) * 2 + 64) * NEURONS_IN + MAX_OUT * NEURONS_OUT);
-  const spend = (neurons:number) => enhancer.budget.fetch("https://ai-budget/?neurons=" + neurons, {method:"POST"});
-  if ((await spend(reserved)).status !== 204)
+  const {ai, budget} = enhancer;
+  const reservation = await budget.fetch("https://ai-budget/reserve?neurons=" + reserved, {method:"POST"});
+  if (reservation.status === 429)
     return json({error:"この強化は Studio の本日の利用上限を超えます。上限は日本時間の午前9時にリセットされます。"}, 429);
+  const day = reservation.headers.get("X-Budget-Day");
+  if (reservation.status !== 204 || !day) throw new Error("Could not reserve prompt enhancement budget");
+  async function settle(actual:number) {
+    const response = await budget.fetch(`https://ai-budget/settle?day=${day}&neurons=${actual - reserved}`, {method:"POST"});
+    if (response.status !== 204) throw new Error("Could not settle prompt enhancement budget");
+  }
   let answer:ChatCompletionsOutput;
   try {
-    answer = await enhancer.ai.run(ENHANCE_MODEL, {
+    answer = await ai.run(ENHANCE_MODEL, {
       messages:[{role:"system", content:ENHANCE_SYSTEM}, {role:"user", content}],
       chat_template_kwargs:{enable_thinking:false}, max_completion_tokens:MAX_OUT,
     });
   } catch {
+    await settle(0);
     return json({error:"プロンプトを強化できませんでした。Workers AI が一時的に使えません。"}, 502);
   }
   const usage = answer.usage;
-  if (usage) await spend(Math.ceil(usage.prompt_tokens * NEURONS_IN + usage.completion_tokens * NEURONS_OUT) - reserved);
+  if (usage) await settle(Math.ceil(usage.prompt_tokens * NEURONS_IN + usage.completion_tokens * NEURONS_OUT));
   const choice = answer.choices?.[0], text = choice?.message?.content?.trim();
   if (!text || choice?.finish_reason === "length") return json({error:"強化の結果を受け取れませんでした。短いプロンプトで試してください。"}, 502);
   return json({prompt:text, model:ENHANCE_MODEL});
@@ -119,8 +127,8 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   const url = new URL(request.url), q = url.searchParams, method = request.method;
   const parts = url.pathname.slice(STUDIO_API.length).split("/");
   const run = (name:string, args:Record<string,unknown>) => callSplit(send, name, args, origin, undefined, mediaSend);
-  if (parts.join("/") === "prompt/enhance" && method === "POST") return enhance(request, enhancer);
   try {
+    if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
     if (parts[0] === "jobs") {
       if (parts.length === 1 && method === "GET") {
         const ids = (q.get("ids") ?? "").split(",").filter(Boolean);
@@ -195,6 +203,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
     }
     return json({error:"Not found."}, 404);
   } catch {
+    if (parts[0] === "prompt") return json({error:"強化のリクエストを処理できませんでした。"}, 502);
     // A cold start can exceed the fetch deadline before Modal sends its first 503.
     // Each upload step can be replayed with the same upload ID and offset.
     if (parts[0] === "uploads")
