@@ -249,6 +249,7 @@ class FlashVSRMediaTests(unittest.TestCase):
                 padded = command[command.index("--input") + 1]
                 rendered = command[command.index("--output") + 1]
                 self.assertEqual(command[command.index("--width") + 1], "384")
+                self.assertEqual(command[command.index("--attn-kernel") + 1], "triton_block_sparse")
                 return run(["ffmpeg", "-v", "error", "-i", padded, "-vf", "scale=384:256",
                             "-c:v", "libx264", rendered], check=True)
             return run(command, **kwargs)

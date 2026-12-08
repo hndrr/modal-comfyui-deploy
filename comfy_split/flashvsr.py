@@ -44,6 +44,8 @@ def image():
             .run_commands("mkdir -p /opt/flashvsr/ckpts/turbo", *(
                 f"curl -fL --retry 3 '{models}/{name}' -o {ENGINE}/ckpts/{name}"
                 for name in MODEL_FILES))
+            .apt_install("gcc", "libc6-dev")
+            .run_commands(f"python -m pip install --no-deps {ENGINE}/operators/flashvsr_attn")
             .add_local_python_source("comfy_split", copy=True))
 
 
@@ -139,7 +141,7 @@ def upscale(source, destination, model="flashvsr"):
             subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",
                             "--input", str(padded), "--output", str(rendered),
                             "--height", str(2 * padded_h), "--width", str(2 * padded_w),
-                            "--decode-every", "28"], cwd=ENGINE, check=True)
+                            "--attn-kernel", "triton_block_sparse", "--decode-every", "28"], cwd=ENGINE, check=True)
             generated = stack.enter_context(av.open(str(rendered))).decode(video=0)
         target = stack.enter_context(av.open(str(timed), "w"))
         video = target.add_stream("libx264", rate=rate)
