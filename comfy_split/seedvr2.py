@@ -19,10 +19,10 @@ def build_engine():
     subprocess.run(["cmake", "--build", "/opt/sd/build", "--target", "sd-cli", "-j", "12"], check=True)
 
 
-def image():
+def image(model_repo=MODEL_REPO, model_rev=MODEL_REV, model_files=MODEL_FILES):
     import modal
 
-    weights = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"
+    weights = f"https://huggingface.co/{model_repo}/resolve/{model_rev}"
     return (modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
             .apt_install("ca-certificates", "curl", "git", "cmake", "ninja-build", "build-essential", "ffmpeg")
             .run_commands("git init /opt/sd && cd /opt/sd && git fetch --depth=1 "
@@ -30,7 +30,7 @@ def image():
                           "cd /opt/sd && git submodule update --init --depth=1 ggml thirdparty/cutlass")
             .run_function(build_engine, cpu=16, memory=65536, timeout=1800)
             .run_commands("mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
-                f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in MODEL_FILES))
+                f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in model_files))
             .pip_install("av==15.1.0", "numpy", "Pillow")
             .add_local_python_source("comfy_split", copy=True))
 

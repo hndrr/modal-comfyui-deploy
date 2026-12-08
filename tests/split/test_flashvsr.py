@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from tests.split.support import remote_mock, volume_mocks
 
-from comfy_split import flashvsr, seedvr2
+from comfy_split import flashvsr, relayvsr, seedvr2
 
 
 class FlashVSRInputTests(unittest.TestCase):
@@ -236,6 +236,34 @@ class SeedVR2FrameTests(unittest.TestCase):
                       patch.object(seedvr2.subprocess, "run", side_effect=run_cli)):
                     self.assertEqual(list(seedvr2.frames(padded, width, height)), list(range(total)))
                     self.assertEqual([len(batch) for batch in batches], [batch_size, 2])
+
+
+class RelayVSRFrameTests(unittest.TestCase):
+    def test_one_cli_run_keeps_the_overlap_once_and_handles_a_short_tail(self):
+        import numpy as np
+
+        for count in (1, 16, 17, 31):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = root / "template.dgl"
+                script.write_text("fn main() { }")
+                frames = [SimpleNamespace(to_ndarray=lambda format, i=i: np.full((1, 1, 3), i, np.uint8))
+                          for i in range(count)]
+                av = SimpleNamespace(open=lambda _: nullcontext(SimpleNamespace(decode=lambda video: iter(frames))),
+                                     VideoFrame=SimpleNamespace(from_ndarray=lambda frame, format: frame.item(0)))
+
+                def render(command, *, cwd, check):
+                    program = (cwd / command[command.index("--script") + 1]).read_text()
+                    for i, start in enumerate(range(0, max(1, count - 1), 15)):
+                        batch = np.load(cwd / f"input-{i}.npy")
+                        self.assertEqual(batch[:, 0, 0, 0].tolist(), list(range(start, min(start + 16, count))))
+                        self.assertIn(f'save_window("input-{i}.npy", "output-{i}.npy"', program)
+                        np.save(cwd / f"output-{i}.npy", batch)
+
+                with (patch.object(relayvsr, "SCRIPT", script), patch.dict(sys.modules, av=av),
+                      patch.object(subprocess, "run", side_effect=render) as cli):
+                    self.assertEqual(list(relayvsr.frames(root / "padded.mp4", 2, 2)), list(range(count)))
+                    cli.assert_called_once()
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("av"),

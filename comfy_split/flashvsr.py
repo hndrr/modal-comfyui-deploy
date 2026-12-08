@@ -19,8 +19,8 @@ from comfy_split.dedicated import modal_resources, require_existing_file, valida
 from comfy_split.state import write_json
 
 GPU = "L40S"
-NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x"}
-MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B"}
+NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x", "relayvsr": "RelayVSRVideo2x"}
+MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B", "relayvsr": "RelayVSR X2"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"
 ENGINE_REPO = "OpenImagingLab/FlashVSR_Plus"
 MODEL_REPO = "ruchangyao/FlashVSR_plus"
@@ -54,7 +54,7 @@ def normalize_request(body):
         body = dict(body)
         model = body.pop("model", "flashvsr")
         if not isinstance(model, str) or model not in NODE_TYPES:
-            raise ValueError("model must be flashvsr or seedvr2.")
+            raise ValueError(f"model must be one of: {', '.join(NODE_TYPES)}.")
         if set(body) == {"filename"}:
             return model, {"filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
         if set(body) in ({"source_prompt_id"}, {"source_prompt_id", "output_index"}):
@@ -132,10 +132,11 @@ def upscale(source, destination, model="flashvsr"):
                     "-enc_time_base", "1:24", "-fps_mode", "passthrough", "-c:v", "libx264rgb",
                     "-crf", "0", "-preset", "ultrafast", str(padded)], check=True)
     with ExitStack() as stack:
-        if model == "seedvr2":
-            from comfy_split import seedvr2
+        if model in ("seedvr2", "relayvsr"):
+            from comfy_split import relayvsr, seedvr2
 
-            generated = seedvr2.frames(padded, 2 * padded_w, 2 * padded_h)
+            render = relayvsr.frames if model == "relayvsr" else seedvr2.frames
+            generated = render(padded, 2 * padded_w, 2 * padded_h)
             stack.callback(generated.close)
         else:
             subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",

@@ -326,9 +326,9 @@ print(json.dumps({'standalone': True}))
                          [("media-delivery-secret", ["MEDIA_DELIVERY"])])
         self.assertEqual([s.name for s in definitions["ui"]["secrets"]], ["media-delivery-secret"])
         for worker_name in ("GpuWorker", "gpu_worker_l4", "gpu_worker_l40s", "cpu_worker",
-                            "tela_worker_rtx", "tela_worker_l40s", "flashvsr_worker", "seedvr2_worker"):
+                            "tela_worker_rtx", "tela_worker_l40s", "flashvsr_worker", "seedvr2_worker", "relayvsr_worker"):
             self.assertEqual(definitions[worker_name]["secrets"], [])
-        for name in ("flashvsr_worker", "seedvr2_worker"):
+        for name in ("flashvsr_worker", "seedvr2_worker", "relayvsr_worker"):
             upscale = definitions[name]
             self.assertEqual(upscale["gpu"], "L40S")
             self.assertTrue(upscale["block_network"])

@@ -927,7 +927,8 @@ class TelaGatewayTests(AioHTTPTestCase):
     async def test_upscale_selects_worker_and_keeps_model_on_retry_and_replay(self):
         flash = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-flash")))
         seed = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-seed")))
-        self.control.upscale_workers.update(flashvsr=flash, seedvr2=seed)
+        relay = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-relay")))
+        self.control.upscale_workers.update(flashvsr=flash, seedvr2=seed, relayvsr=relay)
         video = self.inputs / "reused_h3.mp4"
         video.touch()
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split",
@@ -954,35 +955,37 @@ class TelaGatewayTests(AioHTTPTestCase):
             prior = self.control.journal.enqueue({"prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": {}}}}, "h3-source")
             prior.update(status="completed", history={"outputs": {"1": {"images": [
                 {"type": "output", "filename": "h3.mp4", "subfolder": "clips"}]}}})
-            direct = {"source_prompt_id": prior["id"], "output_index": 0, "model": "seedvr2"}
-            headers["Idempotency-Key"] = "remote-mcp:upscale-h3"
-            source = await self.client.post(path, headers=headers, json=direct)
-            self.assertEqual(source.status, 200)
-            source_id = (await source.json())["prompt_id"]
-            seed_job = self.control.journal.data["jobs"][source_id]
-            self.assertEqual(seed_job["backend"], "seedvr2")
-            await self.control.spawn(seed_job, "generate")
-            resolved = seed.spawn.aio.call_args.args[0]["seedvr2"]
-            self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
-            saved = saved_catalog.SavedCatalog(self.state.parent, self.models).job_workflow({"prompt_id": source_id})
-            self.assertEqual((saved["tool"], saved["arguments"]), ("upscale_video", direct))
-            for row, args in ((job, {**body, "model": "flashvsr"}), (seed_job, direct)):
-                replay = production.production("get_job_workflow", {"prompt_id": row["id"]},
-                                               self.control.journal.data["jobs"])
-                self.assertEqual((replay["tool"], replay["arguments"]), ("upscale_video", args))
+            for model, worker in (("seedvr2", seed), ("relayvsr", relay)):
+                direct = {"source_prompt_id": prior["id"], "output_index": 0, "model": model}
+                headers["Idempotency-Key"] = f"remote-mcp:upscale-h3-{model}"
+                source = await self.client.post(path, headers=headers, json=direct)
+                self.assertEqual(source.status, 200)
+                source_id = (await source.json())["prompt_id"]
+                upscale_job = self.control.journal.data["jobs"][source_id]
+                self.assertEqual(upscale_job["backend"], model)
+                await self.control.spawn(upscale_job, "generate")
+                resolved = worker.spawn.aio.call_args.args[0][model]
+                self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
+                saved = saved_catalog.SavedCatalog(self.state.parent, self.models).job_workflow({"prompt_id": source_id})
+                self.assertEqual((saved["tool"], saved["arguments"]), ("upscale_video", direct))
+                replay = production.production("get_job_workflow", {"prompt_id": source_id}, self.control.journal.data["jobs"])
+                self.assertEqual((replay["tool"], replay["arguments"]), ("upscale_video", direct))
+            replay = production.production("get_job_workflow", {"prompt_id": job["id"]}, self.control.journal.data["jobs"])
+            self.assertEqual((replay["tool"], replay["arguments"]), ("upscale_video", {**body, "model": "flashvsr"}))
             self.comfy_worker.spawn.aio.assert_not_awaited()
             self.tela_rtx.spawn.aio.assert_not_awaited()
 
     async def test_upscale_jobs_keep_l40s_during_manual_and_automatic_switches(self):
         self.control.journal.data["gpu_fallback"].update(enabled=True, minutes=1, gpu="RTX-PRO-6000")
         jobs = {}
-        for backend, node in (("flashvsr", "FlashVSRPlusVideo2x"), ("seedvr2", "SeedVR2Video2x"), ("comfyui", "KSampler")):
+        for backend, node in (("flashvsr", "FlashVSRPlusVideo2x"), ("seedvr2", "SeedVR2Video2x"),
+                              ("relayvsr", "RelayVSRVideo2x"), ("comfyui", "KSampler")):
             job = self.control.journal.enqueue({"prompt": {"1": {"class_type": node, "inputs": {}}}}, backend)
             job.update(status="running", backend=backend, gpu="L40S", allocation=backend,
                        allocation_granted=False, submitted_at=time.time() - 120)
             jobs[backend] = job
         with patch.object(self.control, "switch_gpu", new_callable=AsyncMock) as switch:
-            for backend in ("flashvsr", "seedvr2"):
+            for backend in ("flashvsr", "seedvr2", "relayvsr"):
                 response = await self.client.post(f"/split/jobs/{jobs[backend]['id']}/gpu", json={"gpu": "RTX-PRO-6000"})
                 self.assertEqual(response.status, 409)
                 self.assertIn("L40S", (await response.json())["error"])

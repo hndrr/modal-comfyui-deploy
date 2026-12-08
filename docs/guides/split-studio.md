@@ -1,6 +1,6 @@
 # Split Studio：Tela と VSR を ComfyUI なしで使う
 
-Split Studio は、MiniMax-H3（Tela）の生成と動画の縦横2倍アップスケール（FlashVSR+ Turbo・SeedVR2）を、ComfyUI やチャットを使わずに投入する画面と REST API です。どちらのジョブも、ComfyUI を通らない専用 GPU ワーカーで実行されます。中身は MCP の `generate_h3` と `upscale_video` と同じで、入力の検証、GPU の選択、出力の保存先も変わりません。
+Split Studio は、MiniMax-H3（Tela）の生成と動画の縦横2倍アップスケール（FlashVSR+ Turbo・SeedVR2・RelayVSR X2）を、ComfyUI やチャットを使わずに投入する画面と REST API です。どちらのジョブも、ComfyUI を通らない専用 GPU ワーカーで実行されます。中身は MCP の `generate_h3` と `upscale_video` と同じで、入力の検証、GPU の選択、出力の保存先も変わりません。
 
 使い方は3通りあります。
 

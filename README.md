@@ -134,7 +134,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 │   ├── modal_proxy.py              # ASGI パス再エンコードと認証付きプロキシ
 │   ├── worker.py                   # ComfyUI ワークフローの実行処理
 │   ├── tela.py                     # MiniMax-H3 の入力検証・専用 GPU ワーカー・出力保存
-│   ├── flashvsr.py / seedvr2.py    # 動画アップスケール専用の GPU ワーカー
+│   ├── flashvsr.py / seedvr2.py / relayvsr.py  # 動画アップスケール専用の GPU ワーカー
 │   ├── runtime.py / startup.py     # コンテナライフサイクルと初期化画面制御
 │   ├── cpu_snapshot.py             # CPU Memory Snapshot による復元
 │   ├── storage.py / state.py       # Volume ストレージ・ジョブ状態台帳の管理

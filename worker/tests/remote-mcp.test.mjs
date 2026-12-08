@@ -112,7 +112,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.equal(init.result.serverInfo.name,'comfyui-split');
   const list=await (await request(jwt)).json();
   const upscale=list.result.tools.find(t=>t.name==='upscale_video');
-  assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','seedvr2']);
+  assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','seedvr2','relayvsr']);
   assert.ok(!upscale.inputSchema.required.includes('model'));
   const h3=list.result.tools.find(t=>t.name==='generate_h3');
   assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16']);
