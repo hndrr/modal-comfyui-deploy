@@ -13,7 +13,7 @@
 .c-attach-slot{display:contents}
 .c-attach{position:relative;flex:0 0 auto;width:176px}
 .c-attach-drop{border-radius:14px}
-.c-attach-drop[data-drop-target]{outline:2px solid var(--accent);outline-offset:2px;background:var(--wash)}
+.c-attach-drop[data-drop-target],.c-upload-zone[data-drop-target]{outline:2px solid var(--accent);outline-offset:2px;background:var(--wash)}
 .composer .c-attach-button{display:flex;align-items:center;gap:10px;width:100%;padding:6px 10px 6px 6px;border:1px dashed var(--line);border-radius:14px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .15s,border-color .15s}
 .composer .c-attach-button[data-hovered],.composer .c-attach-button[data-pressed]{background:var(--wash)}
 .composer .c-attach[data-filled] .c-attach-button{border-style:solid}

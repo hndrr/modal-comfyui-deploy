@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState,type InputHTMLAttributes} from "react";
+import {useEffect,useId,useRef,useState,type InputHTMLAttributes} from "react";
 import {Button,Checkbox,ComboBox,Dialog,DialogTrigger,Disclosure,DisclosurePanel,DropZone,FieldError,FileTrigger,Form,Heading,Input,Label,ListBox,ListBoxItem,
-  Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup,type FileDropItem} from "react-aria-components";
+  Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup,type DropZoneProps,type FileDropItem} from "react-aria-components";
 import {H3_AUDIO,H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
 import "./forms.css";
 
@@ -90,6 +90,7 @@ const KIND_LABEL:Record<string,string>={"image/*":"画像","video/*":"動画","a
 function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,onRemove,removeDisabled}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string;onRemove?:()=>void;removeDisabled?:boolean}){
   const [upload,setUpload]=useState<{name:string;percent:number}|null>(null),[error,setError]=useState(""),[done,setDone]=useState("");
   const [open,setOpen]=useState(false),[preview,setPreview]=useState<{url:string;video:boolean;name:string}>();
+  const triggerRef=useRef<HTMLButtonElement>(null),dialogId=useId();
   // A picker removed by a mode or source switch must not write its finished upload into the form.
   const mounted=useRef(true),inFlight=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
@@ -114,38 +115,40 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
     }catch(e){if(mounted.current)setError(errorText(e))}finally{inFlight.current=false;if(mounted.current)setUpload(null);onBusy(false)}
   }
   const shown=preview?.name===value?preview:undefined;
+  const dropProps:DropZoneProps={
+    isDisabled:!!upload,"aria-label":`${label}（ファイルをドロップしてアップロード）`,
+    onDrop:e=>{const item=e.items.find(i=>i.kind==="file");if(item?.kind==="file")void start(item)}
+  };
   return <div className="c-attach" data-filled={value||undefined} data-busy={upload?true:undefined}>
-    <DropZone className="c-attach-drop" isDisabled={!!upload} aria-label={`${label}（ファイルをドロップしてアップロード）`}
-      onDrop={e=>{const item=e.items.find(i=>i.kind==="file");if(item?.kind==="file")void start(item)}}>
-      <DialogTrigger isOpen={open} onOpenChange={setOpen}>
-        <Button className="c-attach-button" isDisabled={!!upload}>
-          <span className="c-attach-media">{shown?(shown.video?<video src={shown.url} muted playsInline preload="metadata"/>:<img src={shown.url} alt=""/>)
-            :<span className="c-attach-icon"><Plus/></span>}</span>
-          <span className="c-attach-text"><span className="c-attach-label">{label}</span>
-            <span className="c-attach-name">{upload?(upload.percent===0?"準備中…":`アップロード中 ${upload.percent}%`):value||`${kinds}を追加`}</span></span>
-        </Button>
-        <Popover className="c-popover c-sheet" placement="top start">
-          <Dialog className="c-dialog" aria-label={label}>
-            <Heading slot="title" className="c-dialog-title">{label}</Heading>
-            <div className="c-upload-zone">
-              <FileTrigger acceptedFileTypes={acceptedTypes} onSelect={files=>void start(files?.[0])}>
-                <Button className="c-button c-accent" isDisabled={!!upload}>端末から{kinds}をアップロード</Button>
-              </FileTrigger>
-              <Text className="c-muted">またはこの枠へドロップ（256 MiBまで）</Text>
-            </div>
-            <ComboBox className="c-field" selectedKey={value||null} menuTrigger="focus" isDisabled={!!upload}
-              onSelectionChange={k=>{if(k!=null){onChange(String(k));setDone("");setError("");setOpen(false)}}}>
-              <Label>保存済みの入力素材から選ぶ</Label>
-              <div className="c-combo"><Input placeholder="ファイル名で絞り込む"/><Button className="c-combo-button"><Chevron/></Button></div>
-              <Popover className="c-popover"><ListBox className="c-listbox" renderEmptyState={()=><p className="c-muted c-empty">該当する素材はありません。</p>}>
-                {options.map(i=><ListBoxItem key={i.filename} id={i.filename} textValue={i.filename} className="c-option">{i.filename}</ListBoxItem>)}
-              </ListBox></Popover>
-            </ComboBox>
-            {value&&<Button className="c-button" isDisabled={!!upload} onPress={()=>{onChange("");setDone("");setOpen(false)}}>選択を解除</Button>}
-          </Dialog>
-        </Popover>
-      </DialogTrigger>
+    <DropZone className="c-attach-drop" {...dropProps}>
+      <Button ref={triggerRef} className="c-attach-button" isDisabled={!!upload} onPress={()=>setOpen(true)}
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open?dialogId:undefined}>
+        <span className="c-attach-media">{shown?(shown.video?<video src={shown.url} muted playsInline preload="metadata"/>:<img src={shown.url} alt=""/>)
+          :<span className="c-attach-icon"><Plus/></span>}</span>
+        <span className="c-attach-text"><span className="c-attach-label">{label}</span>
+          <span className="c-attach-name">{upload?(upload.percent===0?"準備中…":`アップロード中 ${upload.percent}%`):value||`${kinds}を追加`}</span></span>
+      </Button>
     </DropZone>
+    <Popover className="c-popover c-sheet" placement="top start" triggerRef={triggerRef} isOpen={open} onOpenChange={setOpen}>
+      <Dialog className="c-dialog" id={dialogId} aria-label={label}>
+        <Heading slot="title" className="c-dialog-title">{label}</Heading>
+        <DropZone className="c-upload-zone" {...dropProps}>
+          <FileTrigger acceptedFileTypes={acceptedTypes} onSelect={files=>void start(files?.[0])}>
+            <Button className="c-button c-accent" isDisabled={!!upload}>端末から{kinds}をアップロード</Button>
+          </FileTrigger>
+          <Text className="c-muted">またはこの枠へドロップ（256 MiBまで）</Text>
+        </DropZone>
+        <ComboBox className="c-field" selectedKey={value||null} menuTrigger="focus" isDisabled={!!upload}
+          onSelectionChange={k=>{if(k!=null){onChange(String(k));setDone("");setError("");setOpen(false)}}}>
+          <Label>保存済みの入力素材から選ぶ</Label>
+          <div className="c-combo"><Input placeholder="ファイル名で絞り込む"/><Button className="c-combo-button"><Chevron/></Button></div>
+          <Popover className="c-popover"><ListBox className="c-listbox" renderEmptyState={()=><p className="c-muted c-empty">該当する素材はありません。</p>}>
+            {options.map(i=><ListBoxItem key={i.filename} id={i.filename} textValue={i.filename} className="c-option">{i.filename}</ListBoxItem>)}
+          </ListBox></Popover>
+        </ComboBox>
+        {value&&<Button className="c-button" isDisabled={!!upload} onPress={()=>{onChange("");setDone("");setOpen(false)}}>選択を解除</Button>}
+      </Dialog>
+    </Popover>
     {upload&&<ProgressBar className="c-attach-progress" value={upload.percent} aria-label={`${upload.name}のアップロード`}>
       {({percentage})=><span style={{width:`${percentage}%`}}/>}</ProgressBar>}
     {onRemove&&<Button className="c-attach-remove" aria-label={`${label}を削除`} isDisabled={removeDisabled} onPress={onRemove}>×</Button>}

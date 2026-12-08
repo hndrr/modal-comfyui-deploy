@@ -113,7 +113,8 @@ function Detail({t,j,onClose,onUpscale,onCancelled,onRemove}:{t:Tracked;j?:Job;o
     if(cancelState!=="idle"||cancelRequested)return;
     setCancelState("sending");setCancelError("");
     try{
-      await request(`jobs/${t.prompt_id}/cancel`,{method:"POST"});
+      const result=await request<{status?:string}|null>(`jobs/${t.prompt_id}/cancel`,{method:"POST"});
+      if(result?.status!=="cancel_requested"&&result?.status!=="cancelled")throw Error("ジョブの中止を確認できませんでした。");
       setCancelState("accepted");onCancelled();
     }catch(e){setCancelState("idle");setCancelError((e as Error).message)}
   }
