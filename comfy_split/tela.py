@@ -71,6 +71,24 @@ PRESETS = {
         "cfg": 1.0,
         "shift": "12/3",
     },
+    "anyflow2_t2va": {
+        "mode": "fl2va",
+        "checkpoint": DEFAULT_CHECKPOINTS["fl2va"],
+        "loras": [{"name": "anyflow2_h3_t2va_33b_4step_bf16.safetensors", "strength": 1.0, "mode": "fold"}],
+        "sampler": "euler",
+        "steps": 4,
+        "cfg": 1.0,
+        "shift": "12/3",
+    },
+    "anyflow2_ref2va": {
+        "mode": "ref2va",
+        "checkpoint": "Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors",
+        "loras": [{"name": "anyflow2_h3_ref2va_33b_4step_bf16.safetensors", "strength": 1.0, "mode": "fold"}],
+        "sampler": "euler",
+        "steps": 4,
+        "cfg": 1.0,
+        "shift": "12/3",
+    },
     "image_pdd6": {
         "mode": "image",
         "checkpoint": DEFAULT_CHECKPOINTS["image"],
@@ -96,7 +114,7 @@ REF_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
 
 IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
 AUDIO_MODES = ("generate", "forced", "none")
-SAMPLERS = ("lcm", "euler", "piflow")
+SAMPLERS = ("lcm", "euler", "piflow", "res_multistep")
 LORA_MODES = ("fold", "branch", "ref")
 DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
@@ -318,6 +336,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             item["mode"] = lora_mode
         loras.append(item)
 
+    if preset_name in ("anyflow2_t2va", "anyflow2_ref2va"):
+        basis = preset["loras"][0]["name"]
+        if not any(lora["name"] == basis and lora["strength"] and lora.get("mode") != "ref" for lora in loras):
+            raise ValueError(f"{preset_name} requires the AnyFlow basis LoRA {basis}")
+
     dwd_adapter = raw.get("dwd_adapter")
     if dwd_adapter is not None:
         if mode == "image":
@@ -501,7 +524,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if sampler is not None and sampler not in SAMPLERS:
         raise ValueError(f"sampler must be one of: {', '.join(SAMPLERS)}")
 
-    steps = raw.get("steps")
+    steps = raw.get("steps", preset.get("steps"))
     if steps is not None and (type(steps) is not int or not 1 <= steps <= 100):
         raise ValueError("steps must be an integer in 1..100")
 
@@ -565,6 +588,15 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if window_rope is not None and window_rope not in WINDOW_ROPES:
         raise ValueError(f"window_rope must be one of: {', '.join(WINDOW_ROPES)}")
     if mode != "image" and _is_multi_window(frames, window_frames):
+        if sampler == "res_multistep":
+            blend, *options = (window_blend or "auto").split(":")
+            # Auto averages windows with a guide video and pins them otherwise.
+            # Warmup that covers every sampling step also acts as a pin.
+            step_count = len(knots.split(",")) - 1 if knots else steps
+            warmup_steps = int(options[0]) if options and options[0].isdigit() else 1
+            if (blend == "average" or (blend == "auto" and video_ref_count)
+                    or (blend == "warmup" and (step_count is None or warmup_steps < step_count))):
+                raise ValueError("res_multistep cannot mix overlapping windows; use window_blend='pin'")
         if dwd_adapter:
             raise ValueError("window_frames splitting cannot be combined with dwd_adapter; disable dwd_adapter or increase window_frames")
         if cfg is not None and cfg > 1.0:

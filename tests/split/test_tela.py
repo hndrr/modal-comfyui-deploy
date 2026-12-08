@@ -103,6 +103,48 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(payload["frames"], 124)
         self.assertNotIn("options", payload)  # Existing jobs keep the v0.4.23 request shape.
 
+    def test_anyflow_requires_its_basis_lora_and_uses_mode_specific_weights(self):
+        ref_checkpoint = "Minimax-h3_Singularity_ref2va_Pruned_v1.3_int8.safetensors"
+        (self.models / "diffusion_models" / ref_checkpoint).touch()
+        for variant, mode, checkpoint in (
+            ("t2va", "fl2va", tela.DEFAULT_CHECKPOINTS["fl2va"]),
+            ("ref2va", "ref2va", ref_checkpoint),
+        ):
+            with self.subTest(variant=variant):
+                lora = f"anyflow2_h3_{variant}_33b_4step_bf16.safetensors"
+                raw = {"preset": f"anyflow2_{variant}", "prompt": "motion"}
+                with self.assertRaises(ValueError) as missing:
+                    tela.validate_request(raw, models_root=self.models, input_root=self.inputs)
+                self.assertIn(lora, str(missing.exception))
+                (self.models / "loras" / lora).touch()
+                spec, _, _ = tela.validate_request(raw, models_root=self.models, input_root=self.inputs)
+                self.assertEqual(spec["mode"], mode)
+                cmd = tela.build_serve_command(spec)
+                models = Path(tela.MOUNTS["models"])
+                self.assertEqual(cmd[cmd.index("--checkpoint") + 1], str(models / "diffusion_models" / checkpoint))
+                self.assertEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--lora"],
+                                 ["none", f"{models / 'loras' / lora}:1:fold"])
+                self.assertEqual([cmd[cmd.index(arg) + 1] for arg in ("--steps", "--sampler", "--cfg", "--shift")],
+                                 ["4", "euler", "1", "12/3"])
+                edited, _, _ = tela.normalize_request({**raw, "steps": 6})
+                self.assertEqual(edited["steps"], 6)
+                with self.assertRaisesRegex(ValueError, "basis LoRA"):
+                    tela.normalize_request({**raw, "loras": []})
+
+    def test_res_multistep_accepts_sequential_windows_and_rejects_blending(self):
+        raw = {"mode": "ref2va", "prompt": "ok", "sampler": "res_multistep",
+               "frames": 124, "window_frames": 39, "steps": 4}
+        for options in ({"window_blend": "average", "frames": 39}, {},
+                        {"window_blend": "pin:5", "refs": ["guide.mp4"]}, {"window_blend": "warmup:4"}):
+            with self.subTest(options=options):
+                spec, _, _ = tela.normalize_request({**raw, **options})
+                cmd = tela.build_serve_command(spec)
+                self.assertEqual(cmd[cmd.index("--sampler") + 1], "res_multistep")
+        for options in ({"window_blend": "average"}, {"window_blend": "warmup:2:5"},
+                        {"refs": ["guide.mp4"]}, {"refs": ["guide.mp4"], "window_blend": "auto"}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "window_blend='pin'"):
+                tela.normalize_request({**raw, **options})
+
     def test_masked_canvas_and_refmods_on_a_resident_server(self):
         refdir = self.models / "refmods" / "characters"
         refdir.mkdir(parents=True)

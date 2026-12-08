@@ -18,7 +18,7 @@
     "enabled": true
   },
 
-  // Studio のプロンプト強化（Workers AI の Qwen）。AiBudget が1日の利用量を無料枠内に抑える
+  // Studio のプロンプト強化（Workers AI の Qwen）。AiBudget が強化に使う1日分の予算を管理する
   "ai": {
     "binding": "AI"
   },

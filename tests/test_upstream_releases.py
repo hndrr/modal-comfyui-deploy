@@ -56,8 +56,9 @@ class UpstreamReleaseTests(unittest.TestCase):
             upstream = endpoint.split("/releases?")[0].removeprefix("repos/")
             return releases[upstream]
 
-        def create_issue(command, *, check):
-            self.assertTrue(check)
+        def create_issue(command, *, text):
+            self.assertTrue(text)
+            self.assertEqual(command[:3], ["gh", "issue", "create"])
             body = Path(command[command.index("--body-file") + 1]).read_text(encoding="utf-8")
             self.assertIn("@hndrr", body)
             if "Modal SDK" in command[command.index("--title") + 1]:
@@ -65,23 +66,27 @@ class UpstreamReleaseTests(unittest.TestCase):
                 self.assertIn("<!-- upstream-release pypi/modal ", body)
             else:
                 self.assertIn("https://example.org/releases/", body)
-            if command[command.index("--title") + 1].startswith("ComfyUI v4 "):
+            if command[command.index("--title") + 1].startswith("ComfyUI "):
                 self.assertIn("直前の安定版 `v3` → 今回 `v4`", body)
+                self.assertIn("今回 `v6`", body)
                 self.assertIn("Fix sampling", body)
                 self.assertNotIn("@alice", body)
                 self.assertNotIn("/pull/10", body)
                 self.assertIn("| comfyui-manager | 4.0 | 4.1 |", body)
                 self.assertIn("| comfyui-frontend-package | 1.2 | 1.2 |", body)
                 self.assertIn("| comfy-kitchen | 指定なし | 0.2 |", body)
-            if command[command.index("--title") + 1].startswith("tela v4 "):
+            if command[command.index("--title") + 1].startswith("tela "):
                 self.assertIn("直前の安定版 `v3` → 今回 `v4`", body)
                 self.assertIn("sfumato-ai/tela/compare/v3...v4", body)
                 self.assertIn("generate_h3 や Studio に公開するか", body)
-            if command[command.index("--title") + 1].startswith("Modal SDK 1.7.0 "):
+            if command[command.index("--title") + 1].startswith("Modal SDK "):
+                self.assertIn("今回 `1.7.0.post1`", body)
                 self.assertIn("SDK note for 1.7.0", body)
                 self.assertNotIn("Old SDK note", body)
-            issues.append({"state": "open", "body": body})
+            number = len(issues) + 1
+            issues.append({"number": number, "state": "open", "body": body})
             created.append(command[command.index("--title") + 1])
+            return f"https://github.com/{repository}/issues/{number}\n"
 
         def upstream_file(repo, path, tag):
             if path == "py/CHANGELOG.md":
@@ -96,18 +101,48 @@ class UpstreamReleaseTests(unittest.TestCase):
             patch.object(watcher, "gh_json", return_value={"ahead_by": 1, "commits": [{"commit": {"message": "Fix sampler"}}]}),
             patch.object(watcher, "pinned_updates", return_value=()),
             patch.object(watcher, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(json.dumps(pypi).encode())),
-            patch.object(watcher.subprocess, "run", side_effect=create_issue),
+            patch.object(watcher.subprocess, "check_output", side_effect=create_issue),
         ):
             watcher.notify_releases(repository, start)
             watcher.notify_releases(repository, start)
         self.assertEqual(created, [
-            "ComfyUI v4 の安定版が公開されました",
-            "ComfyUI v6 の安定版が公開されました",
-            "tela v4 の変更を MCP・Studio に反映するか確認する",
-            "comfyui-mcp v4 の安定版が公開されました",
-            "Modal SDK 1.7.0 の安定版が公開されました",
-            "Modal SDK 1.7.0.post1 の安定版が公開されました",
+            "ComfyUI の安定版の更新を確認する",
+            "tela の更新を MCP・Studio に反映するか確認する",
+            "comfyui-mcp の安定版の更新を確認する",
+            "Modal SDK の安定版の更新を確認する",
         ])
+
+    def test_follow_up_uses_open_issue_and_starts_a_new_one_after_closure(self):
+        source = watcher.TELA
+        issue = {"number": 12, "state": "open", "comments": 1, "body": watcher.marker(source, "1") + "\r\n"}
+        current = {"state": "open"}
+        comments = [{"user": {"login": "contributor"}, "body": watcher.marker(source, "2")}]
+        releases = [watcher.Release(source, "v2", "2", "2026-12-02T00:00:00Z", "https://example.org/v2")]
+        start = datetime.fromisoformat("2026-12-01T00:00:00Z")
+        commands = []
+
+        def send(command, *, text):
+            body = Path(command[command.index("--body-file") + 1]).read_text()
+            commands.append(command[2:4])
+            if command[2] == "comment":
+                comments.append({"user": {"login": "github-actions[bot]"}, "body": body})
+            return "https://github.com/example/deploy/issues/13"
+
+        with (
+            patch.object(watcher, "api_items", side_effect=lambda url: comments if "/comments?" in url else [issue]),
+            patch.object(watcher, "gh_json", return_value=current) as read_issue,
+            patch.object(watcher, "stable_releases", side_effect=lambda repo: releases if repo == source else ()),
+            patch.object(watcher, "pinned_updates", return_value=()),
+            patch.object(watcher.subprocess, "check_output", side_effect=send),
+        ):
+            watcher.notify_releases("example/deploy", start)
+            watcher.notify_releases("example/deploy", start)
+            # The listing still says open when the issue has closed before publication.
+            current["state"] = "closed"
+            releases.append(watcher.Release(source, "v3", "3", "2026-12-03T00:00:00Z", "https://example.org/v3"))
+            watcher.notify_releases("example/deploy", start)
+        self.assertEqual(commands, [["comment", "12"], ["create", "--title"]])
+        self.assertEqual([c.args for c in read_issue.call_args_list], [("repos/example/deploy/issues/12",)] * 2)
 
     def test_pinned_engines_and_model_files(self):
         def hub(head, *, turbo="new", note="v2"):
@@ -128,16 +163,16 @@ class UpstreamReleaseTests(unittest.TestCase):
             patch.object(watcher, "web_json", side_effect=get_model),
         ):
             engine, model = list(watcher.pinned_updates(set()))
-            self.assertIn("Optimize CUDA upscale", engine[1])
-            self.assertNotIn("#123", engine[1])
-            self.assertNotIn("/issues/123", engine[1])
-            self.assertIn("turbo/dit.safetensors", model[1])
-            self.assertNotIn("README.md", model[1])
-            seen = {engine[2], model[2]}
+            self.assertIn("Optimize CUDA upscale", engine[2])
+            self.assertNotIn("#123", engine[2])
+            self.assertNotIn("/issues/123", engine[2])
+            self.assertIn("turbo/dit.safetensors", model[2])
+            self.assertNotIn("README.md", model[2])
+            seen = {engine[3], model[3]}
             latest = hub("readme-only-change")
             self.assertEqual(list(watcher.pinned_updates(seen)), [])
             latest = hub("another-head", turbo="old")
-            self.assertEqual(list(watcher.pinned_updates({engine[2]})), [])
+            self.assertEqual(list(watcher.pinned_updates({engine[3]})), [])
             latest = {"sha": "removed", "siblings": []}
             removed, = watcher.pinned_updates(seen)
-            self.assertIn("削除", removed[1])
+            self.assertIn("削除", removed[2])

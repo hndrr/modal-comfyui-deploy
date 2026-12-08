@@ -20,9 +20,9 @@ export type UpscaleSource={source_prompt_id:string;output_index:number};
 /** Called with the new prompt_id and a short description of the request (the prompt). */
 export type Submitted=(promptId:string,summary:string)=>void;
 type Mode="fl2va"|"ref2va"|"image";
-const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8"],ref2va:["ref2va_pika6","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
+const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8","anyflow2_t2va"],ref2va:["ref2va_pika6","anyflow2_ref2va","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
 const MODE_LABEL:Record<Mode,string>={fl2va:"動画",ref2va:"参照素材から動画",image:"静止画"};
-const PRESET_LABEL:Record<string,string>={viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
+const PRESET_LABEL:Record<string,string>={anyflow2_t2va:"AnyFlow 2.0（テキストから動画・4ステップ）",anyflow2_ref2va:"AnyFlow 2.0（参照素材から動画・4ステップ）",viggle_remake_swap:"viggle_remake_swap（人物の差し替え）",viggle_remake_edit:"viggle_remake_edit（動画の編集）"};
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 
 /** Keeps one request_id per distinct submission, so pressing again after a lost reply never renders twice. */
@@ -99,7 +99,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
   async function start(f:File|undefined){
     if(!f||upload)return;setError("");setDone("");setOpen(false);
     // Drops skip the file dialog's accept filter.
-    if(f.type && f.type!=="application/octet-stream" && !accept.split(",").some(a=>f.type.startsWith(a.replace("*",""))))return setError(`${kinds}のファイルを選んでください。`);
+    if(f.type && f.type!=="application/octet-stream" && !accept.split(",").includes(f.type.split("/")[0]+"/*"))return setError(`${kinds}のファイルを選んでください。`);
     setUpload({name:f.name,percent:0});onBusy(true);
     try{
       const name=await api.upload(f,percent=>setUpload({name:f.name,percent}));
@@ -287,7 +287,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                 <Field label="GPU 稼働率の目安（%）" hint="10〜100。低くすると生成に時間がかかります" type="number" min={10} max={100} placeholder="100" value={gpuLimit} onChange={setGpuLimit}/>
                 {mode!=="image"&&<>
                   <Field label="ウィンドウのフレーム数" type="number" min={22} max={362} value={windowFrames} onChange={setWindowFrames}/>
-                  <Field label="ウィンドウの合成方法" hint="例: warmup:2:5。各区間を2ステップずつ生成し、5フレームを引き継ぎます" value={windowBlend} onChange={setWindowBlend}/>
+                  <Field label="ウィンドウの合成方法" hint={sampler==="res_multistep"?"res_multistep で複数区間を生成する場合は pin を指定します。":"例: warmup:2:5。各区間を2ステップずつ生成し、5フレームを引き継ぎます"} value={windowBlend} onChange={setWindowBlend}/>
                 </>}
                 <Choice label="quant.text（nvfp4・nvfp4a8 は RTX-PRO-6000 専用）" value={text} onChange={setText} options={[["","既定"],...H3_QUANT_TEXT]}/>
                 <Field label="checkpoint" hint="diffusion_models/ 以下の .safetensors" value={checkpoint} onChange={setCheckpoint}/>

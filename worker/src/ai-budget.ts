@@ -1,5 +1,5 @@
 // Workers AI gives each account 10,000 free Neurons per UTC day; on Workers Paid the rest is billed.
-// Studio's prompt enhancement keeps its own daily count below that, so it never uses paid Neurons.
+// This counter covers Studio's estimated usage. Other Workers AI calls share the account allocation.
 export const DAILY_NEURONS = 10000;
 
 /** One instance ("daily") holds today's count. ?neurons=N reserves N (429 when over budget); a negative N refunds. */
