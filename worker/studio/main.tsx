@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
+import {Button,Dialog,Heading,Modal,ModalOverlay,ProgressBar,Tab,TabList,TabPanel,Tabs,type Key} from "react-aria-components";
 import {H3Form,UpscaleForm,type FormApi,type InputPage,type UpscaleSource} from "./forms";
 import {PHASE_LABEL,STATUS_LABEL,determinate,duration,tone,type Job} from "../dashboard/jobs";
 import "../dashboard/dashboard.css";
@@ -9,7 +10,7 @@ import "./studio.css";
 const API="/studio/api/v1/",STORE="split-studio-jobs",PART=8*1024**2;
 const TERMINAL=new Set(["completed","failed","cancelled","not_found"]);
 type Output={index:number;filename:string;kind:string;url:string};
-type Tracked={prompt_id:string;tool:string;created:number};
+type Tracked={prompt_id:string;tool:string;created:number;prompt?:string};
 
 // Every call is safe to repeat (request_id and upload IDs make retries idempotent), so a 503 while the
 // split CPU starts is retried a few times before the error reaches the form.
@@ -45,28 +46,89 @@ const api:FormApi={
     return r.filename;
   },
   submit:(tool,args)=>request(tool==="generate_h3"?"jobs/h3":"jobs/upscale",{method:"POST",body:JSON.stringify(args)}),
+  enhance:async(prompt,mode)=>(await request<{prompt:string}>("prompt/enhance",{method:"POST",body:JSON.stringify({prompt,mode})})).prompt,
 };
 
 // The jobs API reads at most 64 IDs, so the list keeps the newest 64.
 const MAX_TRACKED=64;
 function load():Tracked[]{try{const v=JSON.parse(localStorage.getItem(STORE)??"[]");return Array.isArray(v)?v.slice(0,MAX_TRACKED):[]}catch{return []}}
 
-function Outputs({id,onUpscale}:{id:string;onUpscale:(s:UpscaleSource)=>void}){
-  const [items,setItems]=useState<Output[]|null>(),[error,setError]=useState(""),[attempt,retry]=useState(0);
-  useEffect(()=>{setItems(undefined);setError("");void request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`)
-    .then(v=>{if(v.outputs_error)setError(v.outputs_error);else setItems(v.outputs??null)}).catch(e=>setError(String(e.message??e)))},[id,attempt]);
-  if(error)return <p className="msg" data-tone="error">{error}<button type="button" onClick={()=>retry(n=>n+1)}>再読み込み</button></p>;
-  if(items===undefined)return <p className="muted">出力を確認中…</p>;
-  if(!items?.length)return <p className="muted">表示できる出力はありません。</p>;
-  return <div className="studio-outputs">{items.map(o=><figure key={o.index}>
-    {o.kind==="video"?<video src={o.url} controls preload="metadata"/>:o.kind==="image"?<img src={o.url} alt={o.filename}/>:o.kind==="audio"?<audio src={o.url} controls/>:null}
-    <figcaption className="row-actions"><a href={o.url} target="_blank" rel="noopener">{o.filename}</a>
-      {o.kind==="video"&&<button type="button" onClick={()=>onUpscale({source_prompt_id:id,output_index:o.index})}>2倍に拡大</button>}</figcaption>
-  </figure>)}</div>;
+// A completed job's outputs never change: cards and the detail view share one read per job,
+// and the reads run one at a time so a long library does not burst the split CPU.
+const outputReads=new Map<string,Promise<Output[]|null>>();
+let readQueue:Promise<unknown>=Promise.resolve();
+function readOutputs(id:string){
+  let read=outputReads.get(id);
+  if(!read){
+    read=readQueue.then(()=>request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`))
+      .then(v=>{if(v.outputs_error)throw Error(v.outputs_error);return v.outputs??null});
+    readQueue=read.catch(()=>{});outputReads.set(id,read);read.catch(()=>outputReads.delete(id));
+  }
+  return read;
+}
+function useOutputs(id:string|undefined){
+  const [state,setState]=useState<{items?:Output[]|null;error?:string}>({}),[attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    if(!id)return;let live=true;setState({});
+    readOutputs(id).then(items=>{if(live)setState({items})},(e:Error)=>{if(live)setState({error:e.message})});
+    return()=>{live=false};
+  },[id,attempt]);
+  return {...state,retry:()=>setAttempt(n=>n+1)};
+}
+
+const toolLabel=(tool:string)=>tool==="generate_h3"?"H3":"アップスケール";
+const when=(ms:number)=>new Date(ms).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.status]??j.status:PHASE_LABEL[j.phase]??j.phase:"確認中";
+
+function Thumb({t,j}:{t:Tracked;j?:Job}){
+  const done=j?.status==="completed",{items,error}=useOutputs(done?t.prompt_id:undefined);
+  const media=items?.find(o=>o.kind==="video"||o.kind==="image");
+  if(media)return media.kind==="video"?<video src={media.url} muted loop playsInline preload="metadata"/>:<img src={media.url} alt="" loading="lazy"/>;
+  const progress=j&&determinate(j);
+  if(j&&TERMINAL.has(j.status)&&(!done||error||items!==undefined))
+    return <div className="s-thumb-note" data-tone={tone(j)}>{done?error?"出力を読み込めません":"プレビューなし":stateLabel(j)}</div>;
+  return <div className="s-pending"><span>{done?"読み込み中…":stateLabel(j)}</span>
+    {progress&&<span className="s-bar" aria-hidden><span style={{width:`${progress.value/progress.max*100}%`}}/></span>}</div>;
+}
+
+function Detail({t,j,onClose,onUpscale,onCancel,onRemove}:{t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancel:()=>void;onRemove:()=>void}){
+  const done=j?.status==="completed",{items,error,retry}=useOutputs(done?t.prompt_id:undefined),progress=j&&determinate(j);
+  return <div className="s-detail">
+    <div className="s-detail-media">
+      {!done?<div className="s-pending"><span>{stateLabel(j)}</span></div>
+        :error?<p className="s-detail-note">{error} <Button className="s-button" onPress={retry}>再読み込み</Button></p>
+        :items===undefined?<p className="s-detail-note">出力を確認中…</p>
+        :!items?.length?<p className="s-detail-note">表示できる出力はありません。</p>
+        :items.map(o=><figure key={o.index}>
+          {o.kind==="video"?<video src={o.url} controls autoPlay={o===items[0]} loop playsInline preload="metadata"/>:o.kind==="image"?<img src={o.url} alt={o.filename}/>:o.kind==="audio"?<audio src={o.url} controls/>:null}
+          <figcaption><a href={o.url} target="_blank" rel="noopener" download={o.filename}>{o.filename}</a>
+            {o.kind==="video"&&<Button className="s-button" onPress={()=>onUpscale({source_prompt_id:t.prompt_id,output_index:o.index})}>2倍に拡大</Button>}</figcaption>
+        </figure>)}
+    </div>
+    <div className="s-detail-info">
+      <div className="s-detail-head"><Heading slot="title">{toolLabel(t.tool)}</Heading>
+        <Button className="s-close" aria-label="閉じる" onPress={onClose}>×</Button></div>
+      <span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"確認中"}</span>
+      {progress&&<ProgressBar className="s-progress" value={progress.value} maxValue={progress.max} aria-label="動画生成の進捗">
+        {({valueText,percentage})=><><span>{progress.percent?`動画生成 ${valueText}`:`${progress.value} / ${progress.max}`}</span><span className="s-bar"><span style={{width:`${percentage}%`}}/></span></>}
+      </ProgressBar>}
+      {t.prompt&&<p className="s-detail-prompt">{t.prompt}</p>}
+      {j?.error&&<p className="msg" data-tone="error">{[j.error.exception_type,j.error.exception_message].filter(Boolean).join(": ")}</p>}
+      <dl className="s-facts">
+        {j&&!TERMINAL.has(j.status)&&<><dt>段階</dt><dd>{PHASE_LABEL[j.phase]??j.phase}</dd></>}
+        <dt>GPU</dt><dd>{j?.gpu??"—"}</dd><dt>経過</dt><dd>{duration(j?.elapsed_seconds)}</dd>
+        <dt>投入</dt><dd>{when(t.created)}</dd><dt>prompt_id</dt><dd><code>{t.prompt_id}</code></dd>
+      </dl>
+      <div className="s-actions">
+        {j&&!TERMINAL.has(j.status)&&<Button className="s-button s-danger" onPress={onCancel}>中止</Button>}
+        <Button className="s-button" onPress={onRemove}>一覧から外す</Button>
+      </div>
+    </div>
+  </div>;
 }
 
 function Studio(){
-  const [tab,setTab]=useState<"h3"|"upscale">("h3"),[source,setSource]=useState<UpscaleSource>();
+  const [tab,setTab]=useState<Key>("h3"),[source,setSource]=useState<UpscaleSource>();
   const [tracked,setTracked]=useState<Tracked[]>(load),[jobs,setJobs]=useState(new Map<string,Job>()),[status,setStatus]=useState("");
   const [open,setOpen]=useState<string>(),timer=useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(tracked))},[tracked]);
@@ -88,33 +150,44 @@ function Studio(){
     void poll();document.addEventListener("visibilitychange",poll);
     return()=>{active=false;clearTimeout(timer.current);document.removeEventListener("visibilitychange",poll)};
   },[ids]);
-  function submitted(tool:string){return (prompt_id:string)=>{setTracked(t=>[{prompt_id,tool,created:Date.now()},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED));setOpen(prompt_id)}}
+  function submitted(tool:string){return (prompt_id:string,prompt:string)=>setTracked(t=>[{prompt_id,tool,created:Date.now(),prompt},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED))}
   async function cancel(id:string){try{await request(`jobs/${id}/cancel`,{method:"POST"});setTracked(t=>[...t])}catch(e){setStatus((e as Error).message)}}
-  return <main className="app"><header className="app-header"><strong>Split Studio</strong><small>Tela・VSR の専用ワーカー</small></header>
-    <div role="tablist" aria-label="ジョブの種類">
-      {(["h3","upscale"] as const).map(t=><button key={t} role="tab" aria-selected={tab===t} onClick={()=>setTab(t)}>{t==="h3"?"生成（H3）":"アップスケール"}</button>)}
+  const current=tracked.find(t=>t.prompt_id===open);
+  return <div className="studio">
+    <header className="s-header"><span className="s-logo" aria-hidden/><strong>Split Studio</strong><small>Tela・VSR の専用ワーカー</small>
+      {status&&<span className="s-status" role="status">{status}</span>}</header>
+    <main className="s-main">
+      {tracked.length?<><h1 className="s-section">このブラウザから投入したジョブ</h1>
+        <ul className="s-grid">{tracked.map(t=>{const j=jobs.get(t.prompt_id),running=j&&!TERMINAL.has(j.status);
+          return <li key={t.prompt_id} className="s-card" data-running={running||undefined}
+            onPointerEnter={e=>void e.currentTarget.querySelector("video")?.play().catch(()=>{})} onPointerLeave={e=>e.currentTarget.querySelector("video")?.pause()}>
+            <Button className="s-card-button" onPress={()=>setOpen(t.prompt_id)}>
+              <span className="s-thumb"><Thumb t={t} j={j}/></span>
+              <span className="s-card-caption">
+                <span className="s-card-prompt">{t.prompt||t.prompt_id}</span>
+                <span className="s-card-meta">{j?.status!=="completed"&&<span className="status-chip" data-tone={j?tone(j):"queue"}>{stateLabel(j)}</span>}
+                  <span>{toolLabel(t.tool)}</span><span>{when(t.created)}</span></span>
+              </span>
+            </Button>
+          </li>})}</ul></>
+        :<div className="s-hero"><h1>何を作りますか？</h1><p>プロンプトを書き、必要なら画像や動画を添えて生成します。投入したジョブはここに並びます。</p></div>}
+    </main>
+    <div className="s-dock">
+      <Tabs className="s-composer" selectedKey={tab} onSelectionChange={setTab}>
+        <TabList className="s-tabs" aria-label="ジョブの種類">
+          <Tab id="h3" className="s-tab">生成（H3）</Tab><Tab id="upscale" className="s-tab">2倍に拡大（VSR）</Tab>
+        </TabList>
+        <TabPanel id="h3" shouldForceMount className="s-panel"><H3Form api={api} onSubmitted={submitted("generate_h3")}/></TabPanel>
+        <TabPanel id="upscale" shouldForceMount className="s-panel"><UpscaleForm api={api} source={source} onSubmitted={submitted("upscale_video")}/></TabPanel>
+      </Tabs>
     </div>
-    <div hidden={tab!=="h3"}><H3Form api={api} onSubmitted={submitted("generate_h3")}/></div>
-    <div hidden={tab!=="upscale"}><UpscaleForm api={api} source={source} onSubmitted={submitted("upscale_video")}/></div>
-    <section className="panel" style={{marginTop:16}}><h2>このブラウザから投入したジョブ</h2>
-      {status&&<p className="muted" role="status">{status}</p>}
-      {!tracked.length&&<p className="empty">まだジョブはありません。</p>}
-      <ul className="rows">{tracked.map(t=>{const j=jobs.get(t.prompt_id),done=j?.status==="completed";
-        const progress=j&&determinate(j);
-        return <li key={t.prompt_id}>
-          <div className="row-actions"><span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"確認中"}</span>
-            <strong>{t.tool==="generate_h3"?"H3":"アップスケール"}</strong>
-            <code className="small">{t.prompt_id}</code>
-            {progress?.percent&&<strong>動画生成 {progress.value}%</strong>}
-            <span className="muted small">{[j?.phase&&!TERMINAL.has(j.status)?PHASE_LABEL[j.phase]??j.phase:null,j?.gpu,duration(j?.elapsed_seconds)].filter(Boolean).join("・")}</span>
-            {j&&!TERMINAL.has(j.status)&&<button type="button" data-variant="danger" onClick={()=>void cancel(t.prompt_id)}>中止</button>}
-            {done&&<button type="button" aria-expanded={open===t.prompt_id} onClick={()=>setOpen(open===t.prompt_id?undefined:t.prompt_id)}>出力</button>}
-            <button type="button" onClick={()=>setTracked(x=>x.filter(y=>y.prompt_id!==t.prompt_id))}>一覧から外す</button>
-          </div>
-          {j?.error&&<p className="msg" data-tone="error">{[j.error.exception_type,j.error.exception_message].filter(Boolean).join(": ")}</p>}
-          {done&&open===t.prompt_id&&<Outputs id={t.prompt_id} onUpscale={s=>{setSource(s);setTab("upscale");scrollTo({top:0})}}/>}
-        </li>})}</ul>
-    </section>
-  </main>;
+    <ModalOverlay className="s-overlay" isDismissable isOpen={!!current} onOpenChange={o=>{if(!o)setOpen(undefined)}}>
+      <Modal className="s-modal"><Dialog className="s-dialog">
+        {current&&<Detail t={current} j={jobs.get(current.prompt_id)} onClose={()=>setOpen(undefined)} onCancel={()=>void cancel(current.prompt_id)}
+          onRemove={()=>{setTracked(x=>x.filter(y=>y.prompt_id!==current.prompt_id));setOpen(undefined)}}
+          onUpscale={s=>{setSource(s);setTab("upscale");setOpen(undefined)}}/>}
+      </Dialog></Modal>
+    </ModalOverlay>
+  </div>;
 }
 createRoot(document.getElementById("root")!).render(<Studio/>);

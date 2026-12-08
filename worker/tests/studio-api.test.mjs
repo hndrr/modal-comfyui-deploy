@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
+import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
 const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
@@ -168,4 +169,43 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   const big = await call(upload + "?offset=0", service, {method:"PUT", body:new Uint8Array(8 * 1024 ** 2 + 1)});
   assert.equal(big.status, 413);
   assert.equal(hits.length, before);
+});
+
+test("prompt enhancement stays inside the free Workers AI allocation", async t => {
+  const {sign} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const store = new Map(), budget = new AiBudget({storage:{get:async k => store.get(k), put:async (k, v) => { store.set(k, v); }}});
+  const runs = [];
+  let fail = false;
+  const AI = {run:async (model, input) => {
+    runs.push({model, input});
+    if (fail) throw new Error("4006: daily free allocation used up");
+    return {choices:[{message:{content:"  夕暮れの砂漠を、ゆっくり横移動するカメラで  "}, finish_reason:"stop"}], usage:{prompt_tokens:1000, completion_tokens:1000}};
+  }};
+  const AI_BUDGET = {getByName:() => ({fetch:(url, init) => budget.fetch(new Request(url, init))})};
+  const enhance = prompt => worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {method:"POST",
+    headers:{"CF-Access-Jwt-Assertion":service}, body:JSON.stringify({prompt, mode:"fl2va"})}), {...env, AI, AI_BUDGET});
+
+  const ok = await enhance("砂漠のキャラバン");
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).prompt, "夕暮れの砂漠を、ゆっくり横移動するカメラで");
+  assert.equal(runs[0].model, "@cf/qwen/qwen3.8-27b");
+  // The reservation is settled to what the call used: 1000 input and 1000 output tokens.
+  assert.equal(store.get("usage").used, Math.ceil(1000 * 40909 / 1e6 + 1000 * 290909 / 1e6));
+
+  // Near the daily cap the model is not called at all.
+  store.set("usage", {day:new Date().toISOString().slice(0, 10), used:DAILY_NEURONS - 10});
+  const capped = await enhance("砂漠のキャラバン");
+  assert.equal(capped.status, 429);
+  assert.equal(runs.length, 1);
+  // Yesterday's count does not carry over.
+  store.set("usage", {day:"2000-01-01", used:DAILY_NEURONS});
+  assert.equal((await enhance("砂漠のキャラバン")).status, 200);
+
+  // A failed model call is not a 503, so Studio does not retry it and spend more.
+  fail = true;
+  assert.equal((await enhance("砂漠のキャラバン")).status, 502);
+  assert.equal(runs.length, 3);
+  assert.equal((await enhance("x".repeat(4001))).status, 400);
+  assert.equal(runs.length, 3);
 });

@@ -16,7 +16,16 @@
 
   "observability": {
     "enabled": true
-  }
+  },
+
+  // Studio のプロンプト強化（Workers AI の Qwen）。AiBudget が1日の利用量を無料枠内に抑える
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [{"name": "AI_BUDGET", "class_name": "AiBudget"}]
+  },
+  "migrations": [{"tag": "ai-budget-v1", "new_sqlite_classes": ["AiBudget"]}]
 
   // このファイルには環境固有の値を一切書かない（リポジトリを公開できるようにするため）。
   //
