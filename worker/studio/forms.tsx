@@ -57,26 +57,43 @@ function Field({label,children,hint}:{label:string;children:ReactNode;hint?:stri
   return <label className="field"><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;
 }
 
-/** An input file chosen from split inputs, or uploaded from this device. */
-function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string}){
-  const [percent,setPercent]=useState<number|null>(null),[error,setError]=useState(""),file=useRef<HTMLInputElement>(null),id=useId();
+const KIND_LABEL:Record<string,string>={"image/*":"画像","video/*":"動画","audio/*":"音声"};
+
+/** An input file uploaded from this device (button or drop), or chosen from saved split inputs. */
+function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,onRemove,removeDisabled}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string;onRemove?:()=>void;removeDisabled?:boolean}){
+  const [upload,setUpload]=useState<{name:string;percent:number}|null>(null),[error,setError]=useState(""),[done,setDone]=useState("");
+  const [over,setOver]=useState(false),file=useRef<HTMLInputElement>(null),id=useId();
   // A picker removed by a mode or source switch must not write its finished upload into the form.
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   const options=inputs.some(i=>i.filename===value)||!value?inputs:[{filename:value},...inputs];
-  async function upload(file:File|undefined){
-    if(!file)return;setError("");setPercent(0);onBusy(true);
-    try{const name=await api.upload(file,setPercent);if(mounted.current)onChange(name);onUploaded()}
-    catch(e){if(mounted.current)setError(errorText(e))}finally{if(mounted.current)setPercent(null);onBusy(false)}
+  const kinds=accept.split(",").map(a=>KIND_LABEL[a]).join("・");
+  async function start(f:File|undefined){
+    if(!f||upload)return;setError("");setDone("");
+    // Drops skip the file dialog's accept filter.
+    if(f.type && f.type!=="application/octet-stream" && !accept.split(",").some(a=>f.type.startsWith(a.replace("*",""))))return setError(`${kinds}のファイルを選んでください。`);
+    setUpload({name:f.name,percent:0});onBusy(true);
+    try{const name=await api.upload(f,percent=>setUpload({name:f.name,percent}));if(mounted.current){onChange(name);setDone(name)}onUploaded()}
+    catch(e){if(mounted.current)setError(errorText(e))}finally{if(mounted.current)setUpload(null);onBusy(false)}
   }
-  return <div className="field"><label htmlFor={id}>{label}</label>
-    <div className="toolbar" style={{margin:0}}>
-      <select id={id} value={value} onChange={e=>onChange(e.target.value)} style={{flex:1}} disabled={percent!==null}>
-        <option value="">選択しない</option>{options.map(i=><option key={i.filename} value={i.filename}>{i.filename}</option>)}
-      </select>
-      <input ref={file} type="file" accept={accept} hidden onChange={e=>{void upload(e.target.files?.[0]);e.target.value=""}}/>
-      <button type="button" disabled={percent!==null} onClick={()=>file.current?.click()}>{percent===null?"アップロード":`${percent}%`}</button>
-    </div>{error&&<small role="alert">{error}</small>}</div>;
+  return <div className="field" role="group" aria-labelledby={id+"-label"}>
+    <div className="input-slot-head"><span id={id+"-label"}>{label}</span>
+      {onRemove&&<button type="button" disabled={removeDisabled} onClick={onRemove}>削除</button>}</div>
+    <div className={"input-slot"+(over?" over":"")+(value?" filled":"")}
+      onDragOver={e=>{e.preventDefault();setOver(true)}} onDragLeave={()=>setOver(false)}
+      onDrop={e=>{e.preventDefault();setOver(false);void start(e.dataTransfer.files[0])}}>
+      <input ref={file} type="file" accept={accept} hidden onChange={e=>{void start(e.target.files?.[0]);e.target.value=""}}/>
+      {upload?<div className="upload-progress" role="status"><progress max={100} value={upload.percent}/>
+          <span>{upload.name} {upload.percent===0?"のアップロードを準備中…":`をアップロード中 ${upload.percent}%`}</span></div>
+        :<div className="input-slot-upload"><button type="button" data-variant="upload" onClick={()=>file.current?.click()}>端末から{kinds}をアップロード</button>
+          <small>またはここにドロップ（256 MiBまで）</small></div>}
+      <label className="input-slot-saved" htmlFor={id}><small>保存済みの入力素材から選ぶ</small>
+        <select id={id} value={value} onChange={e=>{onChange(e.target.value);setDone("");setError("")}} disabled={!!upload}>
+          <option value="">選択しない</option>{options.map(i=><option key={i.filename} value={i.filename}>{i.filename}</option>)}
+        </select></label>
+      {done&&done===value&&<small className="input-slot-done" role="status">アップロードして選択しました: {done}</small>}
+      {error&&<small className="input-slot-error" role="alert">{error}</small>}
+    </div></div>;
 }
 
 function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
@@ -141,8 +158,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
       requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
-  const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*")=>
-    <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}/>;
+  const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*",onRemove?:()=>void)=>
+    <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}
+      onRemove={onRemove} removeDisabled={uploads.busy}/>;
   return <form className="panel" style={FORM} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>H3 で生成（Tela）</h2>
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
@@ -157,9 +175,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:(promptId:stri
     {mode==="fl2va"&&<div className="form-grid" style={TOP}>{picker("最初のフレーム（任意）",first,setFirst)}{picker("最後のフレーム（任意）",last,setLast)}</div>}
     {mode==="ref2va"&&<>
       <small>{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>
-      {refs.map((value,i)=><div key={i} className="toolbar">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*")}
-        {/* A finished upload writes to its row index, so rows stay put while one is in flight. */}
-        {refs.length>1&&<button type="button" disabled={uploads.busy} onClick={()=>setRefs(r=>r.filter((_,j)=>j!==i))}>削除</button>}</div>)}
+      {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
+      {refs.map((value,i)=><div key={i}>{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*",
+        refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
       {refs.length<(remake ? 9 : H3_MAX_REFS)&&<button type="button" style={START} onClick={()=>setRefs(r=>[...r,""])}>参照素材を追加</button>}
       <div className="form-grid" style={TOP}>
         <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60"><input value={pins} onChange={e=>setPins(e.target.value)} inputMode="numeric"/></Field>
@@ -234,7 +252,7 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
     {error&&<p className="msg" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
     <div className="segmented" role="group" aria-label="元の動画" style={START}>
       <button type="button" aria-pressed={from==="job"} onClick={()=>setFrom("job")}>ジョブの出力</button>
-      <button type="button" aria-pressed={from==="input"} onClick={()=>setFrom("input")}>入力素材</button>
+      <button type="button" aria-pressed={from==="input"} onClick={()=>setFrom("input")}>手元の動画・入力素材</button>
     </div>
     <div className="form-grid" style={TOP}>
       {from==="job"?<>

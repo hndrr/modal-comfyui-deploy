@@ -155,6 +155,10 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
     }
     return json({error:"Not found."}, 404);
   } catch {
+    // A cold start can exceed the fetch deadline before Modal sends its first 503.
+    // Each upload step can be replayed with the same upload ID and offset.
+    if (parts[0] === "uploads")
+      return json({error:"アップロードの応答を確認できませんでした。同じファイルを選び直すと再開できます。"}, 503, {"Retry-After":"2"});
     return json({error:"Split request failed. Retry submissions with the same request_id."}, 502);
   }
 }

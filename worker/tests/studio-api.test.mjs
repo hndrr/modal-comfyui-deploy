@@ -39,6 +39,8 @@ async function setup(t) {
     }
     if (path === "/_remote_mcp/media") {
       const q = new URL(r.url).searchParams;
+      if (q.get("name") === "slow-start.png" && hits.filter(hit => hit.url === r.url).length === 1)
+        throw new DOMException("The operation timed out", "TimeoutError");
       if (q.get("name") === "cold.png") return new Response("starting", {status:503});
       if (q.get("name") === "broken.png") return Response.json({error:"failed", startup:{ready:false, failed:true}}, {status:503});
       if (q.get("op") === "status" && q.get("name").length > 220) return new Response("Invalid filename", {status:400});
@@ -151,6 +153,13 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   const cold = await call(upload + "?name=cold.png", service, {method:"POST"});
   assert.equal(cold.status, 503);
   assert.equal(cold.headers.get("Retry-After"), "2");
+  // A cold container may outlast the Worker's transfer deadline before returning any HTTP response.
+  const slowStart = () => call(upload + "?name=slow-start.png", service, {method:"POST"});
+  const timeout = await slowStart();
+  assert.equal(timeout.status, 503);
+  assert.equal(timeout.headers.get("Retry-After"), "2");
+  assert.match((await timeout.json()).error, /同じファイル/);
+  assert.equal((await slowStart()).status, 200);
   // A failed CPU start is final: no Retry-After, so clients stop resending.
   const broken = await call(upload + "?name=broken.png", service, {method:"POST"});
   assert.equal(broken.status, 502);
