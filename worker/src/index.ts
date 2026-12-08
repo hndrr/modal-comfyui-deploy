@@ -6,6 +6,7 @@ import { remoteMcp } from "./remote-mcp.ts";
 import {mediaSender, savedOutputRequest} from "./saved-media.ts";
 import {MediaDelivery} from "./media-delivery.ts";
 import {STUDIO_API, studioApi} from "./studio-api.ts";
+export {AiBudget} from "./ai-budget.ts";
 import {studioPage} from "./studio.ts";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 
@@ -50,6 +51,9 @@ export interface Env {
   SPLIT_REMOTE_MCP?: string;
   /** Access service-token Client IDs allowed on /studio/api/v1 only: {"client_ids":[...]}. */
   SPLIT_STUDIO_API?: string;
+  /** Workers AI and its daily free-allocation counter, used by Studio's prompt enhancement. */
+  AI?: Ai;
+  AI_BUDGET?: DurableObjectNamespace;
   /** Fixed saved-output endpoint: {hostname, origin}. Uses the split's existing Proxy Auth. */
   SPLIT_MEDIA_ORIGIN?: string;
   /** Optional external delivery service: {origin, source_id, token}. */
@@ -621,7 +625,8 @@ export default {
       try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,
         buildUpstreamHeaders(new Request(requestUrl),env,modalOrigin)); }
       catch {return textResponse("Invalid saved-media binding.",500);}
-      return studioApi(request, splitSender(env, requestUrl, modalOrigin), media, requestUrl.origin);
+      return studioApi(request, splitSender(env, requestUrl, modalOrigin), media, requestUrl.origin,
+        env.AI && env.AI_BUDGET ? {ai:env.AI, budget:env.AI_BUDGET.getByName("daily")} : undefined);
     }
 
     if (/^\/mcp-approvals(?:\/|$)/.test(requestUrl.pathname)) {

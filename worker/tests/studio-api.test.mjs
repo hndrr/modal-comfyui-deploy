@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
+import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
 const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
@@ -39,6 +40,8 @@ async function setup(t) {
     }
     if (path === "/_remote_mcp/media") {
       const q = new URL(r.url).searchParams;
+      if (q.get("name") === "slow-start.png" && hits.filter(hit => hit.url === r.url).length === 1)
+        throw new DOMException("The operation timed out", "TimeoutError");
       if (q.get("name") === "cold.png") return new Response("starting", {status:503});
       if (q.get("name") === "broken.png") return Response.json({error:"failed", startup:{ready:false, failed:true}}, {status:503});
       if (q.get("op") === "status" && q.get("name").length > 220) return new Response("Invalid filename", {status:400});
@@ -151,6 +154,13 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   const cold = await call(upload + "?name=cold.png", service, {method:"POST"});
   assert.equal(cold.status, 503);
   assert.equal(cold.headers.get("Retry-After"), "2");
+  // A cold container may outlast the Worker's transfer deadline before returning any HTTP response.
+  const slowStart = () => call(upload + "?name=slow-start.png", service, {method:"POST"});
+  const timeout = await slowStart();
+  assert.equal(timeout.status, 503);
+  assert.equal(timeout.headers.get("Retry-After"), "2");
+  assert.match((await timeout.json()).error, /同じファイル/);
+  assert.equal((await slowStart()).status, 200);
   // A failed CPU start is final: no Retry-After, so clients stop resending.
   const broken = await call(upload + "?name=broken.png", service, {method:"POST"});
   assert.equal(broken.status, 502);
@@ -159,4 +169,104 @@ test("Studio uploads relay Modal's own validation and startup status", async t =
   const big = await call(upload + "?offset=0", service, {method:"PUT", body:new Uint8Array(8 * 1024 ** 2 + 1)});
   assert.equal(big.status, 413);
   assert.equal(hits.length, before);
+});
+
+test("prompt enhancement reserves and settles Studio's daily budget", async t => {
+  const {sign} = await setup(t);
+  const service = await sign({sub:"", common_name:"studio.access"});
+  const store = new Map(), budget = new AiBudget({storage:{get:async k => store.get(k), put:async (k, v) => { store.set(k, v); }}});
+  const runs = [];
+  let fail = false;
+  let promptTokens = 1000;
+  const AI = {run:async (model, input) => {
+    runs.push({model, input});
+    if (fail) throw new Error("4006: daily free allocation used up");
+    return {choices:[{message:{content:"  夕暮れの砂漠を、ゆっくり横移動するカメラで  "}, finish_reason:"stop"}], usage:{prompt_tokens:promptTokens, completion_tokens:1000}};
+  }};
+  const AI_BUDGET = {getByName:() => ({fetch:(url, init) => budget.fetch(new Request(url, init))})};
+  const enhance = prompt => worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {method:"POST",
+    headers:{"CF-Access-Jwt-Assertion":service}, body:JSON.stringify({prompt, mode:"fl2va"})}), {...env, AI, AI_BUDGET});
+
+  const ok = await enhance("砂漠のキャラバン");
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).prompt, "夕暮れの砂漠を、ゆっくり横移動するカメラで");
+  assert.equal(runs[0].model, "@cf/qwen/qwen3.8-27b");
+  // The reservation is settled to what the call used: 1000 input and 1000 output tokens.
+  assert.equal(store.get("usage").used, Math.ceil(1000 * 40909 / 1e6 + 1000 * 290909 / 1e6));
+
+  // Near the daily cap the model is not called at all.
+  store.set("usage", {day:new Date().toISOString().slice(0, 10), used:DAILY_NEURONS - 10});
+  const capped = await enhance("砂漠のキャラバン");
+  assert.equal(capped.status, 429);
+  assert.equal(runs.length, 1);
+  // Yesterday's count does not carry over.
+  store.set("usage", {day:"2000-01-01", used:DAILY_NEURONS});
+  assert.equal((await enhance("砂漠のキャラバン")).status, 200);
+
+  // A failed call releases its own reservation without disturbing earlier usage.
+  const beforeFailure = store.get("usage").used;
+  fail = true;
+  assert.equal((await enhance("砂漠のキャラバン")).status, 502);
+  assert.equal(store.get("usage").used, beforeFailure);
+  assert.equal(runs.length, 3);
+  assert.equal((await enhance("x".repeat(4001))).status, 400);
+  assert.equal(runs.length, 3);
+
+  // A reservation fits but the reported cost takes us over budget. Record it in full.
+  fail = false;
+  promptTokens = 3000;
+  const day = new Date().toISOString().slice(0, 10);
+  const startingUsage = DAILY_NEURONS - 370;
+  store.set("usage", {day, used:startingUsage});
+  assert.equal((await enhance("砂漠のキャラバン")).status, 200);
+  const settled = startingUsage + Math.ceil((promptTokens * 40909 + 1000 * 290909) / 1e6);
+  assert.ok(settled > DAILY_NEURONS);
+  assert.equal(store.get("usage").used, settled);
+  assert.equal((await enhance("砂漠のキャラバン")).status, 429);
+  assert.equal(runs.length, 4);
+  await budget.fetch(new Request("https://ai-budget/settle?day=2000-01-01&neurons=-300", {method:"POST"}));
+  assert.equal(store.get("usage").used, settled);
+});
+
+test("enhancement needs a reservation and returns the prompt if only the refund fails", async t => {
+  const {sign} = await setup(t);
+  const token = await sign({sub:"", common_name:"studio.access"});
+  for (const [phase, promptTokens, expected] of [["/reserve", 10, 502], ["/settle", 10, 200], ["/settle", 20000, 502]]) {
+    for (const throws of [true, false]) {
+      let calls = 0;
+      const AI = {run:async () => {
+        calls++;
+        return {usage:{prompt_tokens:promptTokens,completion_tokens:10},choices:[{message:{content:"結果"}}]};
+      }};
+      const AI_BUDGET = {getByName:() => ({fetch:async url => {
+        if (new URL(url).pathname !== phase) return new Response(null, {status:204, headers:{"X-Budget-Day":"2026-01-01"}});
+        if (throws) throw Error("storage unavailable");
+        return new Response(null, {status:503});
+      }})};
+      const response = await worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {
+        method:"POST", headers:{"CF-Access-Jwt-Assertion":token}, body:JSON.stringify({prompt:"テスト"})
+      }), {...env, AI, AI_BUDGET});
+      assert.equal(response.status, expected);
+      assert.equal(response.headers.get("Retry-After"), null);
+      const body = await response.json();
+      if (expected === 200) assert.equal(body.prompt, "結果");
+      else assert.match(body.error, /強化/);
+      assert.equal(calls, phase === "/reserve" ? 0 : 1);
+    }
+  }
+});
+
+test("enhancement reports an unavailable model binding or an incomplete prompt", async t => {
+  const {sign} = await setup(t);
+  const token = await sign({sub:"", common_name:"studio.access"});
+  const enhance = bindings => worker.fetch(new Request("https://" + host + "/studio/api/v1/prompt/enhance", {
+    method:"POST", headers:{"CF-Access-Jwt-Assertion":token}, body:JSON.stringify({prompt:"テスト"})
+  }), {...env, ...bindings});
+  assert.equal((await enhance({})).status, 501);
+  const AI_BUDGET = {getByName:() => ({fetch:async () => new Response(null, {status:204, headers:{"X-Budget-Day":"2026-01-01"}})})};
+  for (const choice of [{message:{content:"途中"},finish_reason:"length"}, {message:{content:" "},finish_reason:"stop"}]) {
+    const response = await enhance({AI_BUDGET, AI:{run:async () => ({choices:[choice]})}});
+    assert.equal(response.status, 502);
+    assert.match((await response.json()).error, /強化の結果/);
+  }
 });

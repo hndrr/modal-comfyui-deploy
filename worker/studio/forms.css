@@ -1,0 +1,116 @@
+/* Prompt composer shared by Studio and the MCP dashboard. Colors come from the page's
+   --paper/--surface/--ink/--muted/--line/--accent/--wash; popovers render in <body>, outside the form. */
+.composer{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:14px;border:1px solid var(--line);border-radius:22px;background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgb(0 0 0/.06)}
+.composer+.composer{margin-top:16px}
+.c-title{margin:0 4px;font-size:13px;font-weight:600;letter-spacing:.01em;color:var(--muted)}
+.c-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.c-muted{font-size:12px;color:var(--muted)}
+.c-note{margin:-4px 4px 0}
+:is(.composer,.c-popover) [data-focus-visible]{outline:2px solid var(--accent);outline-offset:2px}
+
+/* Attachment tiles */
+.c-attachments{display:flex;gap:8px;padding:6px 6px 2px;margin:-6px -6px 0;overflow-x:auto;scrollbar-width:thin}
+.c-attach-slot{display:contents}
+.c-attach{position:relative;flex:0 0 auto;width:176px}
+.c-attach-drop{border-radius:14px}
+.c-attach-drop[data-drop-target],.c-upload-zone[data-drop-target]{outline:2px solid var(--accent);outline-offset:2px;background:var(--wash)}
+.composer .c-attach-button{display:flex;align-items:center;gap:10px;width:100%;padding:6px 10px 6px 6px;border:1px dashed var(--line);border-radius:14px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .15s,border-color .15s}
+.composer .c-attach-button[data-hovered],.composer .c-attach-button[data-pressed]{background:var(--wash)}
+.composer .c-attach[data-filled] .c-attach-button{border-style:solid}
+.c-attach-media{display:grid;place-items:center;flex:0 0 40px;height:40px;border-radius:9px;overflow:hidden;background:var(--wash);color:var(--muted)}
+.c-attach-media img,.c-attach-media video{display:block;width:100%;height:100%;object-fit:cover}
+.c-attach-icon svg{display:block;width:18px;height:18px}
+.c-attach-text{display:grid;min-width:0;line-height:1.35}
+.c-attach-label{font-size:12px;font-weight:600}
+.c-attach-name{overflow:hidden;font-size:11px;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+.c-attach[data-filled] .c-attach-name{color:var(--ink)}
+.c-attach-progress{position:absolute;right:10px;bottom:4px;left:56px;height:3px;border-radius:2px;overflow:hidden;background:var(--line)}
+.c-attach-progress span{display:block;height:100%;background:var(--accent);transition:width .2s}
+.composer .c-attach-remove{position:absolute;top:-6px;right:-6px;display:grid;place-items:center;width:20px;height:20px;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--surface);color:var(--muted);font:inherit;font-size:12px;line-height:1;cursor:pointer}
+.composer .c-attach-remove[data-disabled]{opacity:.4;cursor:default}
+.c-attach-error{display:block;margin-top:4px;font-size:11px;color:light-dark(#b42318,#f07a6e)}
+.composer .c-attach-add{display:flex;flex:0 0 auto;gap:8px;align-items:center;padding:0 14px;border:1px dashed var(--line);border-radius:14px;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}
+.composer .c-attach-add[data-hovered]{background:var(--wash);color:var(--ink)}
+.c-attach-add svg{width:16px;height:16px}
+
+/* Prompt */
+.c-prompt{display:grid}
+.composer .c-prompt .react-aria-TextArea{width:100%;min-height:72px;max-height:40vh;padding:4px 6px;border:0;background:transparent;color:inherit;font:inherit;font-size:15px;line-height:1.6;resize:none;field-sizing:content;outline:none}
+.c-prompt .react-aria-TextArea::placeholder{color:var(--muted)}
+
+/* Bottom bar: pills on the left, submit on the right */
+.c-bar{display:flex;gap:8px;align-items:flex-end}
+.c-pills{display:flex;flex:1;flex-wrap:wrap;gap:6px;min-width:0}
+.c-pill-choice{display:contents}
+.composer .c-pill{display:inline-flex;gap:6px;align-items:center;height:32px;max-width:100%;padding:0 10px 0 12px;border:1px solid transparent;border-radius:999px;background:var(--wash);color:var(--ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:border-color .15s}
+.composer .c-pill[data-hovered],.composer .c-pill[data-pressed]{border-color:var(--line)}
+.composer .c-enhance{flex:none;color:var(--ink)}
+.composer .c-enhance svg{width:15px;height:15px;color:#c4b5fd}
+.composer .c-pill[data-disabled]{opacity:.45;cursor:default}
+.c-pill .react-aria-SelectValue{overflow:hidden;text-overflow:ellipsis}
+.c-pill-key{color:var(--muted)}
+.c-chevron{flex:none;width:14px;height:14px;opacity:.7}
+.composer .c-submit{display:inline-flex;gap:6px;align-items:center;height:36px;padding:0 12px 0 16px;border:0;border-radius:999px;background:var(--ink);color:var(--surface);font:inherit;font-weight:600;cursor:pointer;transition:transform .1s,opacity .15s}
+.composer .c-submit svg{width:18px;height:18px}
+.composer .c-submit[data-pressed]{transform:scale(.97)}
+.composer .c-submit[data-disabled]{opacity:.4;cursor:default}
+.c-result{margin:0 4px;font-size:13px}
+.c-result[data-tone=ok]{color:light-dark(#2f7d4f,#6cc58f)}
+.c-result[data-tone=warn]{color:light-dark(#8a5a00,#e0b24f)}
+.c-result[data-tone=error]{color:light-dark(#b42318,#f07a6e)}
+
+/* Segmented source switch */
+.c-segmented{display:inline-flex;justify-self:start;gap:2px;padding:3px;border-radius:999px;background:var(--wash)}
+.composer .c-segment{padding:6px 14px;border:0;border-radius:999px;background:transparent;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
+.composer .c-segment[data-selected]{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgb(0 0 0/.25)}
+
+/* Fields */
+.c-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;align-items:start}
+.c-field{display:grid;gap:5px;min-width:0}
+.c-field>.react-aria-Label{font-size:12px;font-weight:600;color:var(--muted)}
+.c-field [slot=description]{font-size:11px;line-height:1.45;color:var(--muted)}
+.c-error{font-size:11px;color:light-dark(#b42318,#f07a6e)}
+:is(.composer,.c-popover) .c-field :is(.react-aria-Input,.react-aria-TextArea),:is(.composer,.c-popover) .c-select{width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);font:inherit;font-size:13px;outline:none;transition:border-color .15s}
+:is(.composer,.c-popover) .c-field .react-aria-TextArea{height:auto;padding:8px 12px;resize:vertical}
+:is(.composer,.c-popover) .c-field :is([data-focused],[data-focus-visible]){border-color:var(--accent);outline:none}
+:is(.composer,.c-popover) .c-field [data-invalid]{border-color:light-dark(#b42318,#f07a6e)}
+:is(.composer,.c-popover) .c-select{display:flex;gap:8px;align-items:center;justify-content:space-between;text-align:left;cursor:pointer}
+.c-combo{position:relative;display:flex}
+:is(.composer,.c-popover) .c-combo .react-aria-Input{padding-right:36px}
+:is(.composer,.c-popover) .c-combo-button{position:absolute;top:4px;right:4px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted);cursor:pointer}
+.composer .c-prompt textarea:is([data-focus-visible],:focus-visible),.c-popover .c-field .c-combo-button:is([data-focus-visible],:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+
+/* Popovers, menus and dialogs */
+.c-popover{min-width:var(--trigger-width);max-width:calc(100vw - 24px);overflow:auto;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:0 18px 50px rgb(0 0 0/.32),0 2px 6px rgb(0 0 0/.14);outline:none}
+.c-popover[data-entering]{animation:c-pop .16s cubic-bezier(.2,.8,.2,1)}
+.c-popover[data-exiting]{animation:c-pop .1s reverse ease-in}
+@keyframes c-pop{from{opacity:0;transform:translateY(4px) scale(.98)}}
+.c-sheet{width:min(420px,calc(100vw - 24px))}
+.c-settings{width:min(660px,calc(100vw - 24px))}
+.c-dialog{display:grid;gap:16px;padding:18px;outline:none}
+.c-dialog-title{margin:0;font-size:15px;font-weight:600}
+.c-upload-zone{display:grid;gap:8px;justify-items:center;padding:20px;border:1px dashed var(--line);border-radius:12px;text-align:center}
+.c-button{justify-self:start;height:34px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}
+.c-button[data-hovered]{background:var(--wash)}
+.c-button.c-accent{justify-self:center;border-color:var(--ink);background:var(--ink);color:var(--surface);font-weight:600}
+.c-listbox{display:grid;gap:1px;padding:4px;outline:none}
+.c-option{display:flex;gap:8px;align-items:center;padding:7px 10px;border-radius:8px;font-size:13px;overflow-wrap:anywhere;cursor:pointer;outline:none}
+.c-option[data-focused]{background:var(--wash)}
+.c-option[data-selected]{font-weight:600}
+.c-option[data-selected]::after{content:"✓";margin-left:auto}
+.c-empty{margin:0;padding:8px 10px}
+.c-checkbox{display:flex;gap:8px;align-items:center;align-self:end;min-height:36px;font-size:13px;cursor:pointer}
+.c-check{display:grid;place-items:center;flex:none;width:18px;height:18px;border:1.5px solid var(--line);border-radius:5px}
+.c-checkbox[data-selected] .c-check{border-color:var(--accent);background:var(--accent)}
+.c-checkbox[data-selected] .c-check::after{content:"✓";font-size:12px;line-height:1;color:var(--surface)}
+.c-checkbox[data-focus-visible] .c-check{outline:2px solid var(--accent);outline-offset:2px}
+.c-disclosure .react-aria-Heading{margin:0}
+.c-disclosure-trigger{display:inline-flex;gap:6px;align-items:center;padding:4px 0;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.c-disclosure-trigger .c-chevron{transform:rotate(-90deg);transition:transform .15s}
+.c-disclosure[data-expanded] .c-disclosure-trigger .c-chevron{transform:none}
+.c-disclosure .react-aria-DisclosurePanel{padding-top:10px}
+@media (prefers-reduced-motion:reduce){.c-popover[data-entering],.c-popover[data-exiting]{animation:none}}
+@media (max-width:600px){
+  .c-pills{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .composer .c-prompt .react-aria-TextArea{min-height:48px}
+}
