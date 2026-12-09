@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {Button,Dialog,Heading,Modal,ModalOverlay,ProgressBar,Tab,TabList,TabPanel,Tabs,type Key} from "react-aria-components";
-import {H3Form,UpscaleForm,type FormApi,type InputPage,type UpscaleSource} from "./forms";
+import {H3Form,UpscaleForm,type FormApi,type ModelPage,type InputPage,type UpscaleSource} from "./forms";
 import {PHASE_LABEL,STATUS_LABEL,determinate,duration,tone,type Job} from "../dashboard/jobs";
 import "../dashboard/dashboard.css";
 import "./studio.css";
@@ -27,6 +27,7 @@ async function request<T>(path:string,init:RequestInit={}):Promise<T>{
 }
 
 const api:FormApi={
+  listModels:(category,offset)=>request<ModelPage>(`models/${category}?offset=${offset}`),
   listInputs:(kind,offset)=>request<InputPage>("inputs?"+new URLSearchParams({limit:"100",offset:String(offset),...(kind?{kind}:{})})),
   async upload(file,progress){
     if(!file.size||file.size>256*1024**2)throw Error("256 MiB以下のファイルを選んでください。");

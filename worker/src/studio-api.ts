@@ -172,6 +172,11 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
         return await output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
     }
+    if (method === "GET" && parts.length === 2 && parts[0] === "models" && ["diffusion_models","refmods"].includes(parts[1])) {
+      const offset = q.get("offset") ?? "0";
+      if (!/^\d{1,9}$/.test(offset)) return json({error:"Invalid offset."},400);
+      return reply(await run("list_models",{source:"storage",category:parts[1],query:".safetensors",offset:Number(offset),limit:200}));
+    }
     if (parts[0] === "inputs" && parts.length === 1 && method === "GET") {
       // Empty parameters mean "not set"; the rest is checked here so mistakes return 400.
       const args:Record<string,unknown> = {}, kind = q.get("kind") || undefined, query = q.get("query") || undefined;
