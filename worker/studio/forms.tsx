@@ -280,7 +280,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
-      set("audio",audio);set("window_frames",number(windowFrames));set("window_blend",windowBlend==="warmup"?`warmup:${warmup}:${carry}`:windowBlend==="pin-carry"?`pin:${carry}`:windowBlend);
+      set("audio",audio);set("window_frames",number(windowFrames));
+      set("window_blend",windowBlend==="warmup"?`warmup:${Number(warmup)}:${Number(carry)}`:
+        windowBlend==="pin-carry"?`pin:${Number(carry)}`:windowBlend);
     }
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
