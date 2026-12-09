@@ -1014,7 +1014,8 @@ class Controller:
                     if not job or not waiting_for_gpu(job) or device == job.get("gpu", self.session_gpu):
                         return web.json_response({"error": "割り当て待ちのジョブに別のGPUを指定してください。"}, status=409)
                     if job.get("backend") in flashvsr.NODE_TYPES:
-                        return web.json_response({"error": "動画アップスケールは L40S 専用です。"}, status=409)
+                        device = flashvsr.MODEL_GPUS[job["backend"]]
+                        return web.json_response({"error": f"このアップスケールモデルは {device} 専用です。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
@@ -1066,7 +1067,7 @@ class Controller:
                     else:
                         backend, arguments = flashvsr.normalize_request(body)
                         node_type = flashvsr.NODE_TYPES[backend]
-                        selected_gpu, gpu_reason = flashvsr.GPU, f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
+                        selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
                     digest = body_digest({"backend": backend, "gpu": selected_gpu, backend: arguments})
                     for row in self.journal.data.get("mcp_reviews", {}).values():
                         if row.get("key") == key:
@@ -1079,6 +1080,9 @@ class Controller:
                             if existing["id"] in self._uncommitted_jobs:
                                 await self.persist()
                             return web.json_response(self.receipt(existing))
+                    # Allow an identical retry to return a pre-existing SeedVR2 receipt.
+                    if backend == "seedvr2":
+                        raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
                     from comfy_split import input_media
                     if backend in flashvsr.NODE_TYPES and "source_prompt_id" in arguments:
                         worker_args = flashvsr.resolve_output(arguments, self.journal.data["jobs"])

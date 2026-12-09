@@ -1,5 +1,6 @@
-"""RelayVSR X2 inference with the same CUDA sd-cli build as SeedVR2."""
+"""RelayVSR X2 inference with the CUDA sd-cli build for RTX PRO 6000."""
 import subprocess
+import tempfile
 from itertools import islice
 from pathlib import Path
 
@@ -13,18 +14,19 @@ SCRIPT = Path("/opt/sd/docs/dgl/relay_vsr/relayvsr-x2-video-upscale.dgl")
 
 
 def image():
-    return seedvr2.image(MODEL_REPO, MODEL_REV, MODEL_FILES)
+    return seedvr2.image(MODEL_REPO, MODEL_REV, MODEL_FILES, cuda_arch="120")
 
 
 def frames(padded, width, height):
     import av
     import numpy as np
 
+    if max(width, height) > 16384:
+        raise ValueError("RelayVSR output dimensions must each be at most 16384 pixels.")
     # One decoded window is a U8 RGB tensor, limited to 1 GiB in sd-cli.
     window = min(16, 1024**3 // (width * height * 3))
     if window < 2:
         raise ValueError("RelayVSR cannot fit two output frames at this resolution.")
-    directory = padded.parent
     # Keep the upstream keyframe sampler and decoder. Load both weights once in main,
     # and pass each window through a separate file so the clip need not fit one tensor.
     helpers, _ = SCRIPT.read_text().split("fn main() {", 1)
@@ -38,26 +40,29 @@ fn main() {
     flash = load_vae(vae_path)
     rng = make_rng("cuda", seed)
 """]
-    outputs = []
-    with av.open(str(padded)) as source:
-        decoded = (frame.to_ndarray(format="rgb24") for frame in source.decode(video=0))
-        overlap = []
-        while batch := list(islice(decoded, window - len(overlap))):
-            batch = overlap + batch
-            input_name = f"input-{len(outputs)}.npy"
-            output_name = f"output-{len(outputs)}.npy"
-            np.save(directory / input_name, np.stack(batch))
-            script.append(f'    save_window("{input_name}", "{output_name}", dit, flash, rng, {window}, sampler)')
-            outputs.append(directory / output_name)
-            overlap = batch[-1:]
-    script.append("}")
-    (directory / "relay.dgl").write_text("\n".join(script))
-    subprocess.run(["/opt/sd/build/bin/sd-cli", "-M", "dgl", "--script", "relay.dgl", "-t", "8"],
-                   cwd=directory, check=True)
-    for index, output in enumerate(outputs):
-        pixels = np.load(output, mmap_mode="r")
-        for frame in pixels[1 if index else 0:]:
-            yield av.VideoFrame.from_ndarray(frame, format="rgb24")
+    with tempfile.TemporaryDirectory(dir=padded.parent) as tmp:
+        directory = Path(tmp)
+        outputs = []
+        with av.open(str(padded)) as source:
+            decoded = (frame.to_ndarray(format="rgb24") for frame in source.decode(video=0))
+            overlap = []
+            while batch := list(islice(decoded, window - len(overlap))):
+                batch = overlap + batch
+                input_name = f"input-{len(outputs)}.npy"
+                output_name = f"output-{len(outputs)}.npy"
+                np.save(directory / input_name, np.stack(batch))
+                script.append(f'    save_window("{input_name}", "{output_name}", dit, flash, rng, {window}, sampler)')
+                outputs.append(directory / output_name)
+                overlap = batch[-1:]
+        script.append("}")
+        (directory / "relay.dgl").write_text("\n".join(script))
+        subprocess.run(["/opt/sd/build/bin/sd-cli", "-M", "dgl", "--script", "relay.dgl", "-t", "8"],
+                       cwd=directory, check=True)
+        for index, output in enumerate(outputs):
+            pixels = np.load(output, mmap_mode="r")
+            for frame in pixels[1 if index else 0:]:
+                yield av.VideoFrame.from_ndarray(frame, format="rgb24")
+            output.unlink()
 
 
 async def relayvsr_worker(spec):

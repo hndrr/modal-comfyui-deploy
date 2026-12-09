@@ -346,7 +346,7 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       </div>
       :<div className="c-attachments"><InputPicker label="元の動画" value={filename} onChange={setFilename} inputs={inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept="video/*"/></div>}
     <div className="c-bar"><div className="c-pills">
-      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo（既定）"],["seedvr2","SeedVR2 3B"],["relayvsr","RelayVSR X2"]]}/></div>
+      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo（既定）"],["relayvsr","RelayVSR X2"]]}/></div>
       <Submit busy={busy} uploading={uploads.busy} label="拡大"/>
     </div>
     <Result result={result}/>

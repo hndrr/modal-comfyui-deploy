@@ -8,4 +8,4 @@ GitHub Actions は毎時17分に上流を確認します。ComfyUI・tela・comf
 
 Tela の Issue には直前の安定版との差分が載ります。新しい生成モードや引数を `generate_h3` と Studio で提供するかを Issue ごとに判断します。推論エンジンの版は Split のデプロイ時に決まり、H3 のモデルの重みはモデル Volume で管理します。
 
-動画アップスケール用の stable-diffusion.cpp と FlashVSR+ は、ビルドに使う固定 SHA と上流の既定ブランチを比較します。Hugging Face は、SeedVR2 3B と FlashVSR+ Turbo のイメージが取得するファイルの内容変更・追加・削除を通知します。同じ重みのままモデルカードだけが変わった場合は通知を省きます。
+動画アップスケール用の stable-diffusion.cpp と FlashVSR+ は、ビルドに使う固定 SHA と上流の既定ブランチを比較します。Hugging Face は、RelayVSR X2、FlashVSR+ Turbo、既存ジョブ用の SeedVR2 3B のイメージが取得するファイルの内容変更・追加・削除を通知します。同じ重みのままモデルカードだけが変わった場合は通知を省きます。

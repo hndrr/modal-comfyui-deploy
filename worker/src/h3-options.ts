@@ -9,4 +9,4 @@ export const H3_QUANT_VAE_VIDEO_DEC = ["int8", "int4", "int8:bf16"] as const;
 export const H3_QUANT_TEXT = ["int8", "int4", "w4a8", "nvfp4", "nvfp4a8"] as const;
 export const H3_SAMPLERS = ["lcm", "euler", "piflow", "res_multistep"] as const;
 export const H3_GPUS = ["auto", "RTX-PRO-6000", "L40S"] as const;
-export const UPSCALE_MODELS = ["flashvsr", "seedvr2", "relayvsr"] as const;
+export const UPSCALE_MODELS = ["flashvsr", "relayvsr"] as const;

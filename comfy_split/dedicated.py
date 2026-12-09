@@ -73,8 +73,10 @@ def job_workflow_payload(job):
     arguments = dict(node["inputs"])
     for model, node_type in flashvsr.NODE_TYPES.items():
         if node.get("class_type") == node_type:
+            note = ("SeedVR2 3B は受付を終了しました。再実行するには model を relayvsr に変更してください。"
+                    if model == "seedvr2" else "同じ動画は upscale_video から再実行できます。")
             return {"backend": model, "tool": "upscale_video", "arguments": {**arguments, "model": model},
-                    "workflow": None, "note": "同じ動画は upscale_video から再実行できます。"}
+                    "workflow": None, "note": note}
     if node.get("class_type") == tela.TELA_NODE_TYPE:
         if job.get("gpu") in tela.TELA_GPUS:
             arguments["gpu"] = job["gpu"]

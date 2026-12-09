@@ -18,7 +18,7 @@ from comfy_split import storage
 from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
 from comfy_split.state import write_json
 
-GPU = "L40S"
+MODEL_GPUS = {"flashvsr": "L40S", "relayvsr": "RTX-PRO-6000", "seedvr2": "L40S"}
 NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x", "relayvsr": "RelayVSRVideo2x"}
 MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B", "relayvsr": "RelayVSR X2"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"
@@ -54,7 +54,7 @@ def normalize_request(body):
         body = dict(body)
         model = body.pop("model", "flashvsr")
         if not isinstance(model, str) or model not in NODE_TYPES:
-            raise ValueError(f"model must be one of: {', '.join(NODE_TYPES)}.")
+            raise ValueError("model must be flashvsr or relayvsr.")
         if set(body) == {"filename"}:
             return model, {"filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
         if set(body) in ({"source_prompt_id"}, {"source_prompt_id", "output_index"}):
@@ -196,7 +196,7 @@ async def run_worker(spec, model):
         return json.loads(result_path.read_text())
     if marker.exists():
         return {"status": "unknown", "error": "Upscale already started without a completion record."}
-    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": model, "device": GPU})
+    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": model, "device": MODEL_GPUS[model]})
     await volumes["data"].commit.aio()
     try:
         asset = spec[model]

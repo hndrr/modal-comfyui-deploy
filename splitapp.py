@@ -345,11 +345,17 @@ tela_worker_l40s = app.function(gpu="L40S", **tela_worker_options)(tela.tela_wor
 
 upscale_env = {"SPLIT_APP": APP_NAME, "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
                "SPLIT_GENERATION_TIMEOUT": str(FUNCTION_TIMEOUT)}
-upscale_options = {**tela_worker_options, "gpu": flashvsr.GPU,
+upscale_options = {**tela_worker_options,
                    "volumes": {MOUNTS[key]: volumes[key] for key in ("input", "output", "data")}}
-flashvsr_worker = app.function(**{**upscale_options, "image": flashvsr.image().env(upscale_env)})(flashvsr.flashvsr_worker)
-seedvr2_worker = app.function(**{**upscale_options, "image": seedvr2.image().env(upscale_env)})(seedvr2.seedvr2_worker)
-relayvsr_worker = app.function(**{**upscale_options, "image": relayvsr.image().env(upscale_env)})(relayvsr.relayvsr_worker)
+flashvsr_worker = app.function(
+    **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["flashvsr"], "image": flashvsr.image().env(upscale_env)}
+)(flashvsr.flashvsr_worker)
+seedvr2_worker = app.function(
+    **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["seedvr2"], "image": seedvr2.image().env(upscale_env)}
+)(seedvr2.seedvr2_worker)
+relayvsr_worker = app.function(
+    **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["relayvsr"], "image": relayvsr.image().env(upscale_env)}
+)(relayvsr.relayvsr_worker)
 
 
 @app.function(

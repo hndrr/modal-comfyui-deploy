@@ -417,7 +417,7 @@ function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
 
 const asDedicatedJob = (raw: unknown): { tool: string; note: string; arguments: Record<string, unknown> } | null => {
   const r = obj(raw)
-  if ((r.backend !== 'tela' && !UPSCALE_MODELS.some(model => model === r.backend)) || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
+  if ((r.backend !== 'tela' && r.backend !== 'seedvr2' && !UPSCALE_MODELS.some(model => model === r.backend)) || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
   return {
     tool: typeof r.tool === 'string' && r.tool ? r.tool : (r.backend === 'tela' ? 'generate_h3' : 'upscale_video'),
     note: typeof r.note === 'string' && r.note ? r.note : '下の引数を使って専用ツールから再実行できます。',

@@ -112,7 +112,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.equal(init.result.serverInfo.name,'comfyui-split');
   const list=await (await request(jwt)).json();
   const upscale=list.result.tools.find(t=>t.name==='upscale_video');
-  assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','seedvr2','relayvsr']);
+  assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','relayvsr']);
   assert.ok(!upscale.inputSchema.required.includes('model'));
   const h3=list.result.tools.find(t=>t.name==='generate_h3');
   assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16']);
@@ -443,9 +443,9 @@ test('upscale_video submits a stored video once and returns the shared job recei
     if (path === '/split/startup') return Response.json({ready:true});
     assert.equal(path, '/_remote_mcp/upscale_video');
     assert.equal(init.headers['Idempotency-Key'], 'remote-mcp:up-1');
-    assert.deepEqual(JSON.parse(init.body), {filename:'reused/h3.mp4',model:'seedvr2'});
-    return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:1,backend:'seedvr2'});
+    assert.deepEqual(JSON.parse(init.body), {filename:'reused/h3.mp4',model:'relayvsr'});
+    return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:1,backend:'relayvsr'});
   };
-  const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4',model:'seedvr2'});
-  assert.equal(JSON.parse(result.content[0].text).backend,'seedvr2');
+  const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4',model:'relayvsr'});
+  assert.equal(JSON.parse(result.content[0].text).backend,'relayvsr');
 });
