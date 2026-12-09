@@ -228,7 +228,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
   const [resolution,setResolution]=useState("832x480"),[width,setWidth]=useState("832"),[height,setHeight]=useState("480"),[mp,setMp]=useState("0.92");
-  const size=resolution==="pixels"?`${width}x${height}`:resolution==="mp"?`${mp}mp`:resolution;
+  const size=resolution==="pixels"?`${width}x${height}`:resolution==="mp"?`${Number(mp)}mp`:resolution;
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const frames=mode==="image"?1:Number(videoFrames);
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
