@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from tests.split.support import remote_mock, volume_mocks
 
-from comfy_split import flashvsr, seedvr2
+from comfy_split import flashvsr, relayvsr, seedvr2
 
 
 class FlashVSRInputTests(unittest.TestCase):
@@ -76,7 +76,7 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(flashvsr.storage.MOUNTS, output=str(self.output)))
         self.enterContext(patch.multiple(flashvsr.storage, JOBS=root/"jobs", STATE=root/"state", OUTPUT=self.output))
 
-    async def test_publishes_once(self):
+    async def test_relay_publishes_mp4_to_output_volume_once(self):
         spawn = asyncio.create_subprocess_exec
 
         async def render(*args, **kwargs):
@@ -84,11 +84,14 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
             return await spawn(sys.executable, "-c", "import shutil,sys; shutil.copyfile(*sys.argv[1:])",
                                *args[-2:], **kwargs)
 
+        spec = {"id": self.spec["id"], "relayvsr": self.spec["flashvsr"]}
         with patch.object(flashvsr.asyncio, "create_subprocess_exec", side_effect=render) as child:
-            result = await flashvsr.flashvsr_worker(self.spec)
-            self.assertEqual(await flashvsr.flashvsr_worker(self.spec), result)
+            result = await relayvsr.relayvsr_worker(spec)
+            self.assertEqual(await relayvsr.relayvsr_worker(spec), result)
             child.assert_called_once()
         self.assertEqual(result["status"], "completed")
+        marker = json.loads((flashvsr.storage.JOBS / f'{spec["id"]}.started.json').read_text())
+        self.assertEqual(marker["device"], "RTX-PRO-6000")
         entry = result["history"]["outputs"]["1"]["images"][0]
         self.assertEqual((self.output / entry["subfolder"] / entry["filename"]).read_bytes(), self.source.read_bytes())
         self.volumes["output"].commit.aio.assert_awaited_once()
@@ -140,11 +143,12 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, {"status": "completed", "history_expired": True})
             child.assert_not_awaited()
 
-    async def test_seed_worker_delegates_to_common_worker(self):
-        with patch.object(flashvsr, "run_worker", return_value={"status": "cancelled"}) as run:
-            spec = {"id": self.spec["id"], "seedvr2": self.spec["flashvsr"]}
-            self.assertEqual(await seedvr2.seedvr2_worker(spec), {"status": "cancelled"})
-            run.assert_awaited_once_with(spec, "seedvr2")
+    async def test_sd_workers_delegate_to_common_worker(self):
+        for model, worker in (("relayvsr", relayvsr.relayvsr_worker), ("seedvr2", seedvr2.seedvr2_worker)):
+            with self.subTest(model=model), patch.object(flashvsr, "run_worker", return_value={"status": "cancelled"}) as run:
+                spec = {"id": self.spec["id"], model: self.spec["flashvsr"]}
+                self.assertEqual(await worker(spec), {"status": "cancelled"})
+                run.assert_awaited_once_with(spec, model)
 
 
 class UpscaleMetadataTests(unittest.TestCase):
@@ -165,29 +169,32 @@ class UpscaleMetadataTests(unittest.TestCase):
                 flashvsr.upscale(self.source, self.output)
             self.run.assert_not_called()
 
-    def test_unknown_ratios_and_seed_frames_preserve_timing(self):
+    def test_sd_frames_preserve_timing_and_close_after_encode(self):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 125}]})
         target = self.av.open.return_value.__enter__.return_value
         video = target.add_stream.return_value
-        packet = SimpleNamespace(duration=None)
-        video.encode.side_effect = [[packet], []]
-        with patch.object(seedvr2, "frames") as render:
-            render.return_value.__iter__.return_value = iter([MagicMock()])
-            flashvsr.upscale(self.source, self.output, "seedvr2")
-            render.assert_called_once_with(Path("padded.mp4"), 256, 384)
-            render.return_value.close.assert_called_once_with()
-        target.add_stream.assert_called_once_with("libx264", rate=24)
-        self.assertEqual(video.codec_context.sample_aspect_ratio, 1)
-        self.assertEqual(self.av.VideoFrame.from_ndarray.return_value.pts, 125)
-        self.assertEqual(packet.duration, 1000)
+        for model, module in (("relayvsr", relayvsr), ("seedvr2", seedvr2)):
+            with self.subTest(model=model), patch.object(module, "frames") as render:
+                packet = SimpleNamespace(duration=None)
+                video.encode.side_effect = [[packet], []]
+                render.return_value.__iter__.return_value = iter([MagicMock()])
+                flashvsr.upscale(self.source, self.output, model)
+                render.assert_called_once_with(Path("padded.mp4"), 256, 384)
+                render.return_value.close.assert_called_once_with()
+                target.add_stream.assert_called_with("libx264", rate=24)
+                self.assertEqual(video.codec_context.sample_aspect_ratio, 1)
+                self.assertEqual(self.av.VideoFrame.from_ndarray.return_value.pts, 125)
+                self.assertEqual(packet.duration, 1000)
 
-    def test_seed_frames_are_closed_on_encode_failure(self):
+    def test_sd_frames_close_on_encode_failure(self):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 0}]})
         target = self.av.open.return_value.__enter__.return_value
         target.add_stream.side_effect = RuntimeError("encoder unavailable")
-        with patch.object(seedvr2, "frames") as render, self.assertRaisesRegex(RuntimeError, "encoder unavailable"):
-            flashvsr.upscale(self.source, self.output, "seedvr2")
-        render.return_value.close.assert_called_once_with()
+        for model, module in (("relayvsr", relayvsr), ("seedvr2", seedvr2)):
+            with self.subTest(model=model), patch.object(module, "frames") as render:
+                with self.assertRaisesRegex(RuntimeError, "encoder unavailable"):
+                    flashvsr.upscale(self.source, self.output, model)
+                render.return_value.close.assert_called_once_with()
 
 
 class SeedVR2FrameTests(unittest.TestCase):
@@ -236,6 +243,43 @@ class SeedVR2FrameTests(unittest.TestCase):
                       patch.object(seedvr2.subprocess, "run", side_effect=run_cli)):
                     self.assertEqual(list(seedvr2.frames(padded, width, height)), list(range(total)))
                     self.assertEqual([len(batch) for batch in batches], [batch_size, 2])
+
+
+class RelayVSRFrameTests(unittest.TestCase):
+    def test_oversize_is_rejected_before_opening_video(self):
+        av = Mock()
+        for size in ((16385, 128), (128, 16385), (16384, 16384)):
+            with self.subTest(size=size), patch.dict(sys.modules, av=av), self.assertRaises(ValueError):
+                next(relayvsr.frames(Path("padded.mp4"), *size))
+        av.open.assert_not_called()
+
+    def test_one_cli_run_keeps_the_overlap_once_and_handles_a_short_tail(self):
+        import numpy as np
+
+        # At 8192² only five RGB frames fit in one output tensor.
+        for count, size, window in ((1, 2, 16), (16, 2, 16), (17, 2, 16), (31, 2, 16), (12, 8192, 5)):
+            with self.subTest(count=count, size=size), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = root / "template.dgl"
+                script.write_text("fn main() { }")
+                frames = [SimpleNamespace(to_ndarray=lambda format, i=i: np.full((1, 1, 3), i, np.uint8))
+                          for i in range(count)]
+                av = SimpleNamespace(open=lambda _: nullcontext(SimpleNamespace(decode=lambda video: iter(frames))),
+                                     VideoFrame=SimpleNamespace(from_ndarray=lambda frame, format: frame.item(0)))
+
+                def render(command, *, cwd, check):
+                    program = (cwd / command[command.index("--script") + 1]).read_text()
+                    for i, start in enumerate(range(0, max(1, count - 1), window - 1)):
+                        batch = np.load(cwd / f"input-{i}.npy")
+                        self.assertEqual(batch[:, 0, 0, 0].tolist(), list(range(start, min(start + window, count))))
+                        self.assertIn(f'save_window("input-{i}.npy", "output-{i}.npy"', program)
+                        np.save(cwd / f"output-{i}.npy", batch)
+
+                with (patch.object(relayvsr, "SCRIPT", script), patch.dict(sys.modules, av=av),
+                      patch.object(subprocess, "run", side_effect=render) as cli):
+                    self.assertEqual(list(relayvsr.frames(root / "padded.mp4", size, size)), list(range(count)))
+                    cli.assert_called_once()
+                    self.assertFalse(cli.call_args.kwargs["cwd"].exists())
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("av"),

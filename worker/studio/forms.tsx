@@ -214,7 +214,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     if(mode!=="image"){
       const files=refs.filter(Boolean);if(files.length)args.refs=files;
       const list=pins.trim().split(/[\s,]+/).filter(Boolean).map(pin=>pin==="none"?null:Number(pin));
-      if(list.length)args.pins=list;
+      if(list.some(pin=>pin!==null))args.pins=list;
       set("keyframe_until",number(until));
     }
     set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler);set("shift",shift.trim());set("checkpoint",checkpoint.trim());
@@ -351,7 +351,7 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       </div>
       :<div className="c-attachments"><InputPicker label="元の動画" value={filename} onChange={setFilename} inputs={inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept="video/*"/></div>}
     <div className="c-bar"><div className="c-pills">
-      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo（既定）"],["seedvr2","SeedVR2 3B"]]}/></div>
+      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo（既定）"],["relayvsr","RelayVSR X2"]]}/></div>
       <Submit busy={busy} uploading={uploads.busy} label="拡大"/>
     </div>
     <Result result={result}/>

@@ -208,7 +208,7 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
         {selected&&!target&&<div className="preview"><h2>{selected.filename}</h2>{mode==="outputs"&&fallback&&<button onClick={()=>void openLink(mediaLink(selected.url)??fallback)}>保存ページを開く</button>}</div>}
         {!directTarget&&selected?.kind==="video"&&kindOf(selected.filename)==="video"&&<div className="toolbar">
           <label>アップスケールモデル <select value={upscaleModel} disabled={busy} onChange={e=>setUpscaleModel(e.target.value)}>
-            <option value="flashvsr">FlashVSR+ Turbo</option><option value="seedvr2">SeedVR2 3B</option>
+            <option value="flashvsr">FlashVSR+ Turbo</option><option value="relayvsr">RelayVSR X2</option>
           </select></label>
           <button disabled={busy} onClick={()=>void action(upscale)}>2倍に拡大</button>
         </div>}
