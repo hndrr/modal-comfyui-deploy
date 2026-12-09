@@ -12,25 +12,25 @@ MODEL_FILES = ("diffusion_models/seedvr2_3b_int8_convrot.safetensors", "vae/seed
 SCRIPT = Path("/opt/sd/docs/dgl/seedvr2/seedvr2-3b-video-upscale.dgl")
 
 
-def build_engine():
+def build_engine(cuda_arch):
     subprocess.run(["cmake", "-S", "/opt/sd", "-B", "/opt/sd/build", "-G", "Ninja", "-DSD_CUDA=ON",
-                    "-DCMAKE_CUDA_ARCHITECTURES=89", "-DGGML_NATIVE=OFF", "-DSD_OPENSSL=OFF",
+                    f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}", "-DGGML_NATIVE=OFF", "-DSD_OPENSSL=OFF",
                     "-DSD_WEBM=OFF", "-DSD_WEBP=OFF", "-DCMAKE_BUILD_TYPE=Release"], check=True)
     subprocess.run(["cmake", "--build", "/opt/sd/build", "--target", "sd-cli", "-j", "12"], check=True)
 
 
-def image():
+def image(model_repo=MODEL_REPO, model_rev=MODEL_REV, model_files=MODEL_FILES, *, cuda_arch="89"):
     import modal
 
-    weights = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"
+    weights = f"https://huggingface.co/{model_repo}/resolve/{model_rev}"
     return (modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
             .apt_install("ca-certificates", "curl", "git", "cmake", "ninja-build", "build-essential", "ffmpeg")
             .run_commands("git init /opt/sd && cd /opt/sd && git fetch --depth=1 "
                           f"https://github.com/{ENGINE_REPO}.git {ENGINE_REV} && git checkout FETCH_HEAD",
                           "cd /opt/sd && git submodule update --init --depth=1 ggml thirdparty/cutlass")
-            .run_function(build_engine, cpu=16, memory=65536, timeout=1800)
+            .run_function(build_engine, args=(cuda_arch,), cpu=16, memory=65536, timeout=1800)
             .run_commands("mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
-                f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in MODEL_FILES))
+                f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in model_files))
             .pip_install("av==15.1.0", "numpy", "Pillow")
             .add_local_python_source("comfy_split", copy=True))
 
