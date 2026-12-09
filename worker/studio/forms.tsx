@@ -202,18 +202,19 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
+      set("first_frame",first);set("last_frame",last);
       set("audio",audio);set("window_frames",number(windowFrames));set("window_blend",windowBlend.trim());
     }
-    if(mode==="fl2va"){set("first_frame",first);set("last_frame",last)}
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
       if(mask&&facefix)args.facefix=true;
     }
     const refmodFiles=refmods.split("\n").map(name=>name.trim()).filter(Boolean);
     if(refmodFiles.length)args.refmods=refmodFiles;
-    if(mode==="ref2va"){
+    if(mode!=="image"){
       const files=refs.filter(Boolean);if(files.length)args.refs=files;
-      const list=pins.split(/[\s,]+/).filter(Boolean).map(Number);if(list.length)args.pins=list;
+      const list=pins.trim().split(/[\s,]+/).filter(Boolean).map(pin=>pin==="none"?null:Number(pin));
+      if(list.some(pin=>pin!==null))args.pins=list;
       set("keyframe_until",number(until));
     }
     set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler);set("shift",shift.trim());set("checkpoint",checkpoint.trim());
@@ -225,7 +226,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   // The settings popover is closed at submit time, so its one cross-field rule is checked here.
   const denoiseError=(v:string)=>canvas&&v.trim()!==""&&!(Number(v)>0&&Number(v)<=1)?"編集の強さは 0 より大きく 1 以下で指定してください。":undefined;
   async function submit(){
-    if(busy||uploads.busy||enhancing)return;const args=build();
+    if(busy||uploads.busy||enhancing)return;
+    if(mode!=="image"&&pins.trim().split(/[\s,]+/).some(pin=>pin&&pin!=="none"&&!/^\d+$/.test(pin))){
+      setResult({tone:"error",text:"pins にはフレーム番号か none を入力してください。"});return
+    }
+    const args=build();
     if(!prompt.trim()){setResult({tone:"error",text:"プロンプトを入力してください。"});return}
     const invalid=denoiseError(denoise);if(invalid){setResult({tone:"error",text:invalid});return}
     setBusy(true);setResult(undefined);
@@ -243,11 +248,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     <h2 className="c-title">H3 で生成（Tela）</h2>
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
     <div className="c-attachments" key={mode}>
-      {mode==="fl2va"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
+      {mode!=="image"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
       {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
-      {mode==="ref2va"&&<>{refs.map((value,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*",
+      {mode!=="image"&&<>{refs.map((value,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,value,v=>setRefs(r=>r.map((x,j)=>j===i?v:x)),"image/*,video/*,audio/*",
           refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
-        {refs.length<(remake ? 9 : H3_MAX_REFS)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,""])}><Plus/><span>参照素材を追加</span></Button>}</>}
+        {refs.length<(mode==="ref2va"&&!remake ? H3_MAX_REFS : 9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,""])}><Plus/><span>参照素材を追加</span></Button>}</>}
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
       {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
     </div>
@@ -274,8 +279,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
             </div>
             <datalist id="h3-frames">{[22,39,73,124,175,226].map(v=><option key={v} value={v}/>)}</datalist>
             <Field label="ネガティブプロンプト（任意）" rows={2} maxLength={8192} value={negative} onChange={setNegative}/>
-            {mode==="ref2va"&&<div className="c-grid">
-              <Field label="pins（任意）" hint="参照画像を固定する出力フレーム番号。0始まりで画像と同じ順に、例: 12, 60" inputMode="numeric" value={pins} onChange={setPins}/>
+            {mode!=="image"&&<div className="c-grid">
+              <Field label="pins（任意）" hint="参照画像の順にフレーム番号（0始まり）を指定。固定しない画像は none。例: none, 12" value={pins} onChange={setPins}/>
               <Field label="keyframe_until（任意）" hint="0〜1。Viggle Remake の既定は 0.9、0 で最終ステップまで固定" type="number" min={0} max={1} step={0.05} value={until} onChange={setUntil}/>
             </div>}
             {canvas&&<div className="c-grid">

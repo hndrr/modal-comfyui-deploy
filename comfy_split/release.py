@@ -62,4 +62,4 @@ def tela_release():
     if not digest:
         raise ValueError(f"Tela {tag} requires {TELA_TARBALL} with a SHA-256 digest")
     print(f"Split Tela release: {tag}", flush=True)
-    return f"https://github.com/{TELA_REPO}/releases/download/{quote(tag, safe='')}/{TELA_TARBALL}", digest[1]
+    return f"https://github.com/{TELA_REPO}/releases/download/{quote(tag, safe='')}/{TELA_TARBALL}", digest[1], tag

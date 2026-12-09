@@ -25,7 +25,7 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(tag=tag), patch.dict(release.os.environ, SPLIT_TELA_VERSION=requested), \
                  patch.object(release, "github_json", return_value=data) as api:
                 self.assertEqual(release.tela_release(), (
-                    f"https://github.com/sfumato-ai/tela/releases/download/{tag}/{release.TELA_TARBALL}", digest))
+                    f"https://github.com/sfumato-ai/tela/releases/download/{tag}/{release.TELA_TARBALL}", digest, tag))
                 api.assert_called_once_with("releases/" + endpoint, repo="sfumato-ai/tela")
 
     def test_tela_requires_a_stable_release_with_verifiable_linux_asset(self):

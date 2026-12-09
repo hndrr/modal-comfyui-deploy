@@ -1,6 +1,7 @@
 """Dedicated MiniMax-H3 inference backend powered by sfumato-ai/tela."""
 
 import asyncio
+import base64
 import json
 import math
 import os
@@ -28,6 +29,10 @@ from comfy_split.storage import (
     output_tag,
     published_path,
 )
+
+# v0.5.14 introduced upload-only HTTP defaults and restricted per-request options.
+_release = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", os.environ.get("SPLIT_TELA_VERSION", ""))
+RESTRICTED_HTTP = bool(_release and tuple(map(int, _release.groups())) >= (0, 5, 14))
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -350,12 +355,12 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     first_frame = raw.get("first_frame")
     last_frame = raw.get("last_frame")
     if first_frame is not None:
-        if mode != "fl2va":
-            raise ValueError("first_frame is only supported with mode='fl2va'")
+        if mode == "image":
+            raise ValueError("first_frame requires video generation")
         first_frame = validate_relpath(first_frame, "first_frame", exts=IMAGE_EXTS)
     if last_frame is not None:
-        if mode != "fl2va":
-            raise ValueError("last_frame is only supported with mode='fl2va'")
+        if mode == "image":
+            raise ValueError("last_frame requires video generation")
         last_frame = validate_relpath(last_frame, "last_frame", exts=IMAGE_EXTS)
 
     raw_refs = raw.get("refs") or []
@@ -390,8 +395,6 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             if entry.get("size") is not None:
                 ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=True)
         refs.append(ref_item)
-    if (first_frame or last_frame) and refs:
-        raise ValueError("first_frame/last_frame cannot be combined with refs")
     image_ref_count = len(refs) - video_ref_count - audio_ref_count
 
     canvas = raw.get("canvas")
@@ -483,10 +486,17 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             raise ValueError("crf must be an integer in 0..51")
 
     pins = raw.get("pins", [])
-    if not isinstance(pins, list) or any(type(pin) is not int or not 0 <= pin < frames for pin in pins):
-        raise ValueError("pins must be an array of integer frame indices in [0, frames)")
+    if not isinstance(pins, list) or any(pin is not None and (type(pin) is not int or not 0 <= pin < frames) for pin in pins):
+        raise ValueError("pins must contain frame indices in [0, frames) or null for unpinned images")
     if pins and (mode == "image" or len(pins) != image_ref_count):
         raise ValueError("pins requires video generation and one frame index per reference image in refs")
+    pinned = [pin for pin in pins if pin is not None]
+    if pins and not pinned:
+        raise ValueError("omit pins to leave all reference images unpinned")
+    if len(set(pinned)) != len(pinned) or (first_frame and 0 in pinned) or (last_frame and frames - 1 in pinned):
+        raise ValueError("pins, first_frame and last_frame must use distinct frame indices")
+    if facefix and (is_remake or first_frame or last_frame or pins):
+        raise ValueError("facefix cannot be combined with Viggle Remake or keyframes")
     keyframe_until = raw.get("keyframe_until")
     if is_remake and keyframe_until is None:
         keyframe_until = 0.9
@@ -542,6 +552,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if not isinstance(cfg, (int, float)) or isinstance(cfg, bool) or not math.isfinite(cfg) or not 1.0 <= float(cfg) <= 20.0:
             raise ValueError("cfg must be in [1.0, 20.0]")
         cfg = float(cfg)
+        if dwd_adapter and cfg > 1:
+            raise ValueError("dwd_adapter requires cfg=1")
 
     shift = raw.get("shift", preset.get("shift"))
     if shift is not None:
@@ -747,6 +759,11 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     return spec, selected_gpu, reason
 
 
+def _refmods_need_paths(spec):
+    # Tela's HTTP API accepts bare RefMod IDs only. Preserve nested paths and list order at startup.
+    return any("/" in item["name"] or ".." in item["name"] for item in spec.get("refmods", ()))
+
+
 def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[str]:
     """Build deterministic `tela serve` flags for the server-level model configuration."""
     models = Path(MOUNTS["models"])
@@ -789,6 +806,15 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
         cmd.extend(["--step-cache-thresh", f"{spec['step_cache_thresh']:g}"])
     if spec.get("cuda_graph"):
         cmd.extend(["--cuda-graph", spec["cuda_graph"]])
+    if RESTRICTED_HTTP:
+        # Only this worker calls the loopback server, after validating its mounted inputs.
+        cmd.append("--allow-local-paths")
+        if spec.get("gpu_limit") is not None:
+            cmd.extend(["--gpu-limit", str(spec["gpu_limit"])])
+        if _refmods_need_paths(spec):
+            for item in spec["refmods"]:
+                path = models / "refmods" / item["name"]
+                cmd.extend(["--refmod", f"{path}:{item['strength']}:{item['copies']}"])
     return cmd
 
 
@@ -802,7 +828,10 @@ def build_render_payload(
         "seed": spec["seed"],
     }
     if spec["mode"] == "image":
-        payload["out"] = str(out_path)
+        if RESTRICTED_HTTP:
+            payload["output_format"] = spec["output_format"]
+        else:
+            payload["out"] = str(out_path)
     if spec.get("prompt_neg"):
         payload["prompt_neg"] = spec["prompt_neg"]
     if spec.get("first_frame"):
@@ -810,7 +839,7 @@ def build_render_payload(
     if spec.get("last_frame"):
         payload["last_frame"] = str(input_root / spec["last_frame"])
     if spec.get("pins"):
-        payload["pins"] = ",".join(map(str, spec["pins"]))
+        payload["pins"] = ",".join("none" if pin is None else str(pin) for pin in spec["pins"])
     if spec.get("keyframe_until") is not None:
         payload["keyframe_until"] = spec["keyframe_until"]
     # Both endpoints accept creator settings in the per-render options array.
@@ -831,9 +860,10 @@ def build_render_payload(
         options.append(f"diff-diffusion={spec['diff_diffusion']}")
     if spec.get("facefix"):
         options.append("facefix=on")
-    for item in spec.get("refmods", ()):
-        path = models_root / "refmods" / item["name"]
-        options.append(f"refmod={path}:{item['strength']}:{item['copies']}")
+    if not (RESTRICTED_HTTP and _refmods_need_paths(spec)):
+        for item in spec.get("refmods", ()):
+            name = item["name"] if RESTRICTED_HTTP else models_root / "refmods" / item["name"]
+            options.append(f"refmod={name}:{item['strength']}:{item['copies']}")
     if options:
         payload["options"] = options
     if spec.get("refs"):
@@ -861,7 +891,7 @@ def build_render_payload(
         payload["window_blend"] = spec["window_blend"]
     if spec.get("window_rope"):
         payload["window_rope"] = spec["window_rope"]
-    if spec.get("gpu_limit") is not None:
+    if not RESTRICTED_HTTP and spec.get("gpu_limit") is not None:
         payload["gpu_limit"] = spec["gpu_limit"]
     return payload
 
@@ -1164,7 +1194,8 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
 
                 render = _render_video(server.url, payload, local_out, report_progress)
             else:
-                render = asyncio.to_thread(_http_json, server.url + "/render", payload, float(gen_timeout))
+                endpoint = "/v1/images/generations" if RESTRICTED_HTTP else "/render"
+                render = asyncio.to_thread(_http_json, server.url + endpoint, payload, float(gen_timeout))
             render_task = asyncio.create_task(render)
             cancelled = False
             deadline = time.monotonic() + gen_timeout
@@ -1186,6 +1217,13 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                     result = _cancelled_result(session_id, exec_started_at)
                 else:
                     response = await render_task
+                    if ext != "mp4" and RESTRICTED_HTTP:
+                        content = base64.b64decode(response["data"][0]["b64_json"], validate=True)
+                        if not content:
+                            raise RuntimeError("tela returned an empty image")
+                        local_out.write_bytes(content)
+                        width, height = map(int, response["size"].split("x"))
+                        response = {"ok": True, "width": width, "height": height, "frames": 1}
                     if not response.get("ok") or not local_out.is_file():
                         raise RuntimeError(response.get("error") or "tela did not produce an output file")
                     exec_finished_at = time.time()
