@@ -27,7 +27,7 @@ ADAPTER_SECRET, ADAPTER_TOKEN = ADAPTER["secrets"][0]
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
         self.tela_release = self.enterContext(patch(
-            "comfy_split.release.tela_release", return_value=("https://example.org/tela.tar.gz", "c" * 64)))
+            "comfy_split.release.tela_release", return_value=("https://example.org/tela.tar.gz", "c" * 64, "v0.5.18")))
 
     def test_cpu_execution_worker_has_no_gpu_and_shares_worker_resources(self):
         import modal
@@ -95,7 +95,7 @@ with (
     patch('dotenv.load_dotenv', side_effect=lambda path, **kwargs:
           load_dotenv(stream=StringIO(f'{REVISION_ENV}={"a" * 40}'), **kwargs)),
     patch('comfy_split.release.github_json', side_effect=AssertionError('Unexpected GitHub lookup')),
-    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64)),
+    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
 ):
     runpy.run_path('scripts/verify_split_gpus.py')
     import splitapp
@@ -127,7 +127,7 @@ def record(image, source, *args, **kwargs):
     return original(image, source, *args, **kwargs)
 with (
     patch('comfy_split.release.comfy_revision', return_value='a' * 40),
-    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64)),
+    patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
     patch.object(modal.Image, 'pip_install_private_repos', side_effect=AssertionError('Unexpected private repository')),

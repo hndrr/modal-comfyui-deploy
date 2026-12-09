@@ -394,7 +394,7 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
     return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:5,gpu:'RTX-PRO-6000',gpu_reason:'tela',backend:'tela'});
   };
   const args={request_id:'h3-req-1',mode:'ref2va',preset:'viggle_remake_edit',prompt:'edit the background',
-    refs:['guide.mp4','ref.png'],pins:[12],keyframe_until:0,frames:73,window_frames:39,window_blend:'warmup:2:5',gpu_limit:80,quant:{vae_video_dec:'int8:bf16',text:'w4a8'}};
+    first_frame:'start.png',last_frame:'end.png',refs:['guide.mp4','char.png','pose.png'],pins:[null,12],keyframe_until:0,frames:73,window_frames:39,window_blend:'warmup:2:5',gpu_limit:80,quant:{vae_video_dec:'int8:bf16',text:'w4a8'}};
   async function submit(args) {
     const request=new Request('https://test.example/mcp',{method:'POST',headers:{
       'content-type':'application/json',accept:'application/json, text/event-stream'},

@@ -83,6 +83,14 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 Split では画像・動画・音声を合わせて16件まで指定できます。動画を複数使う場合は `window_frames` を省きます。音声を固定する場合は `audio: "forced"` を指定し、使いたい音声ファイルを1つ `refs` に加えます。Viggle Remake のガイド動画は従来どおり1本です。
 
+Tela v0.5.12 以降では、両方の動画モードで参照素材と開始・終了画像を併用できます。たとえば、73フレームの動画で人物を全編に参照し、もう1枚のポーズをフレーム番号36（0始まり）に固定する場合は、次のように指定します。
+
+```json
+{"request_id":"keyframes-1","mode":"ref2va","prompt":"The dancer turns toward the camera.","frames":73,"first_frame":"opening.png","last_frame":"closing.png","refs":["character.png","pose.png"],"pins":[null,36]}
+```
+
+同じフレームに2枚は固定できません。この例では開始画像が0、終了画像が72を使います。すべての参照画像を自由に使う場合は `pins` を省きます。FaceFix はキーフレームや Viggle Remake と併用できません。
+
 ### AnyFlow 2.0 で4ステップの動画を生成する
 
 Tela v0.5.8 で確認した構成です。Studio では動画のモードを選び、プリセット欄で AnyFlow 2.0 を選択します。`generate_h3` では次の組み合わせを使います。

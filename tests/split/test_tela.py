@@ -80,6 +80,7 @@ class TelaValidationTests(unittest.TestCase):
                 "preset": "fl2va_turbo8",
                 "prompt": "sunlight across wall",
                 "first_frame": "start.png",
+                "refs": ["ref.png"],
                 "width": 832,
                 "height": 480,
                 "frames": 124,
@@ -172,6 +173,27 @@ class TelaValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "video_vae"):
             tela.verify_request_files(edited, models_root=self.models, input_root=self.inputs)
         tela.verify_request_files(plain, models_root=self.models, input_root=self.inputs)
+
+    def test_restricted_http_separates_server_flags_from_video_inputs(self):
+        raw = {"mode": "ref2va", "prompt": "a turn", "gpu_limit": 80, "refs": ["guide.mp4"],
+               "first_frame": "start.png", "refmods": ["char.safetensors"]}
+        with patch.object(tela, "RESTRICTED_HTTP", True):
+            for name in ("char.safetensors", "cast/char.safetensors"):
+                spec = tela.normalize_request({**raw, "refmods": [name]})[0]
+                cmd = tela.build_serve_command(spec)
+                self.assertIn("--allow-local-paths", cmd)
+                self.assertEqual(cmd[cmd.index("--gpu-limit") + 1], "80")
+                payload = tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)
+                self.assertNotIn("gpu_limit", payload)
+                self.assertEqual(payload["first_frame"], str(self.inputs / "start.png"))
+                self.assertEqual(payload["refs"], [str(self.inputs / "guide.mp4")])
+                if "/" in name:
+                    expected = Path(tela.MOUNTS["models"]) / "refmods" / name
+                    self.assertEqual(cmd[cmd.index("--refmod") + 1], f"{expected}:1.0:1")
+                    self.assertNotIn("options", payload)
+                else:
+                    self.assertNotIn("--refmod", cmd)
+                    self.assertEqual(payload["options"], ["refmod=char.safetensors:1.0:1"])
 
     def test_creator_inputs_are_checked_before_queueing(self):
         request = {"mode": "image", "prompt": "edit"}
@@ -296,7 +318,7 @@ class TelaValidationTests(unittest.TestCase):
         for preset in ("viggle_remake_swap", "viggle_remake_edit"):
             with self.subTest(preset=preset):
                 pinned = preset == "viggle_remake_edit"
-                options = {"pins": [12, 190], "keyframe_until": 0} if pinned else {}
+                options = {"first_frame": "start.png", "last_frame": "ref2.jpg", "pins": [None, 190], "keyframe_until": 0} if pinned else {}
                 spec, _, _ = tela.validate_request(
                     {**request, "preset": preset, **options}, models_root=self.models, input_root=self.inputs,
                 )
@@ -310,7 +332,9 @@ class TelaValidationTests(unittest.TestCase):
                 self.assertEqual(payload["audio"], "forced")
                 if pinned:
                     self.assertEqual(cmd[cmd.index("--knots") + 1], "1,0.983607,0.96,0.923077,0.857143,0.705882,0")
-                    self.assertEqual(payload["pins"], "12,190")
+                    self.assertEqual(payload["pins"], "none,190")
+                    self.assertEqual(payload["first_frame"], str(self.inputs / "start.png"))
+                    self.assertEqual(payload["last_frame"], str(self.inputs / "ref2.jpg"))
                     self.assertEqual(payload["keyframe_until"], 0)
                 else:
                     self.assertNotIn("--knots", cmd)  # Inherit the native swap schedule.
@@ -380,7 +404,10 @@ class TelaValidationTests(unittest.TestCase):
     def test_remake_validates_guide_images_and_keyframes(self):
         request = {"mode": "ref2va", "preset": "viggle_remake_swap", "prompt": "ok",
                    "refs": ["guide.mp4", "ref.png"], "frames": 73}
-        for invalid in ({"refs": ["ref.png"]}, {"refs": ["guide.mp4", "voice.wav"]}, {"first_frame": "start.png"},
+        for invalid in ({"refs": ["ref.png"]}, {"refs": ["guide.mp4", "voice.wav"]},
+                        {"first_frame": "start.png", "pins": [0]}, {"last_frame": "ref.png", "pins": [72]},
+                        {"refs": ["guide.mp4", "ref.png", "ref2.jpg"], "pins": [12, 12]}, {"pins": [None]},
+                        {"facefix": True, "canvas": "guide.mp4", "mask": "ref.png"},
                         {"pins": [0, 12]}, {"pins": [-1]}, {"pins": [73]}, {"pins": [True]},
                         {"keyframe_until": 1.1}, {"pins": [0], "window_frames": 39}):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -392,7 +419,8 @@ class TelaValidationTests(unittest.TestCase):
             {"mode": "fl2va", "prompt": "ok", "checkpoint": "../escape.safetensors"},
             {"mode": "fl2va", "prompt": "ok", "first_frame": "/etc/passwd"},
             {"mode": "fl2va", "prompt": "ok", "first_frame": "missing.png"},
-            {"mode": "fl2va", "prompt": "ok", "first_frame": "start.png", "refs": ["ref.png"]},
+            {"mode": "image", "prompt": "ok", "first_frame": "start.png"},
+            {"mode": "fl2va", "prompt": "ok", "dwd_adapter": "pi_h3_dwd_adapter.safetensors", "cfg": 2},
             {"mode": "fl2va", "prompt": "ok", "checkpoint": "minimax-h3-fl2va-nvfp4.safetensors", "gpu": "L40S"},
             {"mode": "fl2va", "prompt": "ok", "quant": {"dit": "nvfp4"}, "gpu": "L40S"},
             {"mode": "image", "prompt": "ok", "audio": "generate"},
@@ -844,9 +872,10 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
             commands = SimpleNamespace(get=remote_mock("run"), get_many=remote_mock([]))
 
             def fake_http(url, payload=None, timeout=60.0):
-                out_path = Path(payload["out"])
-                out_path.write_bytes(b"png")
-                return {"ok": True, "out": str(out_path)}
+                self.assertTrue(url.endswith("/v1/images/generations"))
+                self.assertNotIn("out", payload)
+                self.assertEqual(payload["output_format"], "png")
+                return {"data": [{"b64_json": "cG5n"}], "size": "512x320"}
 
             fake_server = tela.TelaServer()
             fake_server.process = SimpleNamespace(poll=lambda: None)
@@ -873,6 +902,7 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(tela, "JOBS", jobs_dir),
                 patch.object(tela, "STATE", state_dir),
                 patch.object(tela, "server", fake_server),
+                patch.object(tela, "RESTRICTED_HTTP", True),
                 patch.object(tela, "_http_json", side_effect=fake_http),
             ):
                 result = await tela.run_tela_worker(spec, events, commands, vols, device="RTX-PRO-6000")
