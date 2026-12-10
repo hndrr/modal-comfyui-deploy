@@ -14,11 +14,14 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
+
+from modal.exception import ResourceExhaustedError
 
 from asset_manager import (
     ALLOWED_VOLUMES,
@@ -103,7 +106,8 @@ THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
 EmitFn = Callable[[dict[str, Any]], None]
 
-# volume:path -> (monotonic expires, entries)
+# volume:path -> (start of the server-side listing, entries)
+_list_lock = threading.Lock()
 _list_cache: dict[str, tuple[float, list[AssetEntry]]] = {}
 _thumb_lock = threading.Lock()
 _thumb_inflight: dict[str, threading.Event] = {}
@@ -111,8 +115,6 @@ _cache_lock = threading.RLock()
 
 
 def _now() -> float:
-    import time
-
     return time.monotonic()
 
 
@@ -155,29 +157,31 @@ def _sort_entries(entries: list[AssetEntry], sort_mode: str) -> list[AssetEntry]
     return sorted(sorted_entries, key=lambda item: not item.is_directory)
 
 
-def _load_entries(volume: str, path: str, *, refresh: bool = False) -> list[AssetEntry]:
+def _load_entries(volume: str, path: str, *, since: float | None = None) -> list[AssetEntry]:
     key = f"{volume}:{path}"
-    if not refresh:
+    oldest = _now() - LIST_CACHE_TTL_SEC if since is None else since
+    with _list_lock:
         cached = _list_cache.get(key)
-        if cached and cached[0] > _now():
-            return list(cached[1])
-    elif key in _list_cache:
-        del _list_cache[key]
-    entries = MANAGER.list_assets(volume, path)
-    # Store a shallow copy so later in-place filtering never mutates the cache.
-    _list_cache[key] = (_now() + LIST_CACHE_TTL_SEC, list(entries))
-    return list(entries)
+        if cached and cached[0] >= oldest:
+            return cached[1]
+        for attempt in range(5):
+            started = _now()
+            try:
+                entries = MANAGER.list_assets(volume, path)
+                break
+            except ResourceExhaustedError:
+                if attempt == 4:
+                    raise
+                time.sleep(2 ** attempt)
+        _list_cache[key] = (started, entries)
+        return entries
 
 
 def _invalidate_list_cache(volume: str | None = None) -> None:
-    if volume is None:
-        _list_cache.clear()
-        return
-    prefix = f"{volume}:"
-    for key in list(_list_cache):
-        # Match "comfy-inputs:" (root) and "comfy-inputs:subdir/..."
-        if key == volume or key.startswith(prefix):
-            del _list_cache[key]
+    with _list_lock:
+        for key in list(_list_cache):
+            if volume is None or key.startswith(f"{volume}:"):
+                del _list_cache[key]
 
 
 def _entry_digest(entry: AssetEntry, *, kind: str) -> str:
@@ -507,12 +511,17 @@ def _ensure_thumbnail(entry: AssetEntry) -> dict[str, Any]:
         event.set()
 
 
-def _entry_from_params(params: dict[str, Any]) -> AssetEntry:
+def _entry_from_params(params: dict[str, Any], since: float | None = None) -> AssetEntry:
     volume = params["volume"]
     path = normalize_volume_path(params["path"], allow_root=False)
     # Query metadata is only a display hint and may be stale or forged. Resolve
     # the current server-side entry before deriving cache keys or MIME types.
-    return MANAGER._find_entry(volume, path)  # noqa: SLF001
+    # Only requests already waiting when the directory was read can share it.
+    parent = path.rpartition("/")[0]
+    for entry in _load_entries(volume, parent, since=_now() if since is None else since):
+        if entry.path == path:
+            return entry
+    raise FileNotFoundError(f"Asset does not exist: {volume}:{path}")
 
 
 def handle(request: dict[str, Any]) -> dict[str, Any]:
@@ -528,7 +537,7 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"Unsupported volume: {volume}")
             path = normalize_volume_path(params.get("path", ""), allow_root=True)
             refresh = bool(params.get("refresh", False))
-            entries = _load_entries(volume, path, refresh=refresh)
+            entries = _load_entries(volume, path, since=_now() if refresh else None)
             query = str(params.get("search", "")).strip().casefold()
             if query:
                 entries = [e for e in entries if query in e.name.casefold()]
@@ -561,7 +570,7 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                 "entries": [_record(e) for e in page_entries],
             }
         elif method == "materialize":
-            entry = _entry_from_params(params)
+            entry = _entry_from_params(params, request.get("received_at"))
             if entry.is_directory:
                 raise IsADirectoryError("Directories cannot be downloaded.")
             want_thumb = bool(params.get("image_only") or params.get("thumbnail"))
@@ -933,6 +942,7 @@ def main() -> None:
                     {"id": None, "ok": False, "error": "Request must be a JSON object"}
                 )
                 continue
+            request["received_at"] = _now()
             if _is_high_priority(request):
                 high_q.put(request)
             else:

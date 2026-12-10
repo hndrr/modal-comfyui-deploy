@@ -296,7 +296,7 @@ class MaterializeEntryValidationTests(unittest.TestCase):
             media_type="image",
         )
         manager = mock.Mock()
-        manager._find_entry.return_value = current
+        manager.list_assets.return_value = [current]
 
         with mock.patch.object(asset_rpc, "MANAGER", manager):
             result = asset_rpc._entry_from_params(
@@ -311,11 +311,26 @@ class MaterializeEntryValidationTests(unittest.TestCase):
             )
 
         self.assertIs(result, current)
-        manager._find_entry.assert_called_once_with("comfy-inputs", "asset.png")
+        manager.list_assets.assert_called_once_with("comfy-inputs", "")
+
+    def test_queued_previews_share_only_a_fresh_listing(self) -> None:
+        entry = AssetEntry("comfy-inputs", "dir/a.png", "a.png", "file", 10,
+                           datetime(2026, 8, 5, tzinfo=UTC), "image")
+        params = {"volume": entry.volume, "path": entry.path}
+        with (
+            mock.patch.dict(asset_rpc._list_cache, clear=True),
+            mock.patch.object(asset_rpc.MANAGER, "list_assets", side_effect=[[entry], []]) as listing,
+            mock.patch.object(asset_rpc, "_now", side_effect=[10.0, 20.0]),
+        ):
+            self.assertEqual(asset_rpc._entry_from_params(params, since=8.0), entry)
+            self.assertEqual(asset_rpc._entry_from_params(params, since=9.0), entry)
+            with self.assertRaises(FileNotFoundError):
+                asset_rpc._entry_from_params(params, since=11.0)
+        self.assertEqual(listing.call_args_list, [mock.call("comfy-inputs", "dir")] * 2)
 
     def test_deleted_asset_never_reaches_cached_materialization(self) -> None:
         manager = mock.Mock()
-        manager._find_entry.side_effect = FileNotFoundError("asset does not exist")
+        manager.list_assets.return_value = []
 
         with (
             mock.patch.object(asset_rpc, "MANAGER", manager),

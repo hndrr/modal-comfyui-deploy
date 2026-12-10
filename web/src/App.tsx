@@ -284,6 +284,7 @@ export default function App() {
 
   // Reload when the visible view changes (volume tab, folder, search, sort, page).
   useEffect(() => {
+    setData(null);
     void load();
   }, [volume, path, search, sort, page, load]);
 
@@ -349,92 +350,6 @@ export default function App() {
       (a, b) => Number(b.is_directory) - Number(a.is_directory),
     );
   }, [data, volume]);
-
-  // Warm thumb cache for the current page — low concurrency so a user click's
-  // sidebar preview (full content) can jump the queue on the server and in the
-  // browser connection pool.
-  const focusedPath = focused?.path ?? null;
-  useEffect(() => {
-    const media = displayGallery.filter(
-      (entry) =>
-        (entry.media_type === "image" || entry.media_type === "video") &&
-        entry.path !== focusedPath,
-    );
-    if (!media.length) return;
-
-    let cancelled = false;
-    const controllers: AbortController[] = [];
-    const concurrency = 2;
-
-    async function run() {
-      // Let the click's content request leave the browser first.
-      await new Promise((resolve) => window.setTimeout(resolve, 80));
-      if (cancelled) return;
-
-      let next = 0;
-      async function worker() {
-        while (!cancelled) {
-          const index = next;
-          next += 1;
-          const entry = media[index];
-          if (!entry) return;
-          const url = thumbnailUrl(entry.volume, entry.path, {
-            name: entry.name,
-            size: entry.size,
-            modified_at: entry.modified_at,
-            media_type: entry.media_type,
-          });
-          const controller = new AbortController();
-          controllers.push(controller);
-          try {
-            await fetch(url, {
-              signal: controller.signal,
-              cache: "force-cache",
-              // Chromium: deprioritize vs sidebar preview fetch.
-              priority: "low",
-              headers: { Accept: "image/*" },
-            } as RequestInit);
-          } catch {
-            /* best-effort prefetch */
-          }
-        }
-      }
-
-      await Promise.all(
-        Array.from({ length: concurrency }, () => worker()),
-      );
-    }
-
-    void run();
-    return () => {
-      cancelled = true;
-      for (const controller of controllers) controller.abort();
-    };
-  }, [displayGallery, focusedPath]);
-
-  // Kick full-content load for the sidebar as soon as selection changes so it
-  // doesn't wait on <img>/<video> element scheduling behind gallery thumbs.
-  useEffect(() => {
-    if (!focused || focused.is_directory) return;
-    if (
-      focused.media_type !== "image" &&
-      focused.media_type !== "video" &&
-      focused.media_type !== "audio"
-    ) {
-      return;
-    }
-    const url = contentUrl(focused.volume, focused.path, false, focused);
-    const controller = new AbortController();
-    void fetch(url, {
-      signal: controller.signal,
-      // Chromium: prefer this over thumbnail traffic.
-      priority: "high",
-      cache: "force-cache",
-    } as RequestInit).catch(() => {
-      /* element src will retry */
-    });
-    return () => controller.abort();
-  }, [focused]);
 
   const pageEntries = useMemo(
     () => [...displayGallery, ...displayTable],
@@ -1834,7 +1749,7 @@ export default function App() {
                               controls
                               playsInline
                               autoPlay={false}
-                              preload="auto"
+                              preload="metadata"
                               src={contentUrl(
                                 focused.volume,
                                 focused.path,
@@ -1850,7 +1765,7 @@ export default function App() {
                         <audio
                           key={focused.path}
                           controls
-                          preload="auto"
+                          preload="metadata"
                           src={contentUrl(focused.volume, focused.path, false, focused)}
                           className="w-full"
                         />
