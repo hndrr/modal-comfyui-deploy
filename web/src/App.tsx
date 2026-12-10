@@ -113,6 +113,11 @@ type ViewParams = {
   page: number;
 };
 
+function sameView(a: ViewParams, b: ViewParams): boolean {
+  return a.volume === b.volume && a.path === b.path && a.search === b.search &&
+    a.sort === b.sort && a.page === b.page;
+}
+
 /** Volume-scoped key so Inputs suppressions never hide Outputs paths. */
 function suppressKey(volume: string, path: string): string {
   return `${volume}\0${path}`;
@@ -135,6 +140,7 @@ export default function App() {
   const [pageInput, setPageInput] = useState("1");
   const [data, setData] = useState<AssetListResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initialLoad, setInitialLoad] = useState(true);
   const [loadStartedAt, setLoadStartedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +172,7 @@ export default function App() {
     doneLabel?: string;
   } | null>(null);
   const requestId = useRef(0);
+  const serverAdjustedView = useRef<ViewParams | null>(null);
   /** Latest non-quiet list request — used so quiet refresh can't leave loading stuck. */
   const loadingRequestId = useRef(0);
   const lastRangeAnchor = useRef<string | null>(null);
@@ -245,29 +252,18 @@ export default function App() {
         if (id !== requestId.current) return;
         const current = viewRef.current;
         // User switched volume/folder/page while this request was in flight.
-        if (
-          current.volume !== view.volume ||
-          current.path !== view.path ||
-          current.search !== view.search ||
-          current.sort !== view.sort ||
-          current.page !== view.page
-        ) {
+        if (!sameView(current, view)) {
           return;
         }
         applyListResult(result);
         if (result.page !== view.page) {
+          serverAdjustedView.current = { ...view, page: result.page };
           setPage(result.page);
         }
       } catch (err) {
         if (id !== requestId.current) return;
         const current = viewRef.current;
-        if (
-          current.volume !== view.volume ||
-          current.path !== view.path ||
-          current.search !== view.search ||
-          current.sort !== view.sort ||
-          current.page !== view.page
-        ) {
+        if (!sameView(current, view)) {
           return;
         }
         setError(err instanceof Error ? err.message : String(err));
@@ -276,6 +272,7 @@ export default function App() {
         // Quiet (background) loads must not leave a superseded non-quiet load stuck.
         if (!options.quiet && loadingRequestId.current === id) {
           setLoading(false);
+          setInitialLoad(false);
         }
       }
     },
@@ -284,6 +281,11 @@ export default function App() {
 
   // Reload when the visible view changes (volume tab, folder, search, sort, page).
   useEffect(() => {
+    // When the server clamps an empty last page, its response already contains
+    // the entries for the corrected page.
+    const adjusted = serverAdjustedView.current;
+    serverAdjustedView.current = null;
+    if (adjusted && sameView(adjusted, viewRef.current)) return;
     setData(null);
     void load();
   }, [volume, path, search, sort, page, load]);
@@ -295,7 +297,7 @@ export default function App() {
   }, [loading, busy]);
 
   const elapsedSec = Math.max(0, Math.round((now - loadStartedAt) / 1000));
-  const showBootOverlay = loading && !data && !error;
+  const showBootOverlay = initialLoad && loading && !data && !error;
 
   useEffect(() => {
     setUploadDest(path);

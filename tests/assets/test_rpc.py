@@ -284,6 +284,61 @@ class VideoPosterExtractionTests(unittest.TestCase):
         self.assertEqual(file_a, file_b)
 
 
+class DirectoryListingTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(asset_rpc._list_cache, clear=True))
+        self.listing = self.enterContext(mock.patch.object(asset_rpc.MANAGER, "list_assets"))
+        self.sleep = self.enterContext(mock.patch.object(asset_rpc.time, "sleep"))
+        self.limited = asset_rpc.ResourceExhaustedError("listing quota reached")
+
+    def test_retries_share_the_successful_attempt_with_queued_previews(self):
+        entries = []
+        self.listing.side_effect = [self.limited, self.limited, entries]
+        with mock.patch.object(asset_rpc, "_now", side_effect=[10.0, 20.0, 30.0]):
+            self.assertIs(asset_rpc._load_entries("comfy-inputs", "", since=9), entries)
+            self.assertIs(asset_rpc._load_entries("comfy-inputs", "", since=29), entries)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(1), mock.call(2)])
+        self.assertEqual(self.listing.call_count, 3)
+
+    def test_exhaustion_is_shared_by_waiters_but_a_new_request_can_recover(self):
+        self.listing.side_effect = self.limited
+        with mock.patch.object(asset_rpc, "_now", return_value=20.0):
+            for queued_at in (10.0, 19.0):
+                with self.assertRaisesRegex(asset_rpc.ResourceExhaustedError, "listing quota reached"):
+                    asset_rpc._load_entries("comfy-inputs", "", since=queued_at)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(n) for n in (1, 2, 4, 8)])
+        self.assertEqual(self.listing.call_count, 5)
+        self.assertIsNone(asset_rpc._list_cache["comfy-inputs:"].snapshot)
+        self.listing.side_effect = None
+        self.listing.return_value = []
+        self.assertEqual(asset_rpc._load_entries("comfy-inputs", "", since=21), [])
+        self.assertEqual(self.listing.call_count, 6)
+
+    def test_backoff_allows_other_listings_and_invalidation(self):
+        waiting = threading.Event()
+        resume = threading.Event()
+        old, fresh = [], []
+        self.listing.side_effect = [self.limited, [], fresh, old]
+
+        def pause(_delay):
+            waiting.set()
+            self.assertTrue(resume.wait(5))
+
+        self.sleep.side_effect = pause
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            original = pool.submit(asset_rpc._load_entries, "comfy-inputs", "")
+            try:
+                self.assertTrue(waiting.wait(2))
+                self.assertEqual(pool.submit(asset_rpc._load_entries, "comfy-outputs", "").result(2), [])
+                pool.submit(asset_rpc._invalidate_list_cache, "comfy-inputs").result(2)
+                self.assertIs(pool.submit(asset_rpc._load_entries, "comfy-inputs", "").result(2), fresh)
+            finally:
+                resume.set()
+            self.assertIs(original.result(2), old)
+        self.assertIs(asset_rpc._load_entries("comfy-inputs", ""), fresh)
+        self.assertEqual(self.listing.call_count, 4)
+
+
 class MaterializeEntryValidationTests(unittest.TestCase):
     def test_current_server_entry_replaces_supplied_metadata(self) -> None:
         current = AssetEntry(

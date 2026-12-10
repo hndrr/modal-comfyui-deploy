@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
@@ -106,9 +106,16 @@ THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
 EmitFn = Callable[[dict[str, Any]], None]
 
-# volume:path -> (start of the server-side listing, entries)
+@dataclass
+class _DirectoryListing:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    snapshot: tuple[float, list[AssetEntry]] | None = None
+    # Requests already queued when retries ran out share the same failure.
+    rate_limit: tuple[float, str] | None = None
+
+
 _list_lock = threading.Lock()
-_list_cache: dict[str, tuple[float, list[AssetEntry]]] = {}
+_list_cache: dict[str, _DirectoryListing] = {}
 _thumb_lock = threading.Lock()
 _thumb_inflight: dict[str, threading.Event] = {}
 _cache_lock = threading.RLock()
@@ -159,21 +166,40 @@ def _sort_entries(entries: list[AssetEntry], sort_mode: str) -> list[AssetEntry]
 
 def _load_entries(volume: str, path: str, *, since: float | None = None) -> list[AssetEntry]:
     key = f"{volume}:{path}"
-    oldest = _now() - LIST_CACHE_TTL_SEC if since is None else since
+    requested_at = _now() if since is None else since
     with _list_lock:
-        cached = _list_cache.get(key)
+        directory = _list_cache.get(key)
+        if directory is None:
+            directory = _DirectoryListing()
+            _list_cache[key] = directory
+
+    # Invalidation detaches this object. An older read can finish, but cannot
+    # publish its snapshot into the replacement directory's cache.
+    with directory.lock:
+        oldest = _now() - LIST_CACHE_TTL_SEC if since is None else since
+        cached = directory.snapshot
         if cached and cached[0] >= oldest:
             return cached[1]
+        if directory.rate_limit and requested_at <= directory.rate_limit[0]:
+            raise ResourceExhaustedError(directory.rate_limit[1])
         for attempt in range(5):
             started = _now()
             try:
                 entries = MANAGER.list_assets(volume, path)
                 break
-            except ResourceExhaustedError:
+            except ResourceExhaustedError as error:
                 if attempt == 4:
+                    directory.rate_limit = (_now(), str(error))
                     raise
                 time.sleep(2 ** attempt)
-        _list_cache[key] = (started, entries)
+            except Exception:
+                # Do not retain empty directory records for invalid paths.
+                with _list_lock:
+                    if _list_cache.get(key) is directory:
+                        del _list_cache[key]
+                raise
+        directory.snapshot = (started, entries)
+        directory.rate_limit = None
         return entries
 
 
