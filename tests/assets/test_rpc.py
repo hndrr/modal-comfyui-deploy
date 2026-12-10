@@ -284,6 +284,89 @@ class VideoPosterExtractionTests(unittest.TestCase):
         self.assertEqual(file_a, file_b)
 
 
+class DirectoryListingTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(asset_rpc._list_cache, clear=True))
+        self.listing = self.enterContext(mock.patch.object(asset_rpc.MANAGER, "list_assets"))
+        self.sleep = self.enterContext(mock.patch.object(asset_rpc.time, "sleep"))
+        self.limited = asset_rpc.ResourceExhaustedError("listing quota reached")
+
+    def test_retries_share_the_successful_attempt_with_queued_previews(self):
+        entries = []
+        self.listing.side_effect = [self.limited, self.limited, entries]
+        with mock.patch.object(asset_rpc, "_now", side_effect=[10.0, 20.0, 30.0]):
+            self.assertIs(asset_rpc._load_entries("comfy-inputs", "", since=9), entries)
+            self.assertIs(asset_rpc._load_entries("comfy-inputs", "", since=29), entries)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(1), mock.call(2)])
+        self.assertEqual(self.listing.call_count, 3)
+
+    def test_exhaustion_is_shared_by_waiters_but_a_new_request_can_recover(self):
+        self.listing.side_effect = self.limited
+        with mock.patch.object(asset_rpc, "_now", return_value=20.0):
+            for queued_at in (10.0, 19.0):
+                with self.assertRaisesRegex(asset_rpc.ResourceExhaustedError, "listing quota reached"):
+                    asset_rpc._load_entries("comfy-inputs", "", since=queued_at)
+        self.assertEqual(self.sleep.call_args_list, [mock.call(n) for n in (1, 2, 4, 8)])
+        self.assertEqual(self.listing.call_count, 5)
+        self.assertIsNone(asset_rpc._list_cache["comfy-inputs:"].snapshot)
+        self.listing.side_effect = None
+        self.listing.return_value = []
+        self.assertEqual(asset_rpc._load_entries("comfy-inputs", "", since=21), [])
+        self.assertEqual(self.listing.call_count, 6)
+
+    def test_backoff_allows_other_listings_and_invalidation(self):
+        waiting = threading.Event()
+        resume = threading.Event()
+        old, fresh = [], []
+        self.listing.side_effect = [self.limited, [], fresh, old]
+
+        def pause(_delay):
+            waiting.set()
+            self.assertTrue(resume.wait(5))
+
+        self.sleep.side_effect = pause
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            original = pool.submit(asset_rpc._load_entries, "comfy-inputs", "")
+            try:
+                self.assertTrue(waiting.wait(2))
+                self.assertEqual(pool.submit(asset_rpc._load_entries, "comfy-outputs", "").result(2), [])
+                pool.submit(asset_rpc._invalidate_list_cache, "comfy-inputs").result(2)
+                self.assertIs(pool.submit(asset_rpc._load_entries, "comfy-inputs", "").result(2), fresh)
+            finally:
+                resume.set()
+            self.assertIs(original.result(2), old)
+        self.assertIs(asset_rpc._load_entries("comfy-inputs", ""), fresh)
+        self.assertEqual(self.listing.call_count, 4)
+
+    def test_backoff_runs_outside_the_lock_and_queued_requests_share_it(self):
+        waiting = threading.Event()
+        resume = threading.Event()
+        cached, fresh = [], []
+        self.listing.side_effect = [cached, self.limited, fresh]
+
+        def pause(_delay):
+            waiting.set()
+            self.assertTrue(resume.wait(5))
+
+        self.sleep.side_effect = pause
+        self.assertIs(asset_rpc._load_entries("comfy-inputs", ""), cached)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            refresh = pool.submit(
+                asset_rpc._load_entries, "comfy-inputs", "", since=asset_rpc._now() + 1
+            )
+            try:
+                self.assertTrue(waiting.wait(2))
+                queued = pool.submit(
+                    asset_rpc._load_entries, "comfy-inputs", "", since=asset_rpc._now()
+                )
+                self.assertIs(pool.submit(asset_rpc._load_entries, "comfy-inputs", "").result(2), cached)
+            finally:
+                resume.set()
+            self.assertIs(refresh.result(2), fresh)
+            self.assertIs(queued.result(2), fresh)
+        self.assertEqual(self.listing.call_count, 3)
+
+
 class MaterializeEntryValidationTests(unittest.TestCase):
     def test_current_server_entry_replaces_supplied_metadata(self) -> None:
         current = AssetEntry(
@@ -296,7 +379,7 @@ class MaterializeEntryValidationTests(unittest.TestCase):
             media_type="image",
         )
         manager = mock.Mock()
-        manager._find_entry.return_value = current
+        manager.list_assets.return_value = [current]
 
         with mock.patch.object(asset_rpc, "MANAGER", manager):
             result = asset_rpc._entry_from_params(
@@ -311,11 +394,26 @@ class MaterializeEntryValidationTests(unittest.TestCase):
             )
 
         self.assertIs(result, current)
-        manager._find_entry.assert_called_once_with("comfy-inputs", "asset.png")
+        manager.list_assets.assert_called_once_with("comfy-inputs", "")
+
+    def test_queued_previews_share_only_a_fresh_listing(self) -> None:
+        entry = AssetEntry("comfy-inputs", "dir/a.png", "a.png", "file", 10,
+                           datetime(2026, 8, 5, tzinfo=UTC), "image")
+        params = {"volume": entry.volume, "path": entry.path}
+        with (
+            mock.patch.dict(asset_rpc._list_cache, clear=True),
+            mock.patch.object(asset_rpc.MANAGER, "list_assets", side_effect=[[entry], []]) as listing,
+            mock.patch.object(asset_rpc, "_now", side_effect=[10.0, 20.0]),
+        ):
+            self.assertEqual(asset_rpc._entry_from_params(params, since=8.0), entry)
+            self.assertEqual(asset_rpc._entry_from_params(params, since=9.0), entry)
+            with self.assertRaises(FileNotFoundError):
+                asset_rpc._entry_from_params(params, since=11.0)
+        self.assertEqual(listing.call_args_list, [mock.call("comfy-inputs", "dir")] * 2)
 
     def test_deleted_asset_never_reaches_cached_materialization(self) -> None:
         manager = mock.Mock()
-        manager._find_entry.side_effect = FileNotFoundError("asset does not exist")
+        manager.list_assets.return_value = []
 
         with (
             mock.patch.object(asset_rpc, "MANAGER", manager),
