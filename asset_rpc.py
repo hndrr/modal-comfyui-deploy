@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import shutil
@@ -101,6 +102,8 @@ WORKSPACE = Path(tempfile.mkdtemp(prefix="comfy-asset-rpc-"))
 CACHE_ROOT = _default_cache_root()
 CACHE_DIR = CACHE_ROOT / "files"
 THUMB_DIR = CACHE_ROOT / "thumbs"
+_saved_root = os.getenv("COMFY_ASSET_SAVED_THUMBS")
+SAVED_THUMBS = Path(_saved_root) if _saved_root else None
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -119,7 +122,10 @@ class _DirectoryListing:
 _list_lock = threading.Lock()
 _list_cache: dict[str, _DirectoryListing] = {}
 _thumb_lock = threading.Lock()
-_thumb_inflight: dict[str, threading.Event] = {}
+_thumb_inflight: dict[Path, threading.Event] = {}
+# An upload can replace a file with the same size within one Modal mtime tick.
+_local_revision: dict[PurePosixPath, int] = {}
+_process_revision = time.monotonic_ns()
 _cache_lock = threading.RLock()
 
 
@@ -232,18 +238,62 @@ def _entry_digest(entry: AssetEntry, *, kind: str) -> str:
         f"{entry.modified_at.isoformat()}:{entry.size}:{THUMB_MAX_EDGE}"
     )
     if kind == "thumb":
-        payload += f":{THUMB_GEN_VERSION}"
+        payload += f":{THUMB_GEN_VERSION}:{THUMB_JPEG_QUALITY}"
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _entry_revision(entry: AssetEntry) -> int:
+    if SAVED_THUMBS is None:
+        return 0
+    key = PurePosixPath(entry.volume, entry.path)
+    return max(_local_revision.get(path, _process_revision) for path in (key, *key.parents))
 
 
 def _cached_path(entry: AssetEntry) -> Path:
     digest = _entry_digest(entry, kind="file")
-    return CACHE_DIR / f"{digest}{PurePosixPath(entry.path).suffix}"
+    revision = _entry_revision(entry)
+    prefix = f"{revision}-" if revision else ""
+    return CACHE_DIR / f"{prefix}{digest}{PurePosixPath(entry.path).suffix}"
 
 
-def _thumb_path(entry: AssetEntry) -> Path:
-    digest = _entry_digest(entry, kind="thumb")
-    return THUMB_DIR / f"{digest}.jpg"
+def _saved_node(volume: str, path: str) -> Path:
+    assert SAVED_THUMBS is not None
+    node = SAVED_THUMBS / volume
+    # Separate source names from internal JPEG filenames, even for nested folders.
+    for part in PurePosixPath(path).parts:
+        node = node / "children" / part
+    return node
+
+
+def _discard_saved_thumbnails(volume: str, paths: list[str]) -> None:
+    if SAVED_THUMBS is None:
+        return
+    for path in paths:
+        with _thumb_lock:
+            path = normalize_volume_path(path, allow_root=False)
+            _local_revision[PurePosixPath(volume, path)] = time.monotonic_ns()
+            node = _saved_node(volume, path)
+            try:
+                shutil.rmtree(node)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.warning("Could not remove saved thumbnail directory %s", node, exc_info=True)
+
+
+def _prune_missing_thumbnails(volume: str, path: str, entries: list[AssetEntry]) -> None:
+    children = _saved_node(volume, path) / "children"
+    try:
+        names = {entry.name for entry in entries}
+        missing = [str(PurePosixPath(path, child.name)) for child in children.iterdir()
+                   if child.name not in names]
+        listing = _list_cache.get(f"{volume}:{path}")
+        if listing and listing.snapshot and listing.snapshot[1] is entries:
+            _discard_saved_thumbnails(volume, missing)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logging.warning("Could not reconcile saved thumbnails for %s", children, exc_info=True)
 
 
 def _atomic_replace(tmp: Path, destination: Path) -> None:
@@ -343,6 +393,10 @@ def _materialize_for_stream(entry: AssetEntry, *, thumbnail: bool) -> dict[str, 
         if not Path(payload["path"]).is_file():
             payload = producer(entry)
         leased = _lease_materialized(payload)
+        if thumbnail and SAVED_THUMBS is not None:
+            # A placeholder and a later real poster can share source metadata.
+            with open(leased["path"], "rb") as jpeg:
+                leased["etag"] = hashlib.file_digest(jpeg, "sha256").hexdigest()
         # The lease now owns a hard-link/copy, so eviction can safely unlink the
         # durable cache entry even when this is an oversized single asset.
         _evict_cache_if_needed()
@@ -506,21 +560,26 @@ def _thumb_payload(entry: AssetEntry, dest: Path, etag: str) -> dict[str, Any]:
 
 
 def _ensure_thumbnail(entry: AssetEntry) -> dict[str, Any]:
-    """Return a resized JPEG thumb path, using a durable on-disk cache."""
+    """Reuse a saved JPEG before reading the original image or video."""
     if entry.media_type not in {"image", "video"}:
         raise ValueError("Thumbnails are only available for images and videos.")
 
-    dest = _thumb_path(entry)
     etag = _entry_digest(entry, kind="thumb")
-    if dest.exists() and dest.stat().st_size > 0:
-        return _thumb_payload(entry, dest, etag)
+    saved = _saved_node(entry.volume, entry.path) / f"{etag}.jpg" if SAVED_THUMBS else None
 
     # Single-flight per cache key so a grid of identical URLs doesn't stampede Modal.
     with _thumb_lock:
-        event = _thumb_inflight.get(etag)
+        revision = _entry_revision(entry)
+        prefix = f"{revision}-" if revision else ""
+        dest = THUMB_DIR / f"{prefix}{etag}.jpg"
+        if dest.is_file() and dest.stat().st_size:
+            return _thumb_payload(entry, dest, etag)
+        if saved is not None and saved.is_file() and saved.stat().st_size:
+            return _thumb_payload(entry, saved, etag)
+        event = _thumb_inflight.get(dest)
         if event is None:
             event = threading.Event()
-            _thumb_inflight[etag] = event
+            _thumb_inflight[dest] = event
             leader = True
         else:
             leader = False
@@ -532,24 +591,34 @@ def _ensure_thumbnail(entry: AssetEntry) -> dict[str, Any]:
         raise RuntimeError(f"Thumbnail generation failed for {entry.path}")
 
     try:
-        if not (dest.exists() and dest.stat().st_size > 0):
-            if entry.media_type == "image":
-                original = Path(_materialize(entry)["path"])
-                _resize_image_to_jpeg(original, dest)
-            else:
-                # Videos: only download full file when ffmpeg can make a poster.
-                # Without ffmpeg, use a cheap solid poster so the grid never
-                # materializes every mp4 just for a card.
-                if shutil.which("ffmpeg"):
-                    original = Path(_materialize(entry)["path"])
-                    if not _extract_video_poster(original, dest):
-                        _write_placeholder_jpeg(dest, color=(24, 24, 27))
-                else:
-                    _write_placeholder_jpeg(dest, color=(24, 24, 27))
+        if entry.media_type == "image":
+            original = Path(_materialize(entry)["path"])
+            _resize_image_to_jpeg(original, dest)
+        elif not shutil.which("ffmpeg") or not _extract_video_poster(
+            Path(_materialize(entry)["path"]), dest
+        ):
+            _write_placeholder_jpeg(dest, color=(24, 24, 27))
+            return _thumb_payload(entry, dest, etag)
+
+        if saved is not None:
+            with _thumb_lock:
+                # A GUI mutation may have removed this asset during frame extraction.
+                if revision == _entry_revision(entry):
+                    try:
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        with tempfile.TemporaryDirectory(dir=saved.parent) as staging:
+                            tmp = Path(staging) / "thumb.jpg"
+                            shutil.copyfile(dest, tmp)
+                            tmp.replace(saved)
+                        for old in saved.parent.glob("*.jpg"):
+                            if old != saved:
+                                old.unlink(missing_ok=True)
+                    except OSError:
+                        logging.warning("Could not save thumbnail for %s", entry.path, exc_info=True)
         return _thumb_payload(entry, dest, etag)
     finally:
         with _thumb_lock:
-            _thumb_inflight.pop(etag, None)
+            _thumb_inflight.pop(dest, None)
         event.set()
 
 
@@ -580,6 +649,8 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
             path = normalize_volume_path(params.get("path", ""), allow_root=True)
             refresh = bool(params.get("refresh", False))
             entries = _load_entries(volume, path, since=_now() if refresh else None)
+            if SAVED_THUMBS is not None:
+                _prune_missing_thumbnails(volume, path, entries)
             query = str(params.get("search", "")).strip().casefold()
             if query:
                 entries = [e for e in entries if query in e.name.casefold()]
@@ -625,6 +696,7 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params.get("files") or [],
                     bool(params.get("overwrite", False)),
                 )
+                _discard_saved_thumbnails(params["volume"], paths)
             _invalidate_list_cache(params["volume"])
             result = {
                 "message": "アップロード完了: " + ", ".join(paths),
@@ -639,6 +711,8 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params["destination_path"],
                     bool(params.get("overwrite", False)),
                 )
+                _discard_saved_thumbnails(params["source_volume"], [params["source_path"]])
+                _discard_saved_thumbnails(params["destination_volume"], [moved])
             _invalidate_list_cache(params["source_volume"])
             _invalidate_list_cache(params["destination_volume"])
             result = {
@@ -664,6 +738,7 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params["path"],
                     recursive=bool(params.get("recursive", False)),
                 )
+                _discard_saved_thumbnails(params["volume"], [params["path"]])
             _invalidate_list_cache(params["volume"])
             result = {
                 "message": f"削除完了: {params['volume']}:{params['path']}",
@@ -794,6 +869,7 @@ def handle_delete_many(
                         failed.append({"path": path_value, "error": error or "unknown"})
                 _emit_progress()
 
+        _discard_saved_thumbnails(volume, deleted)
         _invalidate_list_cache(volume)
         msg = f"削除完了: {len(deleted)}件"
         if failed:

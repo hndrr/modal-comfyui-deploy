@@ -51,6 +51,7 @@ def models():
     return mount_gradio_app(FastAPI(), blocks, path="/", root_path=public_origin(public_url) + "/models/_ui")
 
 
+thumbnail_mount = "/asset-thumbnails"
 asset_image = (
     modal.Image.from_registry("node:24.24.0-bookworm-slim", add_python="3.12")
     .apt_install("ffmpeg")
@@ -67,6 +68,7 @@ for dirname in ("src", "server"):
     asset_image = asset_image.add_local_dir("web/" + dirname, "/opt/gui/web/" + dirname, copy=True)
 asset_image = asset_image.run_commands("npm run build", "npm prune --omit=dev --no-audit").env({
     "NODE_ENV": "production",
+    "COMFY_ASSET_SAVED_THUMBS": thumbnail_mount,
     # Both Modal's Python entrypoint and the Node child import these shared modules.
     "PYTHONPATH": "/opt/gui",
 })
@@ -75,6 +77,7 @@ for filename in ("asset_rpc.py", "asset_manager.py", "preserve_model.py"):
 asset_image = asset_image.add_local_dir("comfy_split", "/opt/gui/comfy_split", ignore=["__pycache__"])
 asset_volumes = {"/volumes/" + name: modal.Volume.from_name(name)
                  for name in ("comfy-inputs", "comfy-outputs", "comfy-model")}
+asset_volumes[thumbnail_mount] = modal.Volume.from_name("comfy-asset-thumbnails", create_if_missing=True)
 
 
 @app.function(image=asset_image, volumes=asset_volumes, min_containers=0, max_containers=1,

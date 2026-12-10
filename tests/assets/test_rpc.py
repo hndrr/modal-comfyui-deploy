@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -188,6 +189,108 @@ class ImageThumbnailTests(unittest.TestCase):
                 self.assertEqual(thumbnail.format, "JPEG")
                 self.assertEqual(thumbnail.mode, "RGB")
                 self.assertEqual(thumbnail.size, (64, 48))
+
+
+class SavedThumbnailTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.saved = self.root / "saved"
+        self.manager = mock.Mock()
+        self.enterContext(mock.patch.multiple(asset_rpc, SAVED_THUMBS=self.saved,
+                          CACHE_DIR=self.root / "files", THUMB_DIR=self.root / "local",
+                          WORKSPACE=self.root, MANAGER=self.manager))
+        self.enterContext(mock.patch.dict(asset_rpc._list_cache, clear=True))
+        self.enterContext(mock.patch.dict(asset_rpc._local_revision, clear=True))
+        self.entry = AssetEntry("comfy-inputs", "day/a.png", "a.png", "file", 100,
+                                datetime(2026, 8, 5, tzinfo=UTC), "image")
+        self.manager.list_assets.return_value = [self.entry]
+        self.manager.upload_assets.return_value = [self.entry.path]
+        self.color = "red"
+
+        def download(_entry, destination):
+            from PIL import Image
+            Image.new("RGB", (16, 16), self.color).save(destination, format="PNG")
+
+        self.manager.download_listed_asset.side_effect = download
+
+    def call(self, method, **params):
+        request = {"id": 1, "method": method, "params": {"volume": self.entry.volume, **params}}
+        handler = asset_rpc.handle_delete_many if method == "delete_many" else asset_rpc.handle
+        response = handler(request)
+        self.assertTrue(response["ok"], response)
+        return response["result"]
+
+    def test_reuse_then_overwrite_even_with_identical_source_metadata(self):
+        params = {"path": self.entry.path, "thumbnail": True}
+        first = self.call("materialize", **params)
+        self.assertEqual(len(list(self.saved.rglob("*.jpg"))), 1)
+        with mock.patch.object(asset_rpc, "THUMB_DIR", self.root / "cold"):
+            second = self.call("materialize", **params)
+            self.assertEqual(first["etag"], second["etag"])
+            self.manager.download_listed_asset.assert_called_once()
+            self.color = "blue"
+            self.call("upload", destination="day", files=["a.png"], overwrite=True)
+            third = self.call("materialize", **params)
+        self.assertNotEqual(first["etag"], third["etag"])
+        self.assertEqual(self.manager.download_listed_asset.call_count, 2)
+        self.assertEqual(list(self.saved.rglob("*.jpg"))[0].read_bytes(), Path(third["path"]).read_bytes())
+
+    def test_external_removal_reconciles_full_listing_before_search_and_pagination(self):
+        nodes = [asset_rpc._saved_node(self.entry.volume, f"day/{name}")
+                 for name in ("a.png", "b.png", "c.png", "removed")]
+        for node in nodes:
+            node.mkdir(parents=True)
+            (node / "thumb.jpg").touch()
+        self.manager.list_assets.return_value = [
+            replace(self.entry, name=name, path=f"day/{name}") for name in ("a.png", "b.png", "c.png")
+        ]
+        result = self.call("list", path="day", search=".png", page_size=1, refresh=True)
+        self.assertEqual(len(result["entries"]), 1)
+        self.call("list", path="day", search="a.png")
+        self.assertEqual([node.exists() for node in nodes], [True, True, True, False])
+
+    def test_moves_and_bulk_folder_deletion_remove_only_successful_paths(self):
+        old = asset_rpc._saved_node(self.entry.volume, self.entry.path)
+        old.mkdir(parents=True)
+        self.manager.move_asset.return_value = "gallery/a.png"
+        self.call("move", source_volume=self.entry.volume, source_path=self.entry.path,
+                  destination_volume="comfy-outputs", destination_path="gallery/a.png")
+        self.assertFalse(old.exists())
+        folder = asset_rpc._saved_node("comfy-outputs", "gallery")
+        kept = asset_rpc._saved_node("comfy-outputs", "keep.png")
+        asset_rpc._saved_node("comfy-outputs", "gallery/a.png").mkdir(parents=True)
+        kept.mkdir()
+        def delete(volume, path, recursive):
+            if path == "keep.png":
+                raise RuntimeError("busy")
+
+        self.manager.delete_asset.side_effect = delete
+        with mock.patch.object(asset_rpc.time, "sleep"):
+            result = self.call("delete_many", volume="comfy-outputs",
+                               items=[{"path": "gallery", "recursive": True}, {"path": "keep.png"}])
+        self.assertEqual(result["paths"], ["gallery"])
+        self.assertFalse(folder.exists())
+        self.assertTrue(kept.exists())
+        self.manager.delete_asset.side_effect = None
+        self.call("delete", volume="comfy-outputs", path="keep.png")
+        self.assertFalse(kept.exists())
+
+    def test_video_placeholder_stays_local_and_a_new_container_retries(self):
+        video = replace(self.entry, path="day/a.mp4", name="a.mp4", media_type="video")
+        with mock.patch.object(asset_rpc.shutil, "which", return_value=None):
+            local = Path(asset_rpc._ensure_thumbnail(video)["path"])
+        self.assertTrue(local.is_file())
+        self.assertFalse(self.saved.exists())
+        with (mock.patch.object(asset_rpc, "THUMB_DIR", self.root / "cold"),
+              mock.patch.object(asset_rpc.shutil, "which", return_value="ffmpeg"),
+              mock.patch.object(asset_rpc, "_extract_video_poster") as extract):
+            def poster(source, destination):
+                asset_rpc._resize_image_to_jpeg(source, destination)
+                return True
+            extract.side_effect = poster
+            asset_rpc._ensure_thumbnail(video)
+        extract.assert_called_once()
+        self.assertEqual(len(list(self.saved.rglob("*.jpg"))), 1)
 
 
 class VideoPosterExtractionTests(unittest.TestCase):

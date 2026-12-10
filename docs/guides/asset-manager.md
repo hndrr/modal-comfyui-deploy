@@ -2,6 +2,8 @@
 
 split ホストにブラウザでログインし、`/assets` を開くと入力・出力・モデルを管理できます。`/models` は Hugging Face からのモデル保存画面です。どちらも本人の Access ログインが必要です。操作するのは split と同じ環境の Volume です。GUI の閲覧は CPU だけを使い、split の ComfyUI や GPU は起動しません。
 
+画像と動画のサムネイルは、一覧に初めて表示したときに専用の Modal Volume に保存します。次回は GUI コンテナが入れ替わっていても保存済みの JPEG を使います。素材を上書き・移動すると、次の表示時に作り直します。GUI で素材を削除するとサムネイルも削除され、GUI の外で削除した分は親フォルダの一覧に削除が反映されたときに整理されます。
+
 **ホストへの設定**：既存の split と同じ Modal プロファイルを使い、以下を実行します。`<SPLIT_PUBLIC_ORIGIN>` は、Cloudflare Worker の Custom Domain に登録した split の公開ホスト名に `https://` を付けた URL です。パスや末尾の `/` は付けません。
 
 ```sh
