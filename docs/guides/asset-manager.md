@@ -12,7 +12,7 @@ SPLIT_GUI_PUBLIC_ORIGIN="<SPLIT_PUBLIC_ORIGIN>" scripts/modal.sh deploy -m comfy
 
 Worker は本人の Access 認証を確認してから、`/assets` の HTML・JavaScript・CSS を Cloudflare の静的ファイルから返します。素材一覧、プレビュー、アップロードなどの `/assets/_ui/api/` リクエストは Modal に転送します。Modal の起動待ちの間も画面のタブを操作できます。
 
-画面の更新は `web/` と `worker/` で `npm ci` を実行してから、`worker/` の `npm run deploy` で反映します。Wrangler のビルドでホスト版の画面を生成します。
+画面の更新は `web/` と `worker/` で `npm ci` を実行してから、`worker/` の `npm run deploy` で反映します。Wrangler のビルドでホスト版の画面を生成します。画面と `web/server` の API を両方変更した場合は、新しい画面が呼ぶ API を先に用意するため、GUI アプリを Modal にデプロイしてから Worker を反映します。
 
 再確認は、本人のブラウザで保存フォームと資産一覧を開き、MCP のサービス認証では `/assets/_ui/api/volumes` が拒否されることを見ます。`/models` の JSON API、`/models/<folder>`、ComfyUI の `/assets/<bundle>` は従来どおりです。GUI だけを取り下げるには Worker の `SPLIT_ADMIN_GUIS` を削除し、GUI アプリを停止します。
 

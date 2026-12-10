@@ -54,7 +54,9 @@ export async function splitGui(request: Request, raw: string | undefined, splitH
     url.search = "";
     const file = await assetUi.fetch(new Request(url, { method: request.method }));
     const headers = new Headers(file.headers);
-    headers.set("Cache-Control", "private, no-store");
+    // Vite names bundles by content hash; the entry document must stay fresh.
+    headers.set("Cache-Control", file.ok && route.startsWith("/assets/")
+      ? "private, max-age=31536000, immutable" : "private, no-store");
     headers.append("Vary", "Accept");
     headers.set("Referrer-Policy", "same-origin");
     headers.set("X-Content-Type-Options", "nosniff");

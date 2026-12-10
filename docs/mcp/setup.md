@@ -35,7 +35,7 @@
 
 ### 手順1: split CPU イメージのデプロイ
 1. `scripts/modal.sh deploy splitapp.py` を実行し、split の CPU イメージに固定版 Node.js と MCP サーバーをデプロイします（GPU コンテナに Node.js / MCP は不要です）。
-2. 既存の Worker をテストした上でデプロイします。一般の中継ルートでは、内部呼び出し用ヘッダーを必ず除去してください。
+2. 既存の Worker をテストした上でデプロイします。一般の中継ルートでは、内部呼び出し用ヘッダーを必ず除去してください。Worker のビルドでは Asset Manager の画面も生成するため、`web/` の依存パッケージが必要です。未導入の環境では、先にリポジトリのルートで `npm --prefix web ci` を実行します。以降の手順の `npm run deploy` も同じです。
 
 ### 手順2: Cloudflare Access アプリの作成
 1. split ホスト全体（`<SPLIT_PUBLIC_HOST>`）を、従来のブラウザ用 Access アプリに登録します。

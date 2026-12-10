@@ -30,6 +30,7 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 ```
 
 - [Modalプロファイルの設定](../operations/modal-profiles.md)に従ってデプロイを実行します。
+- `worker/` の `npm run deploy` は Asset Manager の画面もビルドするため、`web/` の依存パッケージが必要です。未導入の環境では、先にリポジトリのルートで `npm --prefix web ci` を実行します。
 - 任意拡張・追加ノード・外部中継は既定で無効です。有効化する場合は[Splitの任意拡張](split-integrations.md)を参照してください。
 - **ComfyUI本体のバージョン解決**:
   - 通常デプロイでは、デプロイ時に[公式がLatestに指定した安定リリース](https://github.com/Comfy-Org/ComfyUI/releases/latest)のタグをコミットSHAに解決し、CPU・GPU共通のイメージを構築します（アイドル停止からの復帰時に再取得は行いません）。

@@ -51,7 +51,8 @@ test("owner-only pages share paths with existing ComfyUI JSON and bundles", asyn
       ["/assets/_ui/assets/ui.js","/assets/ui.js"],["/assets/_ui/assets/ui.css","/assets/ui.css"]]) {
     const res = await call(path,owner);
     assert.equal(res.status,200);
-    assert.equal(res.headers.get("Cache-Control"),"private, no-store");
+    assert.equal(res.headers.get("Cache-Control"),
+      file === "/index.html" ? "private, no-store" : "private, max-age=31536000, immutable");
     const req = staticRequests.at(-1);
     assert.equal(new URL(req.url).pathname,file);
     assert.equal(req.headers.get("CF-Access-Jwt-Assertion"),null);
@@ -60,7 +61,9 @@ test("owner-only pages share paths with existing ComfyUI JSON and bundles", asyn
   const head = await call("/assets",owner,"text/html",{method:"HEAD"});
   assert.equal(head.status,200);
   assert.equal(head.body,null);
-  assert.equal((await call("/assets/_ui/assets/missing.js",owner)).status,404);
+  const missing = await call("/assets/_ui/assets/missing.js",owner);
+  assert.equal(missing.status,404);
+  assert.equal(missing.headers.get("Cache-Control"),"private, no-store");
   assert.equal(calls.length,0);
   assert.match(await (await call("/models",owner)).text(),/src="\/models\/_ui\/"/);
   for (const [path, dst] of [["/models/_ui/config",models+"/config"],
