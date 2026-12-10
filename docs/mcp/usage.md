@@ -194,7 +194,7 @@ H3 の詳細設定では `res_multistep` も選べます。長い動画を複数
 
 チャットでは「RelayVSR X2 で2倍にして」と指定できます。ツールの `model` は `flashvsr`（FlashVSR+ Turbo、既定）または `relayvsr`（RelayVSR X2）です。ダッシュボードでは「素材・出力」で入力動画またはジョブの出力動画を選び、「アップスケールモデル」を選んで「2倍に拡大」を押します。
 
-FlashVSR+ Turbo は L40S、RelayVSR X2 は RTX PRO 6000 で実行し、元の画角と各フレームの表示時刻を保って縦横2倍の MP4 を作成します。音声トラックは原本からコピーし、MP4 に格納できないコーデックは可逆の ALAC に変換します。無音の入力は無音のままです。受付の再試行は同じ `request_id`・入力・モデルを使います。別のモデルで比較するときは新しい `request_id` を指定します。返された `prompt_id` で `get_job_progress`、`cancel_job`、`get_video` を利用できます。
+FlashVSR+ Turbo と RelayVSR X2 はどちらも L40S で実行し、元の画角と各フレームの表示時刻を保って縦横2倍の MP4 を作成します。音声トラックは原本からコピーし、MP4 に格納できないコーデックは可逆の ALAC に変換します。無音の入力は無音のままです。受付の再試行は同じ `request_id`・入力・モデルを使います。別のモデルで比較するときは新しい `request_id` を指定します。返された `prompt_id` で `get_job_progress`、`cancel_job`、`get_video` を利用できます。
 
 ## 外部サービスを使うときの承認
 

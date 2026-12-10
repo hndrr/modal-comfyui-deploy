@@ -91,7 +91,7 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
             child.assert_called_once()
         self.assertEqual(result["status"], "completed")
         marker = json.loads((flashvsr.storage.JOBS / f'{spec["id"]}.started.json').read_text())
-        self.assertEqual(marker["device"], "RTX-PRO-6000")
+        self.assertEqual(marker["device"], "L40S")
         entry = result["history"]["outputs"]["1"]["images"][0]
         self.assertEqual((self.output / entry["subfolder"] / entry["filename"]).read_bytes(), self.source.read_bytes())
         self.volumes["output"].commit.aio.assert_awaited_once()

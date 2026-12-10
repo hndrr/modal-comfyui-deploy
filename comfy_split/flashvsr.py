@@ -20,7 +20,7 @@ from comfy_split.state import write_json
 
 ACTIVE_MODELS = ("flashvsr", "relayvsr")
 # Old job receipts and workflow history still refer to the retired model.
-MODEL_GPUS = {"flashvsr": "L40S", "relayvsr": "RTX-PRO-6000", "seedvr2": "L40S"}
+MODEL_GPUS = {"flashvsr": "L40S", "relayvsr": "L40S", "seedvr2": "L40S"}
 NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x", "relayvsr": "RelayVSRVideo2x"}
 MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B", "relayvsr": "RelayVSR X2"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"

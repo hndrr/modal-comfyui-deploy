@@ -990,7 +990,7 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertEqual(source.status, 200)
             source_id = (await source.json())["prompt_id"]
             upscale_job = self.control.journal.data["jobs"][source_id]
-            self.assertEqual((upscale_job["backend"], upscale_job["gpu"]), ("relayvsr", "RTX-PRO-6000"))
+            self.assertEqual((upscale_job["backend"], upscale_job["gpu"]), ("relayvsr", "L40S"))
             await self.control.spawn(upscale_job, "generate")
             resolved = relay.spawn.aio.call_args.args[0]["relayvsr"]
             self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
@@ -1002,6 +1002,29 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertEqual((replay["tool"], replay["arguments"]), ("upscale_video", {**body, "model": "flashvsr"}))
             self.comfy_worker.spawn.aio.assert_not_awaited()
             self.tela_rtx.spawn.aio.assert_not_awaited()
+
+    async def test_relay_retry_and_dispatch_after_gpu_change(self):
+        path = "/_remote_mcp/upscale_video"
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split",
+                   "Idempotency-Key": "remote-mcp:old-relay"}
+        args = {"filename": "old.mp4"}
+        graph = {"prompt": {"1": {"class_type": "RelayVSRVideo2x", "inputs": args}},
+                 "relayvsr": {"volume": "input", **args}}
+        job = self.control.journal.enqueue(graph, headers["Idempotency-Key"])
+        job.update(backend="relayvsr", gpu="RTX-PRO-6000",
+                   mcp_digest=gateway.body_digest({"backend": "relayvsr", "gpu": "RTX-PRO-6000", "relayvsr": args}))
+        body = {**args, "model": "relayvsr"}
+        retry = await self.client.post(path, headers=headers, json=body)
+        self.assertEqual((await retry.json())["prompt_id"], job["id"])
+        relay = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-relay")))
+        self.control.upscale_workers["relayvsr"] = relay
+        await self.control.spawn(job, "generate")
+        relay.spawn.aio.assert_awaited_once()
+        retry = await self.client.post(path, headers=headers, json=body)
+        receipt = await retry.json()
+        self.assertEqual((receipt["prompt_id"], receipt["gpu"]), (job["id"], "L40S"))
+        conflict = await self.client.post(path, headers=headers, json={**body, "filename": "other.mp4"})
+        self.assertEqual(conflict.status, 409)
 
     async def test_retired_seedvr2_returns_existing_receipt_only(self):
         path = "/_remote_mcp/upscale_video"
@@ -1035,13 +1058,12 @@ class TelaGatewayTests(AioHTTPTestCase):
         for backend, node in (("flashvsr", "FlashVSRPlusVideo2x"), ("seedvr2", "SeedVR2Video2x"),
                               ("relayvsr", "RelayVSRVideo2x"), ("comfyui", "KSampler")):
             job = self.control.journal.enqueue({"prompt": {"1": {"class_type": node, "inputs": {}}}}, backend)
-            job.update(status="running", backend=backend, gpu="RTX-PRO-6000" if backend == "relayvsr" else "L40S", allocation=backend,
+            job.update(status="running", backend=backend, gpu="L40S", allocation=backend,
                        allocation_granted=False, submitted_at=time.time() - 120)
             jobs[backend] = job
         with patch.object(self.control, "switch_gpu", new_callable=AsyncMock) as switch:
             for backend in ("flashvsr", "seedvr2", "relayvsr"):
-                alternative = "L40S" if backend == "relayvsr" else "RTX-PRO-6000"
-                response = await self.client.post(f"/split/jobs/{jobs[backend]['id']}/gpu", json={"gpu": alternative})
+                response = await self.client.post(f"/split/jobs/{jobs[backend]['id']}/gpu", json={"gpu": "RTX-PRO-6000"})
                 self.assertEqual(response.status, 409)
                 self.assertIn(jobs[backend]["gpu"], (await response.json())["error"])
             switch.assert_not_awaited()

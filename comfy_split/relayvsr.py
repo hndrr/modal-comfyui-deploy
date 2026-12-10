@@ -1,4 +1,4 @@
-"""RelayVSR X2 inference with the CUDA sd-cli build for RTX PRO 6000."""
+"""RelayVSR X2 inference with the CUDA sd-cli build for L40S."""
 import subprocess
 import tempfile
 from itertools import islice
@@ -21,7 +21,7 @@ def build_engine(cuda_arch):
     subprocess.run(["cmake", "--build", "/opt/sd/build", "--target", "sd-cli", "-j", "12"], check=True)
 
 
-def image(*, cuda_arch="120"):
+def image(*, cuda_arch="89"):
     import modal
 
     weights = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"

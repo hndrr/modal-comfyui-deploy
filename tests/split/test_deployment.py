@@ -329,7 +329,7 @@ print(json.dumps({'standalone': True}))
                             "tela_worker_rtx", "tela_worker_l40s", "flashvsr_worker", "relayvsr_worker"):
             self.assertEqual(definitions[worker_name]["secrets"], [])
         self.assertNotIn("seedvr2_worker", definitions)
-        for name, device in (("flashvsr_worker", "L40S"), ("relayvsr_worker", "RTX-PRO-6000")):
+        for name, device in (("flashvsr_worker", "L40S"), ("relayvsr_worker", "L40S")):
             upscale = definitions[name]
             self.assertEqual(upscale["gpu"], device)
             self.assertTrue(upscale["block_network"])
