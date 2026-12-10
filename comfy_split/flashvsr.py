@@ -18,7 +18,9 @@ from comfy_split import storage
 from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
 from comfy_split.state import write_json
 
-MODEL_GPUS = {"flashvsr": "L40S", "relayvsr": "RTX-PRO-6000", "seedvr2": "L40S"}
+ACTIVE_MODELS = ("flashvsr", "relayvsr")
+# Old job receipts and workflow history still refer to the retired model.
+MODEL_GPUS = {"flashvsr": "L40S", "relayvsr": "L40S", "seedvr2": "L40S"}
 NODE_TYPES = {"flashvsr": "FlashVSRPlusVideo2x", "seedvr2": "SeedVR2Video2x", "relayvsr": "RelayVSRVideo2x"}
 MODEL_NAMES = {"flashvsr": "FlashVSR+ Turbo", "seedvr2": "SeedVR2 3B", "relayvsr": "RelayVSR X2"}
 SOURCE_REV = "b515ffc6dba57fdc9ad84c66cadd87d05f27590a"
@@ -91,6 +93,8 @@ def upscale(source, destination, model="flashvsr"):
     """Run the selected model and restore the original timeline and audio."""
     import av
 
+    if model not in ACTIVE_MODELS:
+        raise ValueError(f"Unsupported upscale model: {model}")
     # Force a video demuxer on untrusted uploads, including inputs supplied via the GUI.
     input_args = ["-protocol_whitelist", "file", "-f", FORMATS[source.suffix.lower()], "-i", str(source)]
     info = json.loads(subprocess.check_output([
@@ -132,11 +136,10 @@ def upscale(source, destination, model="flashvsr"):
                     "-enc_time_base", "1:24", "-fps_mode", "passthrough", "-c:v", "libx264rgb",
                     "-crf", "0", "-preset", "ultrafast", str(padded)], check=True)
     with ExitStack() as stack:
-        if model in ("seedvr2", "relayvsr"):
-            from comfy_split import relayvsr, seedvr2
+        if model == "relayvsr":
+            from comfy_split import relayvsr
 
-            render = relayvsr.frames if model == "relayvsr" else seedvr2.frames
-            generated = render(padded, 2 * padded_w, 2 * padded_h)
+            generated = relayvsr.frames(padded, 2 * padded_w, 2 * padded_h)
             stack.callback(generated.close)
         else:
             subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",
@@ -254,7 +257,7 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Double video dimensions and retain the source audio.")
-    parser.add_argument("model", nargs="?", choices=NODE_TYPES, default="flashvsr")
+    parser.add_argument("model", nargs="?", choices=ACTIVE_MODELS, default="flashvsr")
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()

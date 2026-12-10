@@ -50,7 +50,7 @@ async def deployed_gpu_count():
     app_name = os.environ["SPLIT_APP"]
     workers = deployed_workers(app_name, os.getenv("SPLIT_SESSION_GPU", DEFAULT))
     all_workers = [*workers.values(), *tela.deployed_workers(app_name).values(),
-                   *(modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.NODE_TYPES)]
+                   *(modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.ACTIVE_MODELS)]
     return sum(s.num_total_runners for s in await pool_stats(all_workers))
 
 

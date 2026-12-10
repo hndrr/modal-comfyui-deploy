@@ -371,6 +371,9 @@ class Controller:
                 return
         backend = record.get("backend") if operation == "generate" else None
         upscaling = backend in flashvsr.NODE_TYPES
+        if upscaling:
+            # A job queued before a deployment runs on the currently deployed worker.
+            target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
         dedicated = backend == "tela" or upscaling
         extra = {}
         if operation == "generate":
@@ -1014,7 +1017,7 @@ class Controller:
                     if not job or not waiting_for_gpu(job) or device == job.get("gpu", self.session_gpu):
                         return web.json_response({"error": "割り当て待ちのジョブに別のGPUを指定してください。"}, status=409)
                     if job.get("backend") in flashvsr.NODE_TYPES:
-                        device = flashvsr.MODEL_GPUS[job["backend"]]
+                        device = job.get("gpu", flashvsr.MODEL_GPUS[job["backend"]])
                         return web.json_response({"error": f"このアップスケールモデルは {device} 専用です。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
@@ -1068,14 +1071,19 @@ class Controller:
                         backend, arguments = flashvsr.normalize_request(body)
                         node_type = flashvsr.NODE_TYPES[backend]
                         selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
-                    digest = body_digest({"backend": backend, "gpu": selected_gpu, backend: arguments})
+                    submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
+                    digest = body_digest(submission)
                     for row in self.journal.data.get("mcp_reviews", {}).values():
                         if row.get("key") == key:
                             raise ValueError("request_id was already used with different content.")
                     for existing in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values()):
                         if existing.get("request_id") == key:
                             previous = existing.get("mcp_digest") or existing.get("body_digest") or body_digest(existing.get("body"))
-                            if previous != digest:
+                            valid_digests = {digest}
+                            if backend == "relayvsr":
+                                # Receipts issued before the L40S switch include the old GPU in their digest.
+                                valid_digests.add(body_digest({**submission, "gpu": "RTX-PRO-6000"}))
+                            if previous not in valid_digests:
                                 raise ValueError("request_id was already used with different content.")
                             if existing["id"] in self._uncommitted_jobs:
                                 await self.persist()
@@ -1419,7 +1427,7 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
         tela_workers=tela.deployed_workers(app_name),
-        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.NODE_TYPES})
+        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.ACTIVE_MODELS})
 
 
 if __name__ == "__main__":
