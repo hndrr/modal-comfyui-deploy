@@ -163,6 +163,29 @@ class AssetManagerValidationTests(unittest.TestCase):
 
 
 class AssetManagerOperationTests(unittest.TestCase):
+    def test_video_preview_reads_only_the_requested_bytes_of_the_opened_version(self):
+        import base64
+        from unittest.mock import Mock
+
+        volume = Mock()
+        manager = AssetManager(volume_factory=lambda name: volume)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"COMFY_ASSET_MOUNT_ROOT": directory}):
+            root = Path(directory) / INPUT_VOLUME
+            root.mkdir()
+            clip = root / "clip.mp4"
+            clip.write_bytes(b"0123456789")
+            info = manager.read_video_preview(INPUT_VOLUME, clip.name)
+            with patch("asset_manager.os.pread", wraps=os.pread) as pread:
+                data = manager.read_video_preview(INPUT_VOLUME, clip.name, version=info["version"], offset=7, length=2)
+                self.assertEqual(base64.b64decode(data), b"78")
+                self.assertEqual(pread.call_args.args[1:], (2, 7))
+                clip.write_bytes(b"changed")
+                with self.assertRaisesRegex(OSError, "changed"):
+                    manager.read_video_preview(INPUT_VOLUME, clip.name, version=info["version"], length=1)
+                pread.assert_called_once()
+            volume.reload.assert_called_once()
+            volume.read_file_into_fileobj.assert_not_called()
+
     def setUp(self) -> None:
         self.input = FakeVolume(
             entries={

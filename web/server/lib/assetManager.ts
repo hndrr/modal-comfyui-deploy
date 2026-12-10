@@ -90,6 +90,23 @@ export class AssetManager {
       }));
   }
 
+  async openVideo(volume: string, remotePath: string) {
+    validateVolume(volume);
+    const path = normalizeVolumePath(remotePath, { allowRoot: false });
+    const info = await this.bridge.call<{
+      size: number; version: string; chunkSize: number; mediaType: string;
+    }>("video_info", { volume, path });
+    return {
+      ...info,
+      read: async (offset: number, length: number) => {
+        const data = await this.bridge.call<string>("video_read", {
+          volume, path, version: info.version, offset, length,
+        });
+        return Buffer.from(data, "base64");
+      },
+    };
+  }
+
   async upload(
     volume: string,
     destination: string,

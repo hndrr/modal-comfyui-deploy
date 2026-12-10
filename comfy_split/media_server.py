@@ -45,9 +45,13 @@ def parts(name):
     return result
 
 
-@contextmanager
 def regular(root, name):
-    names = parts(name)
+    return regular_file(root, parts(name))
+
+
+@contextmanager
+def regular_file(root, names):
+    """Open validated relative components without following links on the mount."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in names[:-1]:

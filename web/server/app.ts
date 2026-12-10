@@ -17,6 +17,7 @@ import {
   OUTPUT_VOLUME,
   SORT_CHOICES,
   VOLUME_LABELS,
+  VIDEO_EXTENSIONS,
   type MaterializedFile,
   type SortMode,
 } from "./lib/types.js";
@@ -274,62 +275,52 @@ async function cleanupMaterializedFile(file: MaterializedFile): Promise<void> {
   if (file.cleanupAfterStream) await removeStreamLease(file.localPath);
 }
 
-/** Stream a local file without buffering it, with single-range seek support. */
+function rangedResponse(
+  size: number,
+  headers: Record<string, string>,
+  requested: string | undefined,
+  openBody: (start: number, end: number) => ReadableStream<Uint8Array> | null,
+): Response {
+  const range = parseByteRange(requested, size);
+  if (range === "invalid") {
+    return new Response(null, {
+      status: 416,
+      headers: { ...headers, "Accept-Ranges": "bytes", "Content-Range": `bytes */${size}`, "Content-Length": "0" },
+    });
+  }
+  const start = range?.start ?? 0;
+  const end = range?.end ?? size - 1;
+  return new Response(size ? openBody(start, end) : null, {
+    status: range ? 206 : 200,
+    headers: {
+      ...headers,
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(end - start + 1),
+      ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+    },
+  });
+}
+
 async function streamFileResponse(
   localPath: string,
   headers: Record<string, string>,
   options: { range?: string; cleanup?: boolean } = {},
 ): Promise<Response> {
-  let stat: fs.Stats;
   try {
-    stat = await fs.promises.stat(localPath);
+    const stat = await fs.promises.stat(localPath);
     if (!stat.isFile()) throw new Error(`Not a file: ${localPath}`);
+    const response = rangedResponse(stat.size, headers, options.range, (start, end) => {
+      const stream = fs.createReadStream(localPath, { start, end });
+      stream.once("error", (error) => console.error(`[asset_stream] failed to stream ${localPath}:`, error));
+      if (options.cleanup) stream.once("close", () => void removeStreamLease(localPath));
+      return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
+    });
+    if (options.cleanup && !response.body) await removeStreamLease(localPath);
+    return response;
   } catch (error) {
     if (options.cleanup) await removeStreamLease(localPath);
     throw error;
   }
-
-  const range = parseByteRange(options.range, stat.size);
-  if (range === "invalid") {
-    if (options.cleanup) await removeStreamLease(localPath);
-    return new Response(null, {
-      status: 416,
-      headers: {
-        ...headers,
-        "Accept-Ranges": "bytes",
-        "Content-Range": `bytes */${stat.size}`,
-        "Content-Length": "0",
-      },
-    });
-  }
-
-  const start = range?.start ?? 0;
-  const end = range?.end ?? Math.max(0, stat.size - 1);
-  const nodeStream = fs.createReadStream(
-    localPath,
-    range ? { start, end } : undefined,
-  );
-  let cleanupStarted = false;
-  const cleanup = () => {
-    if (!options.cleanup || cleanupStarted) return;
-    cleanupStarted = true;
-    void removeStreamLease(localPath);
-  };
-  nodeStream.once("error", (error) => {
-    console.error(`[asset_stream] failed to stream ${localPath}:`, error);
-    cleanup();
-  });
-  nodeStream.once("close", cleanup);
-  const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
-  return new Response(webStream, {
-    status: range ? 206 : 200,
-    headers: {
-      ...headers,
-      "Accept-Ranges": "bytes",
-      "Content-Length": String(range ? end - start + 1 : stat.size),
-      ...(range ? { "Content-Range": `bytes ${start}-${end}/${stat.size}` } : {}),
-    },
-  });
 }
 
 export function createApp(deps: AppDeps = {}) {
@@ -419,6 +410,22 @@ export function createApp(deps: AppDeps = {}) {
       const remotePath = c.req.query("path");
       if (!volume || !remotePath) throw new Error("volume and path are required");
       const download = c.req.query("download") === "true" || c.req.query("download") === "1";
+      if (!download && process.env.COMFY_ASSET_MOUNT_ROOT && VIDEO_EXTENSIONS.has(path.extname(remotePath).toLowerCase())) {
+        const video = await manager.openVideo(volume, remotePath);
+        return rangedResponse(video.size, {
+          "Content-Type": video.mediaType, "X-Content-Type-Options": "nosniff",
+        }, c.req.header("range"), (offset, end) => {
+          if (c.req.method === "HEAD") return null;
+          return new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              const chunk = await video.read(offset, Math.min(video.chunkSize, end - offset + 1));
+              controller.enqueue(chunk);
+              offset += chunk.length;
+              if (offset > end) controller.close();
+            },
+          }, { highWaterMark: 0 });
+        });
+      }
       const file = await manager.materialize(volume, remotePath);
       const mediaType = file.mediaType.split(";", 1)[0].trim().toLowerCase();
       if (!download && BLOCKED_INLINE_MEDIA_TYPES.has(mediaType)) {
