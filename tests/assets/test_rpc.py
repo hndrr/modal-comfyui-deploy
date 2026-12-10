@@ -338,6 +338,34 @@ class DirectoryListingTests(unittest.TestCase):
         self.assertIs(asset_rpc._load_entries("comfy-inputs", ""), fresh)
         self.assertEqual(self.listing.call_count, 4)
 
+    def test_backoff_runs_outside_the_lock_and_queued_requests_share_it(self):
+        waiting = threading.Event()
+        resume = threading.Event()
+        cached, fresh = [], []
+        self.listing.side_effect = [cached, self.limited, fresh]
+
+        def pause(_delay):
+            waiting.set()
+            self.assertTrue(resume.wait(5))
+
+        self.sleep.side_effect = pause
+        self.assertIs(asset_rpc._load_entries("comfy-inputs", ""), cached)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            refresh = pool.submit(
+                asset_rpc._load_entries, "comfy-inputs", "", since=asset_rpc._now() + 1
+            )
+            try:
+                self.assertTrue(waiting.wait(2))
+                queued = pool.submit(
+                    asset_rpc._load_entries, "comfy-inputs", "", since=asset_rpc._now()
+                )
+                self.assertIs(pool.submit(asset_rpc._load_entries, "comfy-inputs", "").result(2), cached)
+            finally:
+                resume.set()
+            self.assertIs(refresh.result(2), fresh)
+            self.assertIs(queued.result(2), fresh)
+        self.assertEqual(self.listing.call_count, 3)
+
 
 class MaterializeEntryValidationTests(unittest.TestCase):
     def test_current_server_entry_replaces_supplied_metadata(self) -> None:

@@ -109,6 +109,8 @@ EmitFn = Callable[[dict[str, Any]], None]
 @dataclass
 class _DirectoryListing:
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Set when the in-flight listing, including its backoff, finishes.
+    fetching: threading.Event | None = None
     snapshot: tuple[float, list[AssetEntry]] | None = None
     # Requests already queued when retries ran out share the same failure.
     rate_limit: tuple[float, str] | None = None
@@ -173,15 +175,25 @@ def _load_entries(volume: str, path: str, *, since: float | None = None) -> list
             directory = _DirectoryListing()
             _list_cache[key] = directory
 
+    # The lock only guards this record: one listing per directory runs outside
+    # it, so cached reads never wait behind a Modal call or its backoff.
     # Invalidation detaches this object. An older read can finish, but cannot
     # publish its snapshot into the replacement directory's cache.
-    with directory.lock:
-        oldest = _now() - LIST_CACHE_TTL_SEC if since is None else since
-        cached = directory.snapshot
-        if cached and cached[0] >= oldest:
-            return cached[1]
-        if directory.rate_limit and requested_at <= directory.rate_limit[0]:
-            raise ResourceExhaustedError(directory.rate_limit[1])
+    while True:
+        with directory.lock:
+            oldest = _now() - LIST_CACHE_TTL_SEC if since is None else since
+            cached = directory.snapshot
+            if cached and cached[0] >= oldest:
+                return cached[1]
+            if directory.rate_limit and requested_at <= directory.rate_limit[0]:
+                raise ResourceExhaustedError(directory.rate_limit[1])
+            done = directory.fetching
+            if done is None:
+                done = directory.fetching = threading.Event()
+                break
+        done.wait()
+
+    try:
         for attempt in range(5):
             started = _now()
             try:
@@ -201,6 +213,10 @@ def _load_entries(volume: str, path: str, *, since: float | None = None) -> list
         directory.snapshot = (started, entries)
         directory.rate_limit = None
         return entries
+    finally:
+        with directory.lock:
+            directory.fetching = None
+        done.set()
 
 
 def _invalidate_list_cache(volume: str | None = None) -> None:
