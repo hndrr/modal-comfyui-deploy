@@ -1419,7 +1419,7 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
         tela_workers=tela.deployed_workers(app_name),
-        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.NODE_TYPES})
+        upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.ACTIVE_MODELS})
 
 
 if __name__ == "__main__":

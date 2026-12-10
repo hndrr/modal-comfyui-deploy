@@ -956,9 +956,8 @@ class TelaGatewayTests(AioHTTPTestCase):
 
     async def test_upscale_selects_worker_and_keeps_model_on_retry_and_replay(self):
         flash = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-flash")))
-        seed = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-seed")))
         relay = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-relay")))
-        self.control.upscale_workers.update(flashvsr=flash, seedvr2=seed, relayvsr=relay)
+        self.control.upscale_workers.update(flashvsr=flash, relayvsr=relay)
         video = self.inputs / "reused_h3.mp4"
         video.touch()
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split",
@@ -1023,6 +1022,12 @@ class TelaGatewayTests(AioHTTPTestCase):
         saved = production.production("get_job_workflow", {"prompt_id": job["id"]}, self.control.journal.data["jobs"])
         self.assertEqual(saved["arguments"], body)
         self.assertIn("relayvsr", saved["note"])
+
+        queued = self.control.journal.enqueue(graph, "old-queued-job")
+        queued.update(backend="seedvr2", gpu="L40S")
+        await self.control.spawn(queued, "generate")
+        self.assertEqual(queued["status"], "failed")
+        self.comfy_worker.spawn.aio.assert_not_awaited()
 
     async def test_upscale_jobs_keep_dedicated_gpu_during_manual_and_automatic_switches(self):
         self.control.journal.data["gpu_fallback"].update(enabled=True, minutes=1, gpu="RTX-PRO-6000")

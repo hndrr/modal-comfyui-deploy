@@ -14,7 +14,7 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from comfy_split import flashvsr, relayvsr, seedvr2
+from comfy_split import flashvsr, relayvsr
 
 
 UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
@@ -29,12 +29,11 @@ SCOPE = {
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
 }
 ENGINES = (
-    ("stable-diffusion.cpp", seedvr2.ENGINE_REPO, seedvr2.ENGINE_REV, "RelayVSR X2（RTX PRO 6000）と既存 SeedVR2 ジョブ（L40S）の sd-cli・DGL スクリプトと CUDA ビルド。"),
+    ("stable-diffusion.cpp", relayvsr.ENGINE_REPO, relayvsr.ENGINE_REV, "RelayVSR X2 の sd-cli・DGL スクリプトと CUDA ビルド、動画の2倍アップスケール。"),
     ("FlashVSR+", flashvsr.ENGINE_REPO, flashvsr.SOURCE_REV, "FlashVSR+ Turbo の推論コード・依存パッケージと L40S での2倍アップスケール。"),
 )
 MODELS = (
     ("RelayVSR X2", relayvsr.MODEL_REPO, relayvsr.MODEL_REV, relayvsr.MODEL_FILES),
-    ("SeedVR2 3B", seedvr2.MODEL_REPO, seedvr2.MODEL_REV, seedvr2.MODEL_FILES),
     ("FlashVSR+ Turbo", flashvsr.MODEL_REPO, flashvsr.MODEL_REV, flashvsr.MODEL_FILES),
 )
 

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from tests.split.support import remote_mock, volume_mocks
 
-from comfy_split import flashvsr, relayvsr, seedvr2
+from comfy_split import flashvsr, relayvsr
 
 
 class FlashVSRInputTests(unittest.TestCase):
@@ -143,13 +143,6 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result, {"status": "completed", "history_expired": True})
             child.assert_not_awaited()
 
-    async def test_sd_workers_delegate_to_common_worker(self):
-        for model, worker in (("relayvsr", relayvsr.relayvsr_worker), ("seedvr2", seedvr2.seedvr2_worker)):
-            with self.subTest(model=model), patch.object(flashvsr, "run_worker", return_value={"status": "cancelled"}) as run:
-                spec = {"id": self.spec["id"], model: self.spec["flashvsr"]}
-                self.assertEqual(await worker(spec), {"status": "cancelled"})
-                run.assert_awaited_once_with(spec, model)
-
 
 class UpscaleMetadataTests(unittest.TestCase):
     def setUp(self):
@@ -173,76 +166,26 @@ class UpscaleMetadataTests(unittest.TestCase):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 125}]})
         target = self.av.open.return_value.__enter__.return_value
         video = target.add_stream.return_value
-        for model, module in (("relayvsr", relayvsr), ("seedvr2", seedvr2)):
-            with self.subTest(model=model), patch.object(module, "frames") as render:
-                packet = SimpleNamespace(duration=None)
-                video.encode.side_effect = [[packet], []]
-                render.return_value.__iter__.return_value = iter([MagicMock()])
-                flashvsr.upscale(self.source, self.output, model)
-                render.assert_called_once_with(Path("padded.mp4"), 256, 384)
-                render.return_value.close.assert_called_once_with()
-                target.add_stream.assert_called_with("libx264", rate=24)
-                self.assertEqual(video.codec_context.sample_aspect_ratio, 1)
-                self.assertEqual(self.av.VideoFrame.from_ndarray.return_value.pts, 125)
-                self.assertEqual(packet.duration, 1000)
+        with patch.object(relayvsr, "frames") as render:
+            packet = SimpleNamespace(duration=None)
+            video.encode.side_effect = [[packet], []]
+            render.return_value.__iter__.return_value = iter([MagicMock()])
+            flashvsr.upscale(self.source, self.output, "relayvsr")
+            render.assert_called_once_with(Path("padded.mp4"), 256, 384)
+            render.return_value.close.assert_called_once_with()
+            target.add_stream.assert_called_with("libx264", rate=24)
+            self.assertEqual(video.codec_context.sample_aspect_ratio, 1)
+            self.assertEqual(self.av.VideoFrame.from_ndarray.return_value.pts, 125)
+            self.assertEqual(packet.duration, 1000)
 
     def test_sd_frames_close_on_encode_failure(self):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 0}]})
         target = self.av.open.return_value.__enter__.return_value
         target.add_stream.side_effect = RuntimeError("encoder unavailable")
-        for model, module in (("relayvsr", relayvsr), ("seedvr2", seedvr2)):
-            with self.subTest(model=model), patch.object(module, "frames") as render:
-                with self.assertRaisesRegex(RuntimeError, "encoder unavailable"):
-                    flashvsr.upscale(self.source, self.output, model)
-                render.return_value.close.assert_called_once_with()
-
-
-class SeedVR2FrameTests(unittest.TestCase):
-    def test_oversize_frame_fails_before_opening_video(self):
-        av = Mock()
-        with patch.dict(sys.modules, av=av), self.assertRaisesRegex(ValueError, "FlashVSR"):
-            list(seedvr2.frames(Path("padded.mp4"), 8192, 4096))
-        av.open.assert_not_called()
-
-    def test_window_tiling_and_frame_order_across_batch_boundaries(self):
-        from PIL import Image
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            padded = root / "padded.mp4"
-            script = root / "template.dgl"
-            script.write_text('window_size = 1\nvae_encode(vae, pixels, rng = rng)\n'
-                              'vae_decode(vae, dit_to_vae_latents(vae, latent), dtype = "f32")')
-            for width, height, window, batch_size, tiled in ((1024, 512, 9, 162, False),
-                                                            (2048, 1536, 5, 25, True),
-                                                            (4096, 2048, 1, 10, True)):
-                batches = []
-                total = batch_size + 2
-
-                def open_video(path):
-                    if Path(path) == padded:
-                        frames = (SimpleNamespace(to_image=lambda i=i: Image.new("L", (1, 1), i)) for i in range(total))
-                    else:
-                        self.assertEqual(Path(path).name, "restored.avi")
-                        frames = iter(batches[-1])
-                    return nullcontext(SimpleNamespace(decode=lambda video: frames))
-
-                def run_cli(command, *, cwd, check):
-                    self.assertEqual(Path(command[0]).name, "sd-cli")
-                    text = (cwd / command[command.index("--script") + 1]).read_text()
-                    self.assertIn(f"window_size = {window}\n", text)
-                    self.assertEqual(text.count("tiling = tiling()"), 2 if tiled else 0)
-                    indices = []
-                    for file in sorted((cwd / "frames").glob("*.png")):
-                        with Image.open(file) as image:
-                            indices.append(image.getpixel((0, 0)))
-                    batches.append(indices)
-
-                with (self.subTest(size=(width, height)), patch.object(seedvr2, "SCRIPT", script),
-                      patch.dict(sys.modules, av=SimpleNamespace(open=open_video)),
-                      patch.object(seedvr2.subprocess, "run", side_effect=run_cli)):
-                    self.assertEqual(list(seedvr2.frames(padded, width, height)), list(range(total)))
-                    self.assertEqual([len(batch) for batch in batches], [batch_size, 2])
+        with patch.object(relayvsr, "frames") as render:
+            with self.assertRaisesRegex(RuntimeError, "encoder unavailable"):
+                flashvsr.upscale(self.source, self.output, "relayvsr")
+            render.return_value.close.assert_called_once_with()
 
 
 class RelayVSRFrameTests(unittest.TestCase):
@@ -269,6 +212,8 @@ class RelayVSRFrameTests(unittest.TestCase):
 
                 def render(command, *, cwd, check):
                     program = (cwd / command[command.index("--script") + 1]).read_text()
+                    self.assertIn(f"dit_path=/opt/models/{relayvsr.MODEL_FILES[0]}", command)
+                    self.assertIn(f"vae_path=/opt/models/{relayvsr.MODEL_FILES[1]}", command)
                     for i, start in enumerate(range(0, max(1, count - 1), window - 1)):
                         batch = np.load(cwd / f"input-{i}.npy")
                         self.assertEqual(batch[:, 0, 0, 0].tolist(), list(range(start, min(start + window, count))))
