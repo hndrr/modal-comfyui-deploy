@@ -109,6 +109,7 @@
     {"actions":["(call)"],"mode":"deferred","note":"外部への課題投稿を制作接続には含めない。"}
   ],
   "restart_comfyui": [
+    {"actions":["status"],"mode":"deferred","note":"停止後に上流ツールが ComfyUI を再起動できるか調べる機能。Split のコンテナは Modal が管理し、現在の稼働状況は get_split_status で確認できる。"},
     {"actions":["restart","start","stop"],"mode":"deferred","note":"コンテナ起動は Modal が管理。環境切替は apply_environment。"}
   ],
   "runpod": [
