@@ -23,6 +23,7 @@ async function setup(t) {
     if (r === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
     hits.push(r);
     const path = new URL(r.url).pathname;
+    if (path === "/models/refmods") return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
     if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
@@ -60,7 +61,7 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   const {sign, hits, call} = await setup(t);
   const service = await sign({sub:"", common_name:"studio.access"});
   const unknown = await sign({sub:"", common_name:"other.access"});
-  for (const path of ["/studio", "/studio/app.js", "/object_info", "/api/prompt", "/mcp-approvals/x", "/split/mode"])
+  for (const path of ["/studio", "/studio/app.js", "/studio/api/v1/models/refmods", "/object_info", "/api/prompt", "/mcp-approvals/x", "/split/mode"])
     assert.equal((await call(path, service)).status, 403, path);
   assert.equal((await worker.fetch(new Request("https://models.example.com/studio/api/v1/jobs",
     {headers:{"CF-Access-Jwt-Assertion":service}}), env)).status, 403);
@@ -96,6 +97,18 @@ test("the Studio page and API are limited to the owner, with same-origin writes"
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
   assert.equal(hits.length, 0);
   assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});
+
+test("Studio lists only the two model folders used by the owner's form", async t => {
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  for(const path of ["models/refmods?offset=bad","models/loras"]){
+    assert.ok((await call("/studio/api/v1/"+path,owner)).status>=400);
+  }
+  assert.equal(hits.length,0);
+  const res=await call("/studio/api/v1/models/refmods?offset=0",owner);
+  assert.equal(res.status,200);
+  assert.deepEqual((await res.json()).models,["example.safetensors"]);
 });
 
 test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before Modal", async t => {

@@ -620,6 +620,7 @@ export default {
       // Browser cookies ride along on cross-site requests; only same-origin pages may change state.
       if (owner && !["GET","HEAD"].includes(request.method) && request.headers.get("Origin") !== requestUrl.origin)
         return textResponse("Invalid origin.",403);
+      if (!owner && requestUrl.pathname.startsWith(STUDIO_API + "models/")) return textResponse("Studio is limited to the owner.",403);
       if (!studioApiPath) return studioPage(request);
       let media;
       try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,

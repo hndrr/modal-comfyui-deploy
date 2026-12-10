@@ -67,7 +67,7 @@
 /* Fields */
 .c-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;align-items:start}
 .c-field{display:grid;gap:5px;min-width:0}
-.c-field>.react-aria-Label{font-size:12px;font-weight:600;color:var(--muted)}
+.c-field>.react-aria-Label,label.c-field>span{font-size:12px;font-weight:600;color:var(--muted)}
 .c-field [slot=description]{font-size:11px;line-height:1.45;color:var(--muted)}
 .c-error{font-size:11px;color:light-dark(#b42318,#f07a6e)}
 :is(.composer,.c-popover) .c-field :is(.react-aria-Input,.react-aria-TextArea),:is(.composer,.c-popover) .c-select{width:100%;min-width:0;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);font:inherit;font-size:13px;outline:none;transition:border-color .15s}
@@ -75,6 +75,7 @@
 :is(.composer,.c-popover) .c-field :is([data-focused],[data-focus-visible]){border-color:var(--accent);outline:none}
 :is(.composer,.c-popover) .c-field [data-invalid]{border-color:light-dark(#b42318,#f07a6e)}
 :is(.composer,.c-popover) .c-select{display:flex;gap:8px;align-items:center;justify-content:space-between;text-align:left;cursor:pointer}
+.c-select .react-aria-SelectValue{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c-combo{position:relative;display:flex}
 :is(.composer,.c-popover) .c-combo .react-aria-Input{padding-right:36px}
 :is(.composer,.c-popover) .c-combo-button{position:absolute;top:4px;right:4px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--muted);cursor:pointer}
