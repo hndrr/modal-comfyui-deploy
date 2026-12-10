@@ -5,8 +5,15 @@
   "compatibility_flags": ["nodejs_compat"],
   "compatibility_date": "2026-08-01",
   "build": {
-    "command": "npm run build:viewer",
-    "watch_dir": ["dashboard", "viewer", "studio", "scripts/build-viewer.mjs", "src/bounded-response.ts", "src/delivery-link.ts", "src/h3-options.ts"]
+    "command": "npm run build:viewer && npm --prefix ../web run build:worker-ui",
+    "watch_dir": ["dashboard", "viewer", "studio", "scripts/build-viewer.mjs", "src/bounded-response.ts", "src/delivery-link.ts", "src/h3-options.ts", "../web/src", "../web/index.html", "../web/vite.config.ts"]
+  },
+  "assets": {
+    "directory": "./dist/asset-manager",
+    "binding": "ASSET_MANAGER_UI",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
   },
 
   // カスタムドメイン以外の入口を塞ぐ。外すと Cloudflare Access を迂回できる経路が復活する。

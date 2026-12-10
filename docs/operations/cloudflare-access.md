@@ -187,6 +187,7 @@ Cloudflare にログインし、Worker を先にデプロイする。この時�
 
 ```bash
 cd worker
+npm --prefix ../web ci
 npm install
 npx wrangler login
 npm run deploy

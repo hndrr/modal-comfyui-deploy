@@ -5,7 +5,7 @@ type Binding = { hostname: string; owner_email: string; models_origin: string; a
   key: string; secret: string };
 
 export async function splitGui(request: Request, raw: string | undefined, splitHost: boolean,
-  browserEmail: string | undefined): Promise<Response | null> {
+  browserEmail: string | undefined, assetUi: Fetcher): Promise<Response | null> {
   if (!raw || !splitHost) return null;
   const url = new URL(request.url);
   const match = /^\/(models|assets)(?:\/?$|\/_ui(\/.*)?$)/.exec(url.pathname);
@@ -47,6 +47,19 @@ export async function splitGui(request: Request, raw: string | undefined, splitH
   // Classify the same path without rewriting the URL sent to Modal.
   let route: string;
   try { route = decodeURI(target.pathname); } catch { return deny(400); }
+  if (gui === "assets" && route !== "/api" && !route.startsWith("/api/")) {
+    if (request.method !== "GET" && request.method !== "HEAD") return deny(405);
+    if (route !== "/" && route !== "/index.html" && !route.startsWith("/assets/")) return deny(404);
+    url.pathname = route === "/" ? "/index.html" : target.pathname;
+    url.search = "";
+    const file = await assetUi.fetch(new Request(url, { method: request.method }));
+    const headers = new Headers(file.headers);
+    headers.set("Cache-Control", "private, no-store");
+    headers.append("Vary", "Accept");
+    headers.set("Referrer-Policy", "same-origin");
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new Response(file.body, { status: file.status, headers });
+  }
   const headers = new Headers({ "Modal-Key": cfg.key, "Modal-Secret": cfg.secret });
   for (const name of ["Accept","Content-Type","Range","If-None-Match","If-Modified-Since","Last-Event-ID"]) {
     const value = request.headers.get(name);

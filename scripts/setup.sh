@@ -88,6 +88,7 @@ if [ "$action" = "prepare" ]; then
   if [ ! -e .env ]; then
     cp .env.example .env
   fi
+  npm --prefix web ci
   cd worker
   npm ci
   printf '環境準備が完了しました。ガイドに従ってログイン・接続先の確認へ進んでください。\n'

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { unstable_readConfig } from "wrangler";
 import worker from "../src/index.ts";
 
 test("owner-only pages share paths with existing ComfyUI JSON and bundles", async t => {
@@ -19,6 +21,16 @@ test("owner-only pages share paths with existing ComfyUI JSON and bundles", asyn
   const other = await sign({sub:"human",email:"other@example.com"});
   const machine = await sign({sub:"",common_name:"machine.access"});
   const oauth = await sign({sub:"human",email:"owner@example.com"},"mcp");
+  const staticRequests = [];
+  // Assets-first routing would serve a matching bundle before the owner check.
+  const {assets: staticConfig} = unstable_readConfig({config:fileURLToPath(new URL("../wrangler.jsonc",import.meta.url))});
+  assert.equal(staticConfig.run_worker_first,true);
+  env[staticConfig.binding] = {fetch: async req => {
+    staticRequests.push(req);
+    const path = new URL(req.url).pathname;
+    const files = {"/index.html":"<html>Asset Manager</html>", "/assets/ui.js":"// UI", "/assets/ui.css":"body{}"};
+    return path in files ? new Response(req.method === "HEAD" ? null : files[path]) : new Response(null,{status:404});
+  }};
   const calls = [];
   t.mock.method(globalThis,"fetch",async req => {
     if (req === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
@@ -29,13 +41,29 @@ test("owner-only pages share paths with existing ComfyUI JSON and bundles", asyn
     method:opts.method ?? "GET",headers:{Accept:accept, ...(token?{"CF-Access-Jwt-Assertion":token}:{}),
       Authorization:"Bearer other", Cookie:"CF_Binding=hidden", "CF-Access-Client-Secret":"hidden",
       "X-Forwarded-Host":"forged.example.com", ...opts.headers}}),env);
-  for (const path of ["/models","/assets","/models/_ui/config","/assets/_ui/api/assets"]) {
+  for (const path of ["/models","/assets","/assets/_ui/","/assets/_ui/assets/ui.js","/assets/_ui/assets/ui.css","/models/_ui/config","/assets/_ui/api/assets"]) {
     for (const token of [null,other,machine,oauth]) assert.equal((await call(path,token)).status,token===machine?410:403);
   }
   assert.equal((await call("/assets/_ui/api/assets",owner,"application/json",{method:"DELETE",headers:{Origin:"https://elsewhere.example"}})).status,403);
   assert.equal(calls.length,0);
+  assert.equal(staticRequests.length,0);
+  for (const [path, file] of [["/assets","/index.html"],["/assets/_ui/","/index.html"],
+      ["/assets/_ui/assets/ui.js","/assets/ui.js"],["/assets/_ui/assets/ui.css","/assets/ui.css"]]) {
+    const res = await call(path,owner);
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get("Cache-Control"),"private, no-store");
+    const req = staticRequests.at(-1);
+    assert.equal(new URL(req.url).pathname,file);
+    assert.equal(req.headers.get("CF-Access-Jwt-Assertion"),null);
+    assert.equal(req.headers.get("Cookie"),null);
+  }
+  const head = await call("/assets",owner,"text/html",{method:"HEAD"});
+  assert.equal(head.status,200);
+  assert.equal(head.body,null);
+  assert.equal((await call("/assets/_ui/assets/missing.js",owner)).status,404);
+  assert.equal(calls.length,0);
   assert.match(await (await call("/models",owner)).text(),/src="\/models\/_ui\/"/);
-  for (const [path, dst] of [["/assets",assets+"/"],["/models/_ui/config",models+"/config"],
+  for (const [path, dst] of [["/models/_ui/config",models+"/config"],
       ["/assets/_ui/api/assets?volume=ok",assets+"/api/assets?volume=ok"]]) {
     const res = await call(path,owner);
     assert.equal(res.status,200);

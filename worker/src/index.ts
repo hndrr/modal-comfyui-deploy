@@ -43,6 +43,7 @@ export interface Env {
   SPLIT_UI_ORIGIN?: string;
   /** Owner and fixed Modal origins for the two browser management pages. */
   SPLIT_ADMIN_GUIS?: string;
+  ASSET_MANAGER_UI: Fetcher;
   /** Modal origin -> { key, secret }; keep credentials for other workspaces intact. */
   MODAL_PROXY_CREDENTIALS?: string;
   /** Dedicated MCP service identity: { client_id, hostname, origin }. No client secret. */
@@ -693,7 +694,7 @@ export default {
 
     if (env.SPLIT_ADMIN_GUIS && env.SPLIT_UI_ORIGIN) {
       const gui = await splitGui(request, env.SPLIT_ADMIN_GUIS,
-        parseOrigins(env.SPLIT_UI_ORIGIN).get(requestUrl.hostname) === modalOrigin, identity.email);
+        parseOrigins(env.SPLIT_UI_ORIGIN).get(requestUrl.hostname) === modalOrigin, identity.email, env.ASSET_MANAGER_UI);
       if (gui) return gui;
     }
 

@@ -54,7 +54,7 @@ macOSまたはLinuxのBashで実行します。先にGit、uv、`.node-version` 
 ./scripts/setup.sh prepare
 ```
 
-このコマンドは `uv sync --locked --extra split-test`、未作成の場合だけ `.env.example` から `.env` のコピー、`worker/` の `npm ci` を行います。既存の `.env` を保持するため、再実行できます。Node.jsはCIと同じ版にそろえるため、指定版と異なる場合は依存導入前に終了します。
+このコマンドは `uv sync --locked --extra split-test`、未作成の場合だけ `.env.example` から `.env` のコピー、`web/` と `worker/` の `npm ci` を行います。既存の `.env` を保持するため、再実行できます。Node.jsはCIと同じ版にそろえるため、指定版と異なる場合は依存導入前に終了します。
 
 ### Modalの接続先を確認する
 
