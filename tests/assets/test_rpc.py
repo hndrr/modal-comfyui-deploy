@@ -235,6 +235,44 @@ class SavedThumbnailTests(unittest.TestCase):
         self.assertEqual(self.manager.download_listed_asset.call_count, 2)
         self.assertEqual(list(self.saved.rglob("*.jpg"))[0].read_bytes(), Path(third["path"]).read_bytes())
 
+    def test_failed_cleanup_cannot_restore_old_thumbnail_after_restart(self):
+        params = {"path": self.entry.path, "thumbnail": True}
+        before = self.call("materialize", **params)
+        self.color = "blue"
+        with (mock.patch.object(asset_rpc.shutil, "rmtree", side_effect=OSError("busy")),
+              self.assertLogs(level="WARNING")):
+            self.call("upload", destination="day", files=["a.png"], overwrite=True)
+        # Simulate the next container reading only the persistent Volume.
+        with (mock.patch.multiple(asset_rpc, THUMB_DIR=self.root / "cold-thumbs",
+                                  CACHE_DIR=self.root / "cold-files"),
+              mock.patch.dict(asset_rpc._local_revision, clear=True)):
+            after = self.call("materialize", **params)
+        self.assertNotEqual(before["etag"], after["etag"])
+        self.assertEqual(self.manager.download_listed_asset.call_count, 2)
+
+    def test_other_previews_complete_while_a_folder_is_being_removed(self):
+        remove = asset_rpc.shutil.rmtree
+        started, resume = threading.Event(), threading.Event()
+
+        def slow_remove(path):
+            started.set()
+            self.assertTrue(resume.wait(5))
+            remove(path)
+
+        asset_rpc._saved_node(self.entry.volume, "old-folder/a.png").mkdir(parents=True)
+        with (mock.patch.object(asset_rpc.shutil, "rmtree", side_effect=slow_remove),
+              mock.patch.object(asset_rpc, "VIDEO_LOCK_TIMEOUT_SEC", 0.01),
+              ThreadPoolExecutor(max_workers=2) as pool):
+            deletion = pool.submit(self.call, "delete", path="old-folder", recursive=True)
+            try:
+                self.assertTrue(started.wait(2))
+                preview = pool.submit(self.call, "materialize", path=self.entry.path, thumbnail=True)
+                self.assertTrue(Path(preview.result(2)["path"]).is_file())
+                self.call("video_info", path="elsewhere.mp4")
+            finally:
+                resume.set()
+            deletion.result(2)
+
     def test_external_removal_reconciles_full_listing_before_search_and_pagination(self):
         nodes = [asset_rpc._saved_node(self.entry.volume, f"day/{name}")
                  for name in ("a.png", "b.png", "c.png", "removed")]
@@ -244,9 +282,14 @@ class SavedThumbnailTests(unittest.TestCase):
         self.manager.list_assets.return_value = [
             replace(self.entry, name=name, path=f"day/{name}") for name in ("a.png", "b.png", "c.png")
         ]
-        result = self.call("list", path="day", search=".png", page_size=1, refresh=True)
-        self.assertEqual(len(result["entries"]), 1)
-        self.call("list", path="day", search="a.png")
+        with mock.patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir) as scans:
+            result = self.call("list", path="day", search=".png", page_size=1, refresh=True)
+            self.assertEqual(len(result["entries"]), 1)
+            self.call("list", path="day", search="a.png")
+            self.call("list", path="day", page=2, page_size=1)
+            scans.assert_called_once_with(nodes[0].parent)
+            self.call("list", path="day", refresh=True)
+            self.assertEqual(scans.call_count, 2)
         self.assertEqual([node.exists() for node in nodes], [True, True, True, False])
 
     def test_moves_and_bulk_folder_deletion_remove_only_successful_paths(self):

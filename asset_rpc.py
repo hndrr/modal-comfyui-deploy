@@ -17,10 +17,13 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
+from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from modal.exception import ResourceExhaustedError
 
@@ -118,6 +121,7 @@ class _DirectoryListing:
     # Set when the in-flight listing, including its backoff, finishes.
     fetching: threading.Event | None = None
     snapshot: tuple[float, list[AssetEntry]] | None = None
+    pruned_at: float | None = None
     # Requests already queued when retries ran out share the same failure.
     rate_limit: tuple[float, str] | None = None
 
@@ -125,7 +129,7 @@ class _DirectoryListing:
 _list_lock = threading.Lock()
 _list_cache: dict[str, _DirectoryListing] = {}
 _thumb_lock = threading.Lock()
-_thumb_inflight: dict[Path, threading.Event] = {}
+_thumb_locks: WeakValueDictionary[PurePosixPath, threading.Lock] = WeakValueDictionary()
 # An upload can replace a file with the same size within one Modal mtime tick.
 _local_revision: dict[PurePosixPath, int] = {}
 _process_revision = time.monotonic_ns()
@@ -249,7 +253,8 @@ def _entry_revision(entry: AssetEntry) -> int:
     if SAVED_THUMBS is None:
         return 0
     key = PurePosixPath(entry.volume, entry.path)
-    return max(_local_revision.get(path, _process_revision) for path in (key, *key.parents))
+    with _thumb_lock:
+        return max(_local_revision.get(path, _process_revision) for path in (key, *key.parents))
 
 
 def _cached_path(entry: AssetEntry) -> Path:
@@ -268,31 +273,52 @@ def _saved_node(volume: str, path: str) -> Path:
     return node
 
 
-def _discard_saved_thumbnails(volume: str, paths: list[str]) -> None:
+def _detach_saved_thumbnails(volume: str, paths: list[str]) -> list[Path]:
+    detached = []
     if SAVED_THUMBS is None:
-        return
+        return detached
     for path in paths:
+        path = normalize_volume_path(path, allow_root=False)
         with _thumb_lock:
-            path = normalize_volume_path(path, allow_root=False)
             _local_revision[PurePosixPath(volume, path)] = time.monotonic_ns()
-            node = _saved_node(volume, path)
-            try:
-                shutil.rmtree(node)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logging.warning("Could not remove saved thumbnail directory %s", node, exc_info=True)
+        # Detach the old generation before removing any files. A failed cleanup
+        # can then never become a cache hit, even after a container restart.
+        discarded = SAVED_THUMBS / f".discarded-{uuid4().hex}"
+        try:
+            _saved_node(volume, path).rename(discarded)
+        except FileNotFoundError:
+            continue
+        detached.append(discarded)
+    return detached
+
+
+def _remove_detached_thumbnails(paths: Iterable[Path]) -> None:
+    for path in paths:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logging.warning("Could not remove discarded thumbnails %s", path, exc_info=True)
 
 
 def _prune_missing_thumbnails(volume: str, path: str, entries: list[AssetEntry]) -> None:
+    key = f"{volume}:{path}"
+    listing = _list_cache.get(key)
+    if listing is None:
+        return
+    with listing.lock:
+        snapshot = listing.snapshot
+        if not snapshot or snapshot[1] is not entries or listing.pruned_at == snapshot[0]:
+            return
+        listing.pruned_at = snapshot[0]
     children = _saved_node(volume, path) / "children"
     try:
         names = {entry.name for entry in entries}
         missing = [str(PurePosixPath(path, child.name)) for child in children.iterdir()
                    if child.name not in names]
-        listing = _list_cache.get(f"{volume}:{path}")
-        if listing and listing.snapshot and listing.snapshot[1] is entries:
-            _discard_saved_thumbnails(volume, missing)
+        if _list_cache.get(key) is listing and listing.snapshot is snapshot:
+            _remove_detached_thumbnails(_detach_saved_thumbnails(volume, missing))
     except FileNotFoundError:
         pass
     except OSError:
@@ -570,30 +596,27 @@ def _ensure_thumbnail(entry: AssetEntry) -> dict[str, Any]:
     etag = _entry_digest(entry, kind="thumb")
     saved = _saved_node(entry.volume, entry.path) / f"{etag}.jpg" if SAVED_THUMBS else None
 
-    # Single-flight per cache key so a grid of identical URLs doesn't stampede Modal.
+    key = PurePosixPath(entry.volume, entry.path)
     with _thumb_lock:
+        lock = _thumb_locks.get(key)
+        if lock is None:
+            lock = _thumb_locks[key] = threading.Lock()
+    if not lock.acquire(timeout=THUMB_WAIT_TIMEOUT_SEC):
+        raise TimeoutError(f"Thumbnail generation timed out for {entry.path}")
+    try:
         revision = _entry_revision(entry)
         prefix = f"{revision}-" if revision else ""
         dest = THUMB_DIR / f"{prefix}{etag}.jpg"
-        if dest.is_file() and dest.stat().st_size:
-            return _thumb_payload(entry, dest, etag)
-        if saved is not None and saved.is_file() and saved.stat().st_size:
-            return _thumb_payload(entry, saved, etag)
-        event = _thumb_inflight.get(dest)
-        if event is None:
-            event = threading.Event()
-            _thumb_inflight[dest] = event
-            leader = True
-        else:
-            leader = False
+        for candidate in (dest, saved):
+            if candidate is None:
+                continue
+            try:
+                payload = _thumb_payload(entry, candidate, etag)
+            except FileNotFoundError:
+                continue
+            if payload["size"]:
+                return payload
 
-    if not leader:
-        event.wait(timeout=THUMB_WAIT_TIMEOUT_SEC)
-        if dest.exists() and dest.stat().st_size > 0:
-            return _thumb_payload(entry, dest, etag)
-        raise RuntimeError(f"Thumbnail generation failed for {entry.path}")
-
-    try:
         if entry.media_type == "image":
             original = Path(_materialize(entry)["path"])
             _resize_image_to_jpeg(original, dest)
@@ -603,26 +626,27 @@ def _ensure_thumbnail(entry: AssetEntry) -> dict[str, Any]:
             _write_placeholder_jpeg(dest, color=(24, 24, 27))
             return _thumb_payload(entry, dest, etag)
 
-        if saved is not None:
-            with _thumb_lock:
-                # A GUI mutation may have removed this asset during frame extraction.
-                if revision == _entry_revision(entry):
-                    try:
-                        saved.parent.mkdir(parents=True, exist_ok=True)
-                        with tempfile.TemporaryDirectory(dir=saved.parent) as staging:
-                            tmp = Path(staging) / "thumb.jpg"
-                            shutil.copyfile(dest, tmp)
-                            tmp.replace(saved)
+        if saved is not None and revision == _entry_revision(entry):
+            try:
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                # Detaching a file or ancestor folder also moves this staging
+                # file, so an old generation cannot publish into its replacement.
+                with tempfile.NamedTemporaryFile(dir=saved.parent, delete=False) as staging:
+                    tmp = Path(staging.name)
+                try:
+                    shutil.copyfile(dest, tmp)
+                    if revision == _entry_revision(entry):
+                        tmp.replace(saved)
                         for old in saved.parent.glob("*.jpg"):
                             if old != saved:
                                 old.unlink(missing_ok=True)
-                    except OSError:
-                        logging.warning("Could not save thumbnail for %s", entry.path, exc_info=True)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            except OSError:
+                logging.warning("Could not save thumbnail for %s", entry.path, exc_info=True)
         return _thumb_payload(entry, dest, etag)
     finally:
-        with _thumb_lock:
-            _thumb_inflight.pop(dest, None)
-        event.set()
+        lock.release()
 
 
 def _entry_from_params(params: dict[str, Any], since: float | None = None) -> AssetEntry:
@@ -714,8 +738,9 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params.get("files") or [],
                     bool(params.get("overwrite", False)),
                 )
-                _discard_saved_thumbnails(params["volume"], paths)
+                detached = _detach_saved_thumbnails(params["volume"], paths)
             _invalidate_list_cache(params["volume"])
+            _remove_detached_thumbnails(detached)
             result = {
                 "message": "アップロード完了: " + ", ".join(paths),
                 "paths": paths,
@@ -729,10 +754,11 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params["destination_path"],
                     bool(params.get("overwrite", False)),
                 )
-                _discard_saved_thumbnails(params["source_volume"], [params["source_path"]])
-                _discard_saved_thumbnails(params["destination_volume"], [moved])
+                detached = _detach_saved_thumbnails(params["source_volume"], [params["source_path"]])
+                detached.extend(_detach_saved_thumbnails(params["destination_volume"], [moved]))
             _invalidate_list_cache(params["source_volume"])
             _invalidate_list_cache(params["destination_volume"])
+            _remove_detached_thumbnails(detached)
             result = {
                 "message": f"移動完了: {params['destination_volume']}:{moved}",
                 "paths": [moved],
@@ -756,8 +782,9 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                     params["path"],
                     recursive=bool(params.get("recursive", False)),
                 )
-                _discard_saved_thumbnails(params["volume"], [params["path"]])
+                detached = _detach_saved_thumbnails(params["volume"], [params["path"]])
             _invalidate_list_cache(params["volume"])
+            _remove_detached_thumbnails(detached)
             result = {
                 "message": f"削除完了: {params['volume']}:{params['path']}",
                 "paths": [params["path"]],
@@ -887,8 +914,9 @@ def handle_delete_many(
                         failed.append({"path": path_value, "error": error or "unknown"})
                 _emit_progress()
 
-        _discard_saved_thumbnails(volume, deleted)
+        detached = _detach_saved_thumbnails(volume, deleted)
         _invalidate_list_cache(volume)
+        _remove_detached_thumbnails(detached)
         msg = f"削除完了: {len(deleted)}件"
         if failed:
             msg += f" / 失敗 {len(failed)}件"
@@ -981,6 +1009,11 @@ def main() -> None:
     idle low-priority workers.
     """
     import queue
+
+    if SAVED_THUMBS is not None:
+        leftovers = list(SAVED_THUMBS.glob(".discarded-*"))
+        if leftovers:
+            threading.Thread(target=_remove_detached_thumbnails, args=(leftovers,), daemon=True).start()
 
     high_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
     low_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
