@@ -293,6 +293,20 @@ class SavedThumbnailTests(unittest.TestCase):
         self.assertEqual(len(list(self.saved.rglob("*.jpg"))), 1)
 
 
+class VideoPreviewLockTests(unittest.TestCase):
+    def test_video_read_gives_up_while_a_mutation_holds_the_lock(self):
+        # Waiting past the bridge deadline would restart the worker and fail the upload.
+        manager = mock.Mock()
+        with (mock.patch.multiple(asset_rpc, MANAGER=manager, VIDEO_LOCK_TIMEOUT_SEC=0.01),
+              asset_rpc.LOCK):
+            response = asset_rpc.handle({"id": 1, "method": "video_info",
+                                         "params": {"volume": "comfy-inputs", "path": "a.mp4"}})
+        self.assertFalse(response["ok"])
+        self.assertIn("waiting for another asset operation", response["error"])
+        manager.read_video_preview.assert_not_called()
+        self.assertFalse(asset_rpc.LOCK.locked())
+
+
 class VideoPosterExtractionTests(unittest.TestCase):
     def test_extract_tries_multiple_strategies_until_one_succeeds(self) -> None:
         calls: list[list[str]] = []

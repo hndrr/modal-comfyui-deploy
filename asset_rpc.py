@@ -52,6 +52,9 @@ SORT_CHOICES = {
 DEFAULT_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 200
 LIST_CACHE_TTL_SEC = 60.0
+# Uploads and moves hold LOCK until they finish. Give up on a video read well
+# before the Node bridge deadline, which would restart this worker mid-operation.
+VIDEO_LOCK_TIMEOUT_SEC = 30.0
 # Long edge for generated JPEG thumbnails (images + video posters).
 THUMB_MAX_EDGE = max(64, min(1024, int(os.getenv("COMFY_ASSET_THUMB_MAX", "256"))))
 THUMB_JPEG_QUALITY = max(40, min(95, int(os.getenv("COMFY_ASSET_THUMB_QUALITY", "80"))))
@@ -685,7 +688,9 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
         elif method in {"video_info", "video_read"}:
             # Cross-volume moves also reload mounts under LOCK. Keep each file
             # open only for the disk read, never while waiting on the browser.
-            with LOCK:
+            if not LOCK.acquire(timeout=VIDEO_LOCK_TIMEOUT_SEC):
+                raise TimeoutError("Video preview is waiting for another asset operation")
+            try:
                 if method == "video_info":
                     result = MANAGER.read_video_preview(params["volume"], params["path"])
                 else:
@@ -693,6 +698,8 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                         params["volume"], params["path"], version=params["version"],
                         offset=params["offset"], length=params["length"],
                     )
+            finally:
+                LOCK.release()
         elif method == "materialize":
             entry = _entry_from_params(params, request.get("received_at"))
             if entry.is_directory:
