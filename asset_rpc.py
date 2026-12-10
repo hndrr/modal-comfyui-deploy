@@ -682,6 +682,17 @@ def handle(request: dict[str, Any]) -> dict[str, Any]:
                 "status": status,
                 "entries": [_record(e) for e in page_entries],
             }
+        elif method in {"video_info", "video_read"}:
+            # Cross-volume moves also reload mounts under LOCK. Keep each file
+            # open only for the disk read, never while waiting on the browser.
+            with LOCK:
+                if method == "video_info":
+                    result = MANAGER.read_video_preview(params["volume"], params["path"])
+                else:
+                    result = MANAGER.read_video_preview(
+                        params["volume"], params["path"], version=params["version"],
+                        offset=params["offset"], length=params["length"],
+                    )
         elif method == "materialize":
             entry = _entry_from_params(params, request.get("received_at"))
             if entry.is_directory:
@@ -911,6 +922,8 @@ def _is_high_priority(request: dict[str, Any]) -> bool:
         # Full content (preview/download) is high; thumbnails are low.
         return not bool(params.get("image_only") or params.get("thumbnail"))
     if method in {
+        "video_info",
+        "video_read",
         "list",
         "upload",
         "move",

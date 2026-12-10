@@ -40,7 +40,7 @@ export const IMAGE_EXTENSIONS = new Set([
   ".png",
   ".webp",
 ]);
-export const VIDEO_EXTENSIONS = new Set([".m4v", ".mov", ".mp4", ".webm"]);
+export const VIDEO_EXTENSIONS = new Set([".avi", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".webm"]);
 export const AUDIO_EXTENSIONS = new Set([
   ".flac",
   ".m4a",

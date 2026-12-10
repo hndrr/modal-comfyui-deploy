@@ -239,6 +239,41 @@ class AssetManager:
     def _volume(self, name: str):
         return self._volume_factory(validate_volume(name))
 
+    def read_video_preview(self, volume: str, path: str, *, version: str | None = None,
+                           offset: int = 0, length: int = 0) -> dict | str:
+        """Inspect a fresh mount or read one bounded chunk of that file version."""
+        import base64
+        from comfy_split.media_server import BLOCK, etag, regular_file
+
+        root = Path(os.environ["COMFY_ASSET_MOUNT_ROOT"]) / validate_volume(volume)
+        name = normalize_volume_path(path, allow_root=False)
+        if classify_media(name, "file") != "video":
+            raise ValueError("Expected a video")
+        if version is None:
+            self._volume(volume).reload()
+        elif not (type(offset) is int and offset >= 0 and type(length) is int and 0 < length <= BLOCK):
+            raise ValueError("Invalid video read range")
+        try:
+            # Preserve links to files within this Volume. Open the resolved
+            # components without following subsequent link replacements.
+            root = root.resolve(strict=True)
+            target = (root / name).resolve(strict=True)
+            if target == root or not target.is_relative_to(root):
+                raise FileNotFoundError("Video does not exist")
+            with regular_file(root, target.relative_to(root).parts) as fd:
+                info = os.fstat(fd)
+                if version is None:
+                    return {"size": info.st_size, "version": etag(info), "chunkSize": BLOCK,
+                            "mediaType": mimetypes.guess_type(name)[0] or "application/octet-stream"}
+                if etag(info) != version:
+                    raise OSError("Video changed during playback")
+                data = os.pread(fd, length, offset)
+                if len(data) != length:
+                    raise OSError("Incomplete video read")
+        except FileNotFoundError:
+            raise FileNotFoundError("Video does not exist") from None
+        return base64.b64encode(data).decode("ascii")
+
     def _find_entry(self, volume: str, path: str) -> AssetEntry:
         normalized = normalize_volume_path(path, allow_root=False)
         parent = PurePosixPath(normalized).parent.as_posix()

@@ -120,6 +120,35 @@ describe("asset streaming", () => {
     }
   });
 
+  it("reads only the requested video bytes from the mount and stops after cancellation", async () => {
+    vi.stubEnv("COMFY_ASSET_MOUNT_ROOT", "/volumes");
+    try {
+      const source = Buffer.from("0123456789");
+      const read = vi.fn(async (offset: number, length: number) => source.subarray(offset, offset + length));
+      const openVideo = vi.fn(async () => ({ size: source.length, mediaType: "video/mp4", chunkSize: 4, read }));
+      const app = createApp({ manager: { openVideo } as unknown as AssetManager });
+      const url = "/api/assets/content?volume=comfy-inputs&path=video.mp4";
+      for (const [range, offset] of [["bytes=0-1", 0], ["bytes=-2", 8]] as const) {
+        const response = await app.request(url, { headers: { Range: range } });
+        expect(response.status).toBe(206);
+        expect(await response.text()).toBe(source.toString("utf8", offset, offset + 2));
+        expect(read).toHaveBeenLastCalledWith(offset, 2);
+      }
+      read.mockClear();
+      expect((await app.request(url, { headers: { Range: "bytes=10-" } })).status).toBe(416);
+      expect((await app.request(url, { method: "HEAD" })).body).toBeNull();
+      const response = await app.request(url);
+      expect(response.status).toBe(200);
+      expect(read).not.toHaveBeenCalled();
+      const reader = response.body!.getReader();
+      expect((await reader.read()).value).toEqual(source.subarray(0, 4));
+      await reader.cancel();
+      expect(read.mock.calls).toEqual([[0, 4]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("returns 416 and removes the lease for an unsatisfiable range", async () => {
     const { app, directory, localPath } = await fixture();
     try {
