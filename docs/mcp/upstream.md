@@ -1,6 +1,6 @@
 # 上流と split のツール対応表
 
-artokun/comfyui-mcp 0.52.206 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
+artokun/comfyui-mcp 0.52.207 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
 
 「上流を使用」は split の CPU で元の npm パッケージを呼びます。「split で代替」は右欄に記載した範囲の機能を提供します。「未提供」はこの HTTPS 接続では呼べません。クライアントは HTTPS 接続に統一しています。CPU 内で呼ぶ上流パッケージは残します。
 
@@ -55,6 +55,7 @@ artokun/comfyui-mcp 0.52.206 の全ツール（41件）とそのアクション�
 | `queue` | `get_workflow`、`cancel`、`cancel_queued` | split で代替 | get_job_workflow、cancel_job で1件を指定。 |
 | `queue` | `move`、`edit`、`clear` | 未提供 | 予約済みのグラフ・順番は変更しない。全消去は他ジョブに影響する。 |
 | `report_issue` | 引数 action なし | 未提供 | 外部への課題投稿を制作接続には含めない。 |
+| `restart_comfyui` | `status` | 未提供 | 停止後に上流ツールが ComfyUI を再起動できるか調べる機能。Split のコンテナは Modal が管理し、現在の稼働状況は get_split_status で確認できる。 |
 | `restart_comfyui` | `restart`、`start`、`stop` | 未提供 | コンテナ起動は Modal が管理。環境切替は apply_environment。 |
 | `runpod` | `create`、`start`、`stop`、`status`、`list`、`connect`、`use_local`、`deploy_link` | 未提供 | 別プロバイダー。Modal の管理と認証を共有しない。 |
 | `runpod_watch` | `watch`、`unwatch`、`troubleshoot` | 未提供 | 別プロバイダーの監視。 |
