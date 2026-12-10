@@ -255,7 +255,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | --- | --- | --- |
 | [NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) | 13.0 系 | [NVIDIA CUDA EULA・同梱コンポーネントの条件](https://docs.nvidia.com/cuda/archive/13.0.0/eula/index.html) |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | apt で導入（版固定なし） | [LGPL / GPL など（ビルド構成による）](https://github.com/FFmpeg/FFmpeg/blob/master/LICENSE.md) |
-| [Node.js](https://github.com/nodejs/node) | Split app の MCP 実行環境は 24.22.2 | [MIT・同梱コンポーネントのライセンス](https://github.com/nodejs/node/blob/v24.22.2/LICENSE) |
+| [Node.js](https://github.com/nodejs/node) | Split app の MCP 実行環境は 24.24.0 | [MIT・同梱コンポーネントのライセンス](https://github.com/nodejs/node/blob/v24.24.0/LICENSE) |
 
 #### 導入するカスタムノード
 
