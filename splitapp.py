@@ -173,11 +173,11 @@ app = modal.App(APP_NAME)
 # Only this image preloads CPU ComfyUI during module import, before Modal's
 # snapshot point. Keep the existing function identity, proxy auth and URL.
 def remote_mcp_image(base):
-    archive = "node-v24.22.2-linux-x64.tar.xz"
+    archive = "node-v24.24.0-linux-x64.tar.xz"
     cpu = base.run_commands(
         "python -m comfy_split.manager_scan /opt/split-core",
-        f"curl -fsSL --retry 3 https://nodejs.org/dist/v24.22.2/{archive} -o /tmp/{archive}",
-        f"echo '48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75  /tmp/{archive}' | sha256sum -c -",
+        f"curl -fsSL --retry 3 https://nodejs.org/dist/v24.24.0/{archive} -o /tmp/{archive}",
+        f"echo 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  /tmp/{archive}' | sha256sum -c -",
         f"tar -xJf /tmp/{archive} --strip-components=1 -C /usr/local && rm /tmp/{archive}",
     )
     for filename in ("package.json", "package-lock.json", ".npmrc"):
