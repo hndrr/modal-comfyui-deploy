@@ -297,7 +297,8 @@ export default function App() {
   }, [loading, busy]);
 
   const elapsedSec = Math.max(0, Math.round((now - loadStartedAt) / 1000));
-  const showBootOverlay = initialLoad && loading && !data && !error;
+  // The Worker can display the tabs while the first Modal container starts.
+  const showBootOverlay = import.meta.env.MODE !== "worker" && initialLoad && loading && !data && !error;
 
   useEffect(() => {
     setUploadDest(path);

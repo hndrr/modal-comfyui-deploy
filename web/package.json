@@ -8,6 +8,7 @@
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
     "build": "vite build && tsc -p tsconfig.server.json",
+    "build:worker-ui": "vite build --mode worker --base=/assets/_ui/ --outDir ../worker/dist/asset-manager --emptyOutDir",
     "start": "NODE_ENV=production node server-dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest"
