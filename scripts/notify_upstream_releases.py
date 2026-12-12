@@ -22,14 +22,14 @@ COMFY, TELA, MCP = UPSTREAMS
 MODAL = "pypi/modal"
 SCOPE = {
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
-    TELA: "Tela 本体は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
+    TELA: "H3 用の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
           "引数、プリセットを generate_h3 や Studio に公開するか、この Issue で判断します。"
-          "既存の画像・動画生成、GPU と量子化設定への影響も確認します。",
+          "既存の画像・動画生成、GPU と量子化設定への影響も確認します。"
+          f"RelayVSR X2 は Tela {relayvsr.TELA_TAG} 固定です。更新する場合は C API と2倍拡大時の画角・時刻・音声を確認します。",
     MCP: "Split のワークフロー編集・ノード照会。上流のツールや引数をリモート MCP で公開できるか。",
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
 }
 ENGINES = (
-    ("stable-diffusion.cpp", relayvsr.ENGINE_REPO, relayvsr.ENGINE_REV, "RelayVSR X2 の sd-cli・DGL スクリプトと CUDA ビルド、動画の2倍アップスケール。"),
     ("FlashVSR+", flashvsr.ENGINE_REPO, flashvsr.SOURCE_REV, "FlashVSR+ Turbo の推論コード・依存パッケージと L40S での2倍アップスケール。"),
 )
 MODELS = (

@@ -416,6 +416,11 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   }
   assert.ok(!(await submit({request_id:"res",mode:"ref2va",prompt:"a rolling ball",sampler:"res_multistep"})).isError);
   assert.equal(sent.body.sampler,"res_multistep");
+  const partial={mode:"ref2va",prompt:"rain",sampler:"res_2s",audio:"forced",refs:["guide.mp4"],
+    audio_window:{start_ms:400,end_ms:2800}};
+  assert.ok(!(await submit({request_id:"partial",...partial})).isError);
+  assert.deepEqual(sent.body,partial);
+  assert.ok((await submit({request_id:"invalid",...partial,audio_window:{start_ms:0.5,end_ms:100}})).isError);
   const out=JSON.parse(r.content[0].text);
   assert.equal(out.prompt_id,'33333333-3333-4333-8333-333333333333');
   assert.equal(out.backend,'tela');
