@@ -186,7 +186,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
         <span className="c-attach-media">{shown?(shown.video?<video src={shown.url} muted playsInline preload="metadata"/>:<img src={shown.url} alt=""/>)
           :<span className="c-attach-icon"><Plus/></span>}</span>
         <span className="c-attach-text"><span className="c-attach-label">{label}</span>
-          <span className="c-attach-name">{upload?(upload.percent===0?"準備中…":`アップロード中 ${upload.percent}%`):value||`${kinds}を追加`}</span></span>
+          <span className="c-attach-name">{upload?(upload.percent===0?"準備中…":`アップロード中 ${upload.percent}%`):value||(acceptedTypes.length>1?kinds:`${kinds}を追加`)}</span></span>
       </Button>
     </DropZone>
     <Popover className="c-popover c-sheet" placement="top start" triggerRef={triggerRef} isOpen={open} onOpenChange={setOpen}>
@@ -236,11 +236,12 @@ type RefMod={name:string;strength?:number;copies?:number};
 type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
 export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
   frames:number;seed:number;audio?:string;audio_window?:{start_ms:number;end_ms:number};output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
-  refs?:Reference[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
+  refs?:(string|Reference)[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
   refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
   window_frames?:number;window_blend?:string;keyframe_until?:number};
 export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
   const [attached,showAttachments]=useState(false),[attachmentKey,rekey]=useState(0);
+  const [expanded,setExpanded]=useState(false);
   const currentSource=useRef(source);
   const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
@@ -282,7 +283,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   }
   useEffect(()=>{
     if(!source)return;
-    currentSource.current=source;rekey(n=>n+1);
+    currentSource.current=source;rekey(n=>n+1);setExpanded(false);
     setResult(undefined);setDraft(undefined);setEnhancing(false);
     if("sound" in source){
       if(mode==="image")changeMode("fl2va");
@@ -307,7 +308,10 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     else if(RESOLUTIONS.some(([v])=>v===dims))setResolution(dims);
     else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
     let pin=0;
-    setRefs(s.refs?.length?s.refs.map(({filename,size})=>({filename,size,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""})):[{filename:"",pin:""}]);
+    setRefs(s.refs?.length?s.refs.map(ref=>{
+      const {filename,size}=typeof ref==="string"?{filename:ref}:ref;
+      return {filename,size,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""};
+    }):[{filename:"",pin:""}]);
     setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
     setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
     setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
@@ -336,7 +340,9 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   }
   function changeMode(next:Mode){
     if(next===mode)return;
-    setMode(next);changePreset(PRESETS[next][0]);
+    setMode(next);changePreset(PRESETS[next][0]);setExpanded(false);
+    // Keep completed previews between video modes, but discard unfinished uploads on a switch.
+    if(uploads.busy)rekey(n=>n+1);
     if(next==="image"||mode==="image"){setFormat("");setCanvas("");setMask("");setDenoise("1.0");setFacefix(false)}
   }
   function build(){
@@ -418,11 +424,22 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*",onRemove?:()=>void)=>
     <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}
       onRemove={onRemove} removeDisabled={uploads.busy}/>;
+  const hasRefs=refs.some(ref=>ref.filename);
+  const hasSecondary=mode==="fl2va"?hasRefs:!!(first||last);
+  const frameInputs=<div key="frames" className="c-attach-slot">
+    {picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}
+  </div>;
+  // A finished upload writes to its row index, so rows stay put while one is in flight.
+  const referenceInputs=<div key="refs" className="c-attach-slot">
+    {refs.map((ref,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,ref.filename,v=>setRefs(r=>r.map((x,j)=>j===i?{filename:v,pin:""}:x)),"image/*,video/*,audio/*",
+      refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
+    {hasRefs&&refs.length<(mode==="ref2va"&&!remake?H3_MAX_REFS:9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,{filename:"",pin:""}])}><Plus/>参照素材を追加</Button>}
+  </div>;
   const summary=[size.replace("x"," × "),mode!=="image"&&secondsLabel(frames),seed!=="-1"&&seed&&`seed ${seed}`].filter(Boolean).join(" · ");
   return <Form className={compact?"composer floating":"composer"} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2 className="c-title">H3 で生成（Tela）</h2>
     {compact?<Button className="attach-toggle" aria-label="参照素材を選択" aria-expanded={attached} onPress={()=>showAttachments(!attached)}>
-      <Plus/>{(!!refs[0]?.filename||first||last||canvas)&&<i/>}</Button>:<>
+      <Plus/>{((mode!=="image"&&(hasRefs||first||last))||canvas)&&<i/>}</Button>:<>
     <ToggleButtonGroup className="c-segmented" aria-label="作るもの" selectionMode="single" disallowEmptySelection
       selectedKeys={[mode==="image"?"image":"video"]} onSelectionChange={keys=>changeMode(keys.has("image")?"image":mode==="image"?"fl2va":mode)}>
       <ToggleButton className="c-segment" id="video">動画</ToggleButton><ToggleButton className="c-segment" id="image">画像</ToggleButton>
@@ -434,12 +451,14 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     </div>
     <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div hidden={compact&&!attached}><div className="c-attachments" key={mode+attachmentKey}>
-      {mode!=="image"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
-      {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
-      {mode!=="image"&&<>{refs.map((ref,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,ref.filename,v=>setRefs(r=>r.map((x,j)=>j===i?{filename:v,pin:""}:x)),"image/*,video/*,audio/*",
-          refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
-        {refs.length<(mode==="ref2va"&&!remake ? H3_MAX_REFS : 9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,{filename:"",pin:""}])}><Plus/><span>参照素材を追加</span></Button>}</>}
+    <div hidden={compact&&!attached}><div className={mode==="image"?"c-attachments":"c-attachments c-video-inputs"} key={mode==="image"?"image"+attachmentKey:attachmentKey}>
+      {mode!=="image"&&<>
+        {mode==="fl2va"?frameInputs:referenceInputs}
+        {!hasSecondary&&<Button className="c-attach-add" aria-expanded={expanded} isDisabled={uploads.busy} onPress={()=>setExpanded(!expanded)}>
+          {expanded?<Chevron/>:<Plus/>}{mode==="fl2va"?"参照素材":"開始・終了フレーム"}
+        </Button>}
+        {(expanded||hasSecondary)&&(mode==="fl2va"?referenceInputs:frameInputs)}
+      </>}
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
       {canvas&&picker("マスク（白い部分を編集）",typeof mask==="string"?mask:mask.filename,setMask,"image/*,video/*")}
     </div>
