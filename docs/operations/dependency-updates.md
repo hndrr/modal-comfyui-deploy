@@ -6,6 +6,6 @@ GitHub Actions は毎時17分に上流を確認します。ComfyUI・tela・comf
 
 リリースノートとコミット件名からは変更内容を抜粋し、転載時に外部 Issue・PR の参照と投稿者のメンションを取り除きます。原文は公式リリースとコミット差分のリンクから確認できます。
 
-Tela の Issue には直前の安定版との差分が載ります。新しい生成モードや引数を `generate_h3` と Studio で提供するかを Issue ごとに判断します。推論エンジンの版は Split のデプロイ時に決まり、H3 のモデルの重みはモデル Volume で管理します。
+Tela の Issue には直前の安定版との差分が載ります。新しい生成モードや引数を `generate_h3` と Studio で提供するかを Issue ごとに判断します。H3 用の版は Split のデプロイ時に決まり、モデルの重みはモデル Volume で管理します。RelayVSR X2 用の Tela は `comfy_split/relayvsr.py` でタグと配布物の SHA-256 を固定しています。更新する場合は、C API の互換性と拡大後の画角・フレーム時刻・音声を確認します。
 
-動画アップスケール用の stable-diffusion.cpp と FlashVSR+ は、ビルドに使う固定 SHA と上流の既定ブランチを比較します。Hugging Face は、RelayVSR X2 と FlashVSR+ Turbo のイメージが取得するファイルの内容変更・追加・削除を通知します。同じ重みのままモデルカードだけが変わった場合は通知を省きます。
+FlashVSR+ は、ビルドに使う固定 SHA と上流の既定ブランチを比較します。Hugging Face は、RelayVSR X2 と FlashVSR+ Turbo のイメージが取得するファイルの内容変更・追加・削除を通知します。同じ重みのままモデルカードだけが変わった場合は通知を省きます。

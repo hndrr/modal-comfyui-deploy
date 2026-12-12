@@ -1,39 +1,36 @@
-"""RelayVSR X2 inference with the CUDA sd-cli build for L40S."""
-import subprocess
-import tempfile
+"""RelayVSR X2 inference via Tela's native RGB API on L40S."""
+import ctypes as ct
 from itertools import islice
 from pathlib import Path
 
-ENGINE_REV = "392bc2459116c942d75001de4b36a2a37881fc72"
-ENGINE_REPO = "leejet/stable-diffusion.cpp"
+from comfy_split.release import TELA_REPO, TELA_TARBALL
 
+# Pin the tested upscaler independently of H3's deployment-time version selection.
+TELA_TAG = "v0.5.19"
+TELA_SHA256 = "7fd1f117f3f619058e6d86b8c389a71c56271dc58f3aa4a9870f97fe5a597e65"
 MODEL_REPO = "Comfy-Org/RelayVSR"
 MODEL_REV = "202c35eb0a5bb64b7017d5a09ea9acea87b7a081"
 MODEL_FILES = ("diffusion_models/relayvsr_x2_lightx2v_int8_convrot.safetensors",
                "vae/relayvsr_flash_vae_x2_fp32.safetensors")
-SCRIPT = Path("/opt/sd/dgl-templates/relay_vsr/relayvsr-x2-video-upscale.dgl")
+INTERVAL = 15
 
 
-def build_engine(cuda_arch):
-    subprocess.run(["cmake", "-S", "/opt/sd", "-B", "/opt/sd/build", "-G", "Ninja", "-DSD_CUDA=ON",
-                    f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}", "-DGGML_NATIVE=OFF", "-DSD_OPENSSL=OFF",
-                    "-DSD_WEBM=OFF", "-DSD_WEBP=OFF", "-DCMAKE_BUILD_TYPE=Release"], check=True)
-    subprocess.run(["cmake", "--build", "/opt/sd/build", "--target", "sd-cli", "-j", "12"], check=True)
-
-
-def image(*, cuda_arch="89"):
+def image():
     import modal
 
+    url = f"https://github.com/{TELA_REPO}/releases/download/{TELA_TAG}/{TELA_TARBALL}"
     weights = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"
-    return (modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
-            .apt_install("ca-certificates", "curl", "git", "cmake", "ninja-build", "build-essential", "ffmpeg")
-            .run_commands("git init /opt/sd && cd /opt/sd && git fetch --depth=1 "
-                          f"https://github.com/{ENGINE_REPO}.git {ENGINE_REV} && git checkout FETCH_HEAD",
-                          "cd /opt/sd && git submodule update --init --depth=1 ggml thirdparty/cutlass")
-            .run_function(build_engine, args=(cuda_arch,), cpu=16, memory=65536, timeout=1800)
-            .run_commands("mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
-                f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in MODEL_FILES))
+    return (modal.Image.debian_slim(python_version="3.12")
+            .apt_install("curl", "ca-certificates", "ffmpeg", "gcc", "libc6-dev")
+            .run_commands(f"curl -fsSL --retry 3 {url} -o /tmp/tela.tgz",
+                          f"echo '{TELA_SHA256}  /tmp/tela.tgz' | sha256sum --check -",
+                          "mkdir -p /opt/tela && tar -xzf /tmp/tela.tgz -C /opt/tela && rm /tmp/tela.tgz",
+                          "mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
+                              f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in MODEL_FILES))
             .pip_install("av==15.1.0", "numpy")
+            .add_local_file(Path(__file__).with_suffix(".c"), "/tmp/relayvsr.c", copy=True)
+            .run_commands("gcc -shared -fPIC -O2 /tmp/relayvsr.c -I/opt/tela/include "
+                          "-L/opt/tela/lib -Wl,-rpath,/opt/tela/lib -lh3 -o /opt/relayvsr.so")
             .add_local_python_source("comfy_split", copy=True))
 
 
@@ -43,47 +40,43 @@ def frames(padded, width, height):
 
     if max(width, height) > 16384:
         raise ValueError("RelayVSR output dimensions must each be at most 16384 pixels.")
-    # One decoded window is a U8 RGB tensor, limited to 1 GiB in sd-cli.
-    window = min(16, 1024**3 // (width * height * 3))
+    # Limit each RGB output to 1 GiB. End on a shared keyframe whenever one interval fits.
+    window = 1024**3 // (width * height * 3)
     if window < 2:
         raise ValueError("RelayVSR cannot fit two output frames at this resolution.")
-    # Keep the upstream keyframe sampler and decoder. Load both weights once in main,
-    # and pass each window through a separate file so the clip need not fit one tensor.
-    helpers, _ = SCRIPT.read_text().split("fn main() {", 1)
-    script = [helpers, """
-fn save_window(input, output, dit, flash, rng, size, method) {
-    pixels = upscale_window(tensor::load(input), dit, flash, rng, size, method)
-    tensor::save(output, pixels)
-}
-fn main() {
-    dit = load_dit(dit_path)
-    flash = load_vae(vae_path)
-    rng = make_rng("cuda", seed)
-"""]
-    with tempfile.TemporaryDirectory(dir=padded.parent) as tmp:
-        directory = Path(tmp)
-        outputs = []
+    if window > INTERVAL:
+        window -= (window - 1) % INTERVAL
+
+    lib = ct.CDLL("/opt/relayvsr.so")
+    lib.h3_open.argtypes = [ct.POINTER(ct.c_char_p), ct.c_int]
+    lib.h3_open.restype = ct.c_void_p
+    lib.h3_close.argtypes = [ct.c_void_p]
+    lib.h3_close.restype = None
+    lib.h3_error.argtypes = [ct.c_void_p]
+    lib.h3_error.restype = ct.c_char_p
+    lib.relayvsr_render.argtypes = [ct.c_void_p, np.ctypeslib.ndpointer(np.uint8, ndim=4, flags="C_CONTIGUOUS"),
+                                  ct.c_int, ct.c_int, ct.c_int]
+    lib.relayvsr_render.restype = ct.POINTER(ct.c_uint8)
+    spec = f"upscaler=/opt/models/{MODEL_FILES[0]}:x2:vae=/opt/models/{MODEL_FILES[1]}:interval={INTERVAL}:seed=42"
+    engine = lib.h3_open((ct.c_char_p * 2)(b"models=/opt/models", spec.encode()), 2)
+    if not engine:
+        raise RuntimeError(lib.h3_error(None).decode())
+    try:
         with av.open(str(padded)) as source:
             decoded = (frame.to_ndarray(format="rgb24") for frame in source.decode(video=0))
             overlap = []
             while batch := list(islice(decoded, window - len(overlap))):
-                batch = overlap + batch
-                input_name = f"input-{len(outputs)}.npy"
-                output_name = f"output-{len(outputs)}.npy"
-                np.save(directory / input_name, np.stack(batch))
-                script.append(f'    save_window("{input_name}", "{output_name}", dit, flash, rng, {window}, sampler)')
-                outputs.append(directory / output_name)
+                rgb = np.stack(overlap + batch)
+                count, h, w, _ = rgb.shape
+                pixels = lib.relayvsr_render(engine, rgb, count, h, w)
+                if not pixels:
+                    raise RuntimeError(lib.h3_error(engine).decode() or "Unexpected RelayVSR output dimensions or frame count")
+                output = np.ctypeslib.as_array(pixels, shape=(count, h * 2, w * 2, 3))
+                for frame in output[len(overlap):]:
+                    yield av.VideoFrame.from_ndarray(frame, format="rgb24")
                 overlap = batch[-1:]
-        script.append("}")
-        (directory / "relay.dgl").write_text("\n".join(script))
-        subprocess.run(["/opt/sd/build/bin/sd-cli", "-M", "dgl", "--script", "relay.dgl", "-t", "8",
-                        "--dgl-arg", f"dit_path=/opt/models/{MODEL_FILES[0]}",
-                        "--dgl-arg", f"vae_path=/opt/models/{MODEL_FILES[1]}"], cwd=directory, check=True)
-        for index, output in enumerate(outputs):
-            pixels = np.load(output, mmap_mode="r")
-            for frame in pixels[1 if index else 0:]:
-                yield av.VideoFrame.from_ndarray(frame, format="rgb24")
-            output.unlink()
+    finally:
+        lib.h3_close(engine)
 
 
 async def relayvsr_worker(spec):

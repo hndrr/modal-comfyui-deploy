@@ -1,4 +1,5 @@
 import asyncio
+import ctypes as ct
 import importlib.util
 import json
 import shutil
@@ -162,7 +163,7 @@ class UpscaleMetadataTests(unittest.TestCase):
                 flashvsr.upscale(self.source, self.output)
             self.run.assert_not_called()
 
-    def test_sd_frames_preserve_timing_and_close_after_encode(self):
+    def test_relayvsr_frames_preserve_timing_and_close_after_encode(self):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 125}]})
         target = self.av.open.return_value.__enter__.return_value
         video = target.add_stream.return_value
@@ -178,7 +179,7 @@ class UpscaleMetadataTests(unittest.TestCase):
             self.assertEqual(self.av.VideoFrame.from_ndarray.return_value.pts, 125)
             self.assertEqual(packet.duration, 1000)
 
-    def test_sd_frames_close_on_encode_failure(self):
+    def test_relayvsr_frames_close_on_encode_failure(self):
         self.probe.return_value = json.dumps({"streams": [self.stream], "frames": [{"best_effort_timestamp": 0}]})
         target = self.av.open.return_value.__enter__.return_value
         target.add_stream.side_effect = RuntimeError("encoder unavailable")
@@ -196,35 +197,46 @@ class RelayVSRFrameTests(unittest.TestCase):
                 next(relayvsr.frames(Path("padded.mp4"), *size))
         av.open.assert_not_called()
 
-    def test_one_cli_run_keeps_the_overlap_once_and_handles_a_short_tail(self):
+    def test_one_engine_keeps_the_overlap_once_and_handles_a_short_tail(self):
         import numpy as np
 
-        # At 8192² only five RGB frames fit in one output tensor.
-        for count, size, window in ((1, 2, 16), (16, 2, 16), (17, 2, 16), (31, 2, 16), (12, 8192, 5)):
-            with self.subTest(count=count, size=size), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                script = root / "template.dgl"
-                script.write_text("fn main() { }")
+        # Use tiny numbered frames and vary the output size used to budget each window.
+        for count, size, spans in ((1, 128, [(0, 1)]), (73, 1664, [(0, 73)]), (16, 4096, [(0, 16)]),
+                                   (17, 4096, [(0, 16), (15, 17)]), (31, 4096, [(0, 16), (15, 31)]),
+                                   (12, 8192, [(0, 5), (4, 9), (8, 12)])):
+            with self.subTest(count=count, size=size):
                 frames = [SimpleNamespace(to_ndarray=lambda format, i=i: np.full((1, 1, 3), i, np.uint8))
                           for i in range(count)]
                 av = SimpleNamespace(open=lambda _: nullcontext(SimpleNamespace(decode=lambda video: iter(frames))),
                                      VideoFrame=SimpleNamespace(from_ndarray=lambda frame, format: frame.item(0)))
+                lib = Mock()
+                batches = []
 
-                def render(command, *, cwd, check):
-                    program = (cwd / command[command.index("--script") + 1]).read_text()
-                    self.assertIn(f"dit_path=/opt/models/{relayvsr.MODEL_FILES[0]}", command)
-                    self.assertIn(f"vae_path=/opt/models/{relayvsr.MODEL_FILES[1]}", command)
-                    for i, start in enumerate(range(0, max(1, count - 1), window - 1)):
-                        batch = np.load(cwd / f"input-{i}.npy")
-                        self.assertEqual(batch[:, 0, 0, 0].tolist(), list(range(start, min(start + window, count))))
-                        self.assertIn(f'save_window("input-{i}.npy", "output-{i}.npy"', program)
-                        np.save(cwd / f"output-{i}.npy", batch)
+                def render(engine, rgb, n, h, w):
+                    batches.append(rgb[:, 0, 0, 0].tolist())
+                    output = np.repeat(np.repeat(rgb, 2, axis=1), 2, axis=2)
+                    return output.ctypes.data_as(ct.POINTER(ct.c_uint8))
 
-                with (patch.object(relayvsr, "SCRIPT", script), patch.dict(sys.modules, av=av),
-                      patch.object(subprocess, "run", side_effect=render) as cli):
-                    self.assertEqual(list(relayvsr.frames(root / "padded.mp4", size, size)), list(range(count)))
-                    cli.assert_called_once()
-                    self.assertFalse(cli.call_args.kwargs["cwd"].exists())
+                lib.relayvsr_render.side_effect = render
+                with patch.dict(sys.modules, av=av), patch.object(ct, "CDLL", return_value=lib):
+                    self.assertEqual(list(relayvsr.frames(Path("padded.mp4"), size, size)), list(range(count)))
+                self.assertEqual(batches, [list(range(start, end)) for start, end in spans])
+                lib.h3_open.assert_called_once()
+                lib.h3_close.assert_called_once_with(lib.h3_open.return_value)
+
+    def test_tela_render_error_releases_engine(self):
+        import numpy as np
+
+        lib = Mock()
+        lib.relayvsr_render.return_value = None
+        lib.h3_error.return_value = b"render failed"
+        av = MagicMock()
+        av.open.return_value.__enter__.return_value.decode.return_value = [av.frame]
+        av.frame.to_ndarray.return_value = np.zeros((64, 64, 3), np.uint8)
+        with (patch.dict(sys.modules, av=av), patch.object(ct, "CDLL", return_value=lib),
+              self.assertRaisesRegex(RuntimeError, "render failed")):
+            next(relayvsr.frames(Path("padded.mp4"), 128, 128))
+        lib.h3_close.assert_called_once_with(lib.h3_open.return_value)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("av"),
