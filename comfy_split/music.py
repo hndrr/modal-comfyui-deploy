@@ -24,6 +24,17 @@ PACKAGES = {"ace_music": "ace-music-v1-flash-q8_0.gguf", "ace_step": "ace-step-1
 YUE_FILES = ("yue2-3b-q8_0.gguf", "yue2-vae-f16.gguf", "sidecars/yue2-model-config.json",
              "sidecars/yue2-generation-config.json", "sidecars/yue2-qwen.tiktoken", "sidecars/yue2-vae-config.json")
 
+# audio.cpp also accepts external sidecars and native SafeTensors packages.
+DIRECTORY_FILES = {
+    "ace_music": (PACKAGES["ace_music"], "config.json", "decoder/config.json", "dit/config.json",
+                  "dit/tokenizer/tokenizer.json", "dit/tokenizer/tokenizer_config.json", "lm/config.json",
+                  "lm/loop/config.json", "lm/tokenizer.json", "lm/tokenizer_config.json", "lyric_language.json"),
+    "stable_audio": ("model_spec.json", "model_config.json", "model.safetensors",
+                     "t5gemma-b-b-ul2/model.safetensors", "t5gemma-b-b-ul2/config.json",
+                     "t5gemma-b-b-ul2/tokenizer.json", "t5gemma-b-b-ul2/tokenizer.model",
+                     "t5gemma-b-b-ul2/tokenizer_config.json"),
+}
+
 
 def image():
     import modal
@@ -76,11 +87,15 @@ def normalize_request(raw):
 
 def package(model, root):
     folder = root / "audio.cpp" / PACKAGES[model]
-    for filename in YUE_FILES if model == "yue2" else ("",):
+    files = YUE_FILES if model == "yue2" else ("",)
+    if model in DIRECTORY_FILES and not folder.exists() and (folder.parent / model).is_dir():
+        folder = folder.parent / model
+        files = DIRECTORY_FILES[model]
+    for filename in files:
         path = require_existing_file(root, str((folder / filename).relative_to(root)), "music model")
         if not path.stat().st_size:
             raise ValueError(f"Empty music model file: {path.name}")
-    return folder
+    return folder / PACKAGES[model] if model == "ace_music" and folder.is_dir() else folder
 
 
 def command(args, root, output):
