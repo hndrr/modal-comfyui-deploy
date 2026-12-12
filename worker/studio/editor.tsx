@@ -10,6 +10,7 @@ export type EditRequest={project:string}|{source:Source;from?:number;to?:number}
 const blank=():Timeline=>({tracks:[newTrack(1),newTrack(2)],sources:[],clips:[],master:1,from:0,to:0});
 const uuid=():string=>crypto.randomUUID();
 const limit=(v:number,min:number,max:number)=>Math.max(min,Math.min(max,v));
+const percent=new Intl.NumberFormat("ja-JP",{style:"percent",maximumFractionDigits:1});
 
 function Slider({label,value,min=0,max=1,step=.01,change}:{label:string;value:number;min?:number;max?:number;step?:number;change:(n:number)=>void}){
   return <label className="slider">{label}<input type="range" min={min} max={max} step={step} value={value} onChange={e=>change(+e.target.value)}/><output>{Number(value.toFixed(3))}</output></label>
@@ -42,6 +43,11 @@ export function Editor({active,action,onHandled,sendSound,onSaved}:{active:boole
   const canvas=useRef<HTMLCanvasElement>(null),audio=useRef<AudioContext|null>(null),meter=useRef<HTMLMeterElement>(null);
   const fileInput=useRef<HTMLInputElement>(null),dirty=useRef(false);
   const selected=t.clips.find(c=>c.id===picked),track=t.tracks.find(r=>r.id===(selected?.track??channel))??(!selected?t.tracks[0]:undefined);
+  const splitLevels=selected?[
+    selected.startGain!==undefined&&`開始 ${percent.format(selected.startGain)}`,
+    selected.peakGain!==undefined&&`最大 ${percent.format(selected.peakGain)}`,
+    selected.endGain!==undefined&&`終了 ${percent.format(selected.endGain)}`,
+  ].filter(Boolean):[];
   const previous=selected&&selected.track!=="video"?t.clips.filter(c=>c.track!=="video"&&c.start<selected.start&&
     c.start+c.length>selected.start&&c.start+c.length<=selected.start+selected.length).sort((a,b)=>b.start-a.start)[0]:undefined;
   const end=endTime(t),width=Math.max(18,end+2)*zoom;
@@ -320,6 +326,11 @@ export function Editor({active,action,onHandled,sendSound,onSaved}:{active:boole
         {selected&&<><h3>クリップ · {selected.length.toFixed(2)} 秒</h3>
           <p>{t.sources.find(s=>s.id===selected.source)?.name}</p>
           {selected.track!=="video"&&<>
+            {splitLevels.length>0&&<div className="split-levels">
+              <div>分割時の音量<output>{splitLevels.join(" · ")}</output></div>
+              <button className="soft" aria-label="分割時の音量を標準に戻す"
+                onClick={()=>changeClip({startGain:undefined,peakGain:undefined,endGain:undefined})}>標準に戻す</button>
+            </div>}
             <Slider label="フェードイン" max={selected.length-selected.fadeOut} value={selected.fadeIn} change={n=>changeClip({fadeIn:n})}/>
             <Slider label="フェードアウト" max={selected.length-selected.fadeIn} value={selected.fadeOut} change={n=>changeClip({fadeOut:n})}/>
             <button className="soft" disabled={!previous} title="前の音声と重なる部分で切り替えます" onClick={crossfade}>クロスフェード</button>
