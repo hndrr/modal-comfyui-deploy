@@ -416,11 +416,15 @@ test("only the owner can browse Media and errors never fall back to Modal",async
   const listing=await (await call(path+"?kind=h3",owner)).json();
   assert.equal(listing.items[0].media_id,COMFY);
   assert.equal(listing.items[0].private,undefined);
-  const r=await call(file,owner,{headers:{Range:"bytes=0-2",Cookie:"private=1"}});
+  const client=new AbortController();
+  const r=await call(file,owner,{signal:client.signal,headers:{Range:"bytes=0-2",Cookie:"private=1"}});
   assert.equal(r.status,206);
   assert.equal(r.headers.get("Content-Range"),"bytes 0-2/10");
   assert.equal(r.headers.get("Set-Cookie"),null);
   assert.equal(hits[1].headers.get("Range"),"bytes=0-2");
+  assert.equal(hits[1].signal.aborted,false);
+  client.abort();
+  assert.equal(hits[1].signal.aborted,true);
   assert.equal((await call(path+"?offset=1",owner)).status,502);
   assert.equal(hits.length,3);
   for(const hit of hits){

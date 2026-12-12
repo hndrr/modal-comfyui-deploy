@@ -141,7 +141,7 @@ export class MediaDelivery {
     const headers=new Headers();
     const range=request.headers.get("Range");
     if(range) headers.set("Range",range);
-    const response=await this.request(`/v1/split/media/${z.uuid().parse(id)}/${part}`,{method:request.method,headers});
+    const response=await this.request(`/v1/split/media/${z.uuid().parse(id)}/${part}`,{method:request.method,headers,signal:request.signal});
     if(![200,206].includes(response.status)){
       await response.body?.cancel();
       return new Response(null,{status:[404,410,416].includes(response.status)?response.status:502});
