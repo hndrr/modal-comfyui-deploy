@@ -81,7 +81,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
     commit({...t,tracks:t.tracks.map(r=>r.id===id?{...r,...p}:r)},id+Object.keys(p)[0]);
   }
   function choose(id:string){pick(id);channelSelect("");selectPanel("inspector")}
-  function insert(source:Source,m:Media,from=0,to=m.duration){
+  function insert(source:Source,m:Media,from=0,to=m.image?5:m.duration){
     const length=Math.min(to,m.duration)-from;
     if(length<=0)throw Error("選択区間が素材の範囲を超えています。");
     const tracks=t.tracks.slice(),clips=t.clips.slice();
@@ -235,7 +235,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
         const delta=limit(d,-Math.min(c.start,c.offset),c.length-.02);
         next.start+=delta;next.offset+=delta;next.length-=delta;
       }else if(handle==="right"){
-        next.length=limit(c.length+d,.02,media.current.get(c.source)!.duration-c.offset);
+        next.length=limit(c.length+d,.02,Math.min(86400,media.current.get(c.source)!.duration-c.offset));
       }else{
         next.start=Math.max(0,c.start+d);
         const lane=document.elementFromPoint(ev.clientX,ev.clientY)?.closest<HTMLElement>("[data-lane]")?.dataset.lane;

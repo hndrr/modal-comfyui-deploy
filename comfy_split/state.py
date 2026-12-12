@@ -172,7 +172,8 @@ class Journal:
                 rows = output_rows(job)
                 if rows:
                     compact = {k: job[k] for k in ("id", "status", "created_at", "backend", "gpu", "seconds") if k in job}
-                    compact.update(body={"prompt": job["body"]["prompt"]}, history={"outputs": job["history"]["outputs"]})
+                    compact.update(body={"prompt": job["body"]["prompt"]},
+                                   history={k: job["history"][k] for k in ("outputs", "waveform") if k in job["history"]})
                     write_json(self.path.parent / "studio" / "library" / f"{key}.json", compact)
                     record.update(studio_kind=rows[0]["kind"], created_at=job["created_at"], backend=job["backend"])
             self.data["retired_jobs"][key] = record

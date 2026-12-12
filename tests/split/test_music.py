@@ -34,8 +34,8 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         async def cli(*args, **kwargs):
             calls.append(args)
             return await spawn(sys.executable, "-c",
-                "import wave,sys;w=wave.open(sys.argv[1],'wb');w.setparams((2,2,48000,0,'NONE',''));"
-                "w.writeframes(bytes(480));w.close()", args[args.index("--out") + 1], **kwargs)
+                "import struct,wave,sys;w=wave.open(sys.argv[1],'wb');w.setparams((2,2,48000,0,'NONE',''));"
+                "w.writeframes(struct.pack('<hh',0,-32768)+bytes(4*478)+struct.pack('<hh',16384,0));w.close()", args[args.index("--out") + 1], **kwargs)
 
         self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
         for model, expected in (("ace_music", "lyrics=歌詞"), ("yue2", "semantic_max_tokens=750"),
@@ -48,6 +48,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             result = await music.music_worker_l4(spec)
             self.assertEqual(result["status"], "completed", result)
             self.assertIn(expected, calls[-1])
+            self.assertEqual(result["history"]["waveform"], {"duration": .01, "peaks": [1] + [0]*158 + [.5]})
             self.assertEqual(result, await music.music_worker_l4(spec))
             entry = result["history"]["outputs"]["1"]["audio"][0]
             self.assertTrue((music.storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())

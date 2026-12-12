@@ -345,7 +345,8 @@ tela_worker_l40s = app.function(gpu="L40S", **tela_worker_options)(tela.tela_wor
 
 upscale_env = {"SPLIT_APP": APP_NAME, "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
                "SPLIT_GENERATION_TIMEOUT": str(FUNCTION_TIMEOUT)}
-music_options = {**tela_worker_options, "image": music.image().env(upscale_env), "memory": 16384,
+# The pinned audio.cpp CLI defaults to four CPU threads.
+music_options = {**tela_worker_options, "image": music.image().env(upscale_env), "cpu": 4, "memory": 16384,
                  "volumes": {MOUNTS[key]: volumes[key] for key in ("models", "output", "data")}}
 music_worker_l4 = app.function(gpu="L4", **music_options)(music.music_worker_l4)
 music_worker_l40s = app.function(gpu="L40S", **music_options)(music.music_worker_l40s)

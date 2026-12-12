@@ -280,7 +280,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     const s=source;
     changeMode(s.mode);changePreset(s.preset??"");
     setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
-    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed(String(s.seed));setAudio(s.audio??"");
+    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");setAudio(s.audio??"");
     setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
     const dims=s.size??(s.width?s.width+"x"+s.height:"832x480");
     if(dims.endsWith("mp")){setResolution("mp");setMp(dims.slice(0,-2))}
@@ -436,6 +436,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               }} options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
               <Choice label="シード" value={seed==="-1"?"random":"fixed"} onChange={v=>setSeed(v==="random"?"-1":"0")}
                 options={[["random","毎回ランダム"],["fixed","数値を固定"]]}/>
+              {source&&"seed" in source&&source.seed>=0&&
+                <Button className="c-button" onPress={()=>setSeed(String(source.seed))}>元のシード {source.seed} を使う</Button>}
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
               {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
                 options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["none","音声なし"]]}/>}

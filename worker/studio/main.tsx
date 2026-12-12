@@ -15,7 +15,7 @@ import {Icon,Tool,Empty} from "./ui";
 const pages=["Create","Music","Editor","Library","Tools"] as const;
 type Page=typeof pages[number];
 const STORE="split-studio-jobs";
-type Row={prompt_id:string;tool:string;created:number;arguments:MusicArgs|H3Draft|{model:string};outputs:Output[];gpu?:string;seconds?:number};
+type Row={waveform?:Take["waveform"];prompt_id:string;tool:string;created:number;arguments:MusicArgs|H3Draft|{model:string};outputs:Output[];gpu?:string;seconds?:number};
 type Listing={items:Row[];next_offset:number|null};
 type Project={id:string;name:string;updated:number};
 function source(t:Tracked,o:Output):Source{
@@ -220,7 +220,7 @@ function Studio(){
     for(const output of row.outputs){
       const s=source(t,output);
       output.url=mediaUrl(s);
-      if(output.kind==="audio"&&t.tool==="generate_music")takes.push({source:s,args:row.arguments as MusicArgs,created:t.created});
+      if(output.kind==="audio"&&t.tool==="generate_music")takes.push({source:s,args:row.arguments as MusicArgs,created:t.created,waveform:row.waveform});
     }
     map.set(t.prompt_id,t);
     snapshots.set(t.prompt_id,{prompt_id:t.prompt_id,status:"completed",phase:"finished",gpu:row.gpu,elapsed_seconds:row.seconds});

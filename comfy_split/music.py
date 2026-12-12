@@ -9,6 +9,7 @@ import shutil
 import signal
 import tempfile
 import time
+import wave
 
 from comfy_split import storage
 from comfy_split.dedicated import modal_resources, require_existing_file, wait_for_allocation
@@ -106,6 +107,23 @@ def command(args, root, output):
     return cmd
 
 
+def waveform(path):
+    """One peak per bar in Studio's waveform, across all channels of the PCM16 output."""
+    with wave.open(str(path), "rb") as wav:
+        frames = wav.getnframes()
+        if not frames or wav.getsampwidth() != 2 or not wav.getframerate():
+            raise ValueError("Expected a non-empty PCM16 WAV from audio.cpp")
+        bars = min(160, frames)
+        peaks = []
+        for i in range(bars):
+            count = (i + 1) * frames // bars - wav.tell()
+            samples = memoryview(wav.readframes(count)).cast("h")
+            if len(samples) != count * wav.getnchannels():
+                raise ValueError("Incomplete audio.cpp WAV")
+            peaks.append(round(max(map(abs, samples)) / 32768, 3))
+        return {"duration": frames / wav.getframerate(), "peaks": peaks}
+
+
 async def music_worker_l4(spec):
     return await run_worker(spec, "L4")
 
@@ -167,17 +185,14 @@ async def run_worker(spec, gpu):
                     log.seek(max(0, log.tell() - 1500))
                     raise RuntimeError(log.read().decode(errors="replace"))
                 else:
-                    with output.open("rb") as wav:
-                        header = wav.read(12)
-                    if header[:4] != b"RIFF" or header[8:] != b"WAVE" or output.stat().st_size <= 44:
-                        raise ValueError("audio.cpp produced no playable WAV")
+                    shape = await asyncio.to_thread(waveform, output)
                     target = storage.published_path(storage.output_tag(job_id), Path(output.name))
                     destination = storage.OUTPUT / target
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     await asyncio.to_thread(shutil.copyfile, output, destination)
                     await volumes["output"].commit.aio()
                     entry = {"type": "output", "format": "audio/wav", "filename": target.name, "subfolder": target.parent.as_posix()}
-                    result = {"status": "completed", "history": {"outputs": {"1": {"audio": [entry]}},
+                    result = {"status": "completed", "history": {"waveform": shape, "outputs": {"1": {"audio": [entry]}},
                               "status": {"status_str": "success", "completed": True, "messages": []}}}
     except Exception as error:
         result = {"status": "failed", "error": str(error)[-1500:] or type(error).__name__}

@@ -3,35 +3,11 @@ import type {Source} from "../src/studio-project";
 import {Credit,models,type MusicArgs} from "./music-form";
 import {clock,mediaUrl} from "./api";
 import {bytes,decode} from "./media";
-import {peaks,wav} from "./mix";
+import {wav} from "./mix";
 import {Empty,Icon,Region,Tool,Wave} from "./ui";
 import type {EditRequest} from "./editor";
 
-export type Take={source:Source;args:MusicArgs;created:number};
-type Shape={data:Float32Array;length:number};
-const shapes=new Map<string,Shape>();
-let queue=Promise.resolve();
-function TakeWave({source}:{source:Source}){
-  const node=useRef<HTMLSpanElement>(null);
-  const [shape,show]=useState(shapes.get(source.id)),[failed,fail]=useState(false);
-  useEffect(()=>{
-    if(shape)return;
-    let live=true;
-    const observer=new IntersectionObserver(([entry])=>{
-      if(!entry.isIntersecting)return;
-      observer.disconnect();
-      queue=queue.then(async()=>{
-        if(!live)return;
-        const b=await decode(await bytes(source));
-        const result={data:peaks(b),length:b.duration};shapes.set(source.id,result);
-        if(live)show(result);
-      }).catch(()=>{if(live)fail(true)});
-    });
-    observer.observe(node.current!);
-    return ()=>{live=false;observer.disconnect()};
-  },[source.id,shape]);
-  return <span className="take-wave" ref={node}>{shape?<><Wave data={shape.data}/><time>{clock(shape.length)}</time></>:<small>{failed?"波形を読み込めません":"波形を読み込み中…"}</small>}</span>
-}
+export type Take={source:Source;args:MusicArgs;created:number;waveform?:{peaks:number[];duration:number}|null};
 
 export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}:{emptyTitle?:string;reload:()=>void;active:boolean;items:Take[];edit:(a:EditRequest)=>void;
   reuse:(args:MusicArgs)=>void;sendSound:(b:Blob)=>Promise<void>;more:React.ReactNode}){
@@ -73,7 +49,7 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
     }catch(e){report((e as Error).message)}finally{wait(false)}
   }
   const at=rows.findIndex(t=>t.source.id===current?.source.id);
-  const shape=current&&shapes.get(current.source.id);
+  const shape=current?.waveform;
   return <div className="takes">
     <div className="takes-head"><h2>Takes</h2><small>{rows.length}</small><Tool name="reuse" label="最新の曲を取得" act={reload}/>
       <label className="finder"><Icon name="search" size={15}/><input type="search" value={query} onChange={e=>search(e.target.value)} placeholder="曲を検索" aria-label="曲を検索"/></label>
@@ -86,7 +62,9 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
         return <div key={s.id} className="take" data-active={isCurrent}>
           <Tool name={isCurrent&&playing?"pause":"play"} label={(isCurrent&&playing?"停止 ":"試聴 ")+args.prompt} act={()=>listen(t)}/>
           <button className="take-title" onClick={()=>listen(t)}><strong>{args.prompt}</strong><small>{models[args.model]} · {new Date(t.created).toLocaleDateString("ja-JP")}</small></button>
-          <button className="take-listen" aria-label="波形から再生" onClick={()=>listen(t)}><TakeWave source={s}/></button>
+          <button className="take-listen" aria-label="波形から再生" onClick={()=>listen(t)}><span className="take-wave">
+            {t.waveform&&<Wave data={t.waveform.peaks}/>}<time>{clock(t.waveform?.duration??args.duration)}</time>
+          </span></button>
           <div className="take-buttons">
             {["A","B"].map((v,i)=><button className="slot" title={v+" に割り当て"} aria-pressed={ab[i]?.source.id===s.id} key={v}
               onClick={()=>compare([0,1].map(n=>n===i&&ab[n]?.source.id!==s.id?t:ab[n]?.source.id===s.id?undefined:ab[n]))}>{v}</button>)}
@@ -116,7 +94,7 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
         <input type="range" aria-label="音量" min="0" max="1" step=".01" value={volume} onChange={e=>{player.current!.volume=+e.target.value;level(+e.target.value)}}/>
       </div>
       <div className="scrub">
-        {shape&&<Wave data={shape.data}/>}
+        {shape&&<Wave data={shape.peaks}/>}
         {valid&&<div className="chosen-range" style={{left:100*from/duration+"%",width:100*(to-from)/duration+"%"}}/>}
         <i className="playhead" style={{left:duration?pos/duration*100+"%":"0"}}/>
         <input type="range" min={0} max={duration||1} step=".01" aria-label="試聴位置" value={pos} onChange={e=>seek(+e.target.value)} disabled={!duration}/>

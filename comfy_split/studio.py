@@ -41,6 +41,7 @@ def library(data, root, offset, limit, kind):
         if replay:
             items.append({"prompt_id": job["id"], "created": round(job["created_at"] * 1000),
                           "tool": replay["tool"], "arguments": replay["arguments"],
+                          "waveform": job["history"].get("waveform"),
                           "gpu": job.get("gpu"), "seconds": job.get("seconds"), "outputs": output_rows(job)})
     return {"items": items, "next_offset": offset + limit if offset + limit < len(candidates) else None}
 

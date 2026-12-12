@@ -190,7 +190,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.control.spawn(job, "generate")
         self.assertEqual(dedicated.spawn.aio.await_args.args[0]["music"], job["body"]["music"])
         self.worker.spawn.aio.assert_not_called()
-        job.update(status="completed", history={"outputs": {"1": {"audio": [{"type": "output", "filename": "take.wav"}]}}})
+        shape = {"duration": 3, "peaks": [0.2, 1.0]}
+        job.update(status="completed", history={"waveform": shape, "outputs": {
+            "1": {"audio": [{"type": "output", "filename": "take.wav"}]}}})
         query = {"action": "library", "kind": "audio", "limit": 1, "offset": 0}
         async def read(data):
             response = await self.client.post("/_remote_mcp/studio", headers=headers, json=data)
@@ -198,6 +200,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             return await response.json()
         before = await read(query)
         self.assertEqual(before["items"][0]["tool"], "generate_music")
+        self.assertEqual(before["items"][0]["waveform"], shape)
         journal.retire([key])
         journal.save()
         self.assertEqual(await read(query), before)

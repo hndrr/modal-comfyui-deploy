@@ -26,7 +26,7 @@ export function Icon({name,size=18}:{name:keyof typeof icons;size?:number}){
 export function Tool({name,label,act,active,disabled}:{name:keyof typeof icons;label:string;act:()=>void;active?:boolean;disabled?:boolean}){
   return <button type="button" className="icon-btn" aria-label={label} disabled={disabled} title={label} aria-pressed={active} onClick={act}><Icon name={name}/></button>
 }
-export const Wave=memo(function Wave({data,start=0,end=1}:{data:Float32Array;start?:number;end?:number}){
+export const Wave=memo(function Wave({data,start=0,end=1}:{data:Float32Array|number[];start?:number;end?:number}){
   const count=160;
   let d="";
   for(let i=0;i<count;i++){

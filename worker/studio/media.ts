@@ -22,7 +22,8 @@ export async function decode(blob:Blob){
 export async function openMedia(source:Source,blob:Blob):Promise<Media>{
   if(source.kind==="image"){
     const image=await createImageBitmap(blob);
-    return {duration:5,origin:0,width:image.width,height:image.height,image,dispose:()=>image.close()};
+    // A still has no source end. The editor chooses its initial clip length.
+    return {duration:Infinity,origin:0,width:image.width,height:image.height,image,dispose:()=>image.close()};
   }
   if(source.kind==="audio"){
     const audio=await decode(blob);
@@ -62,12 +63,37 @@ export async function draw(canvas:HTMLCanvasElement,t:Timeline,media:Map<string,
   const clip=t.clips.find(c=>c.track==="video"&&c.start<=at&&c.start+c.length>at);
   const m=clip&&media.get(clip.source);
   const frame=m?.image??(m?.video&&clip?(await m.video.getCanvas(m.origin+clip.offset+at-clip.start))?.canvas:null);
+  paint(canvas,frame);
+}
+
+function paint(canvas:HTMLCanvasElement,frame?:HTMLCanvasElement|OffscreenCanvas|ImageBitmap|null){
   const ctx=canvas.getContext("2d")!;
   ctx.fillStyle="#080808";ctx.fillRect(0,0,canvas.width,canvas.height);
   if(frame){
     const scale=Math.min(canvas.width/frame.width,canvas.height/frame.height),w=frame.width*scale,h=frame.height*scale;
     ctx.drawImage(frame,(canvas.width-w)/2,(canvas.height-h)/2,w,h);
   }
+}
+
+// Stay on the output frame grid across non-aligned cuts. Each clip can seek
+// independently, but within a clip the decoder always advances in source order.
+async function* exportFrames(t:Timeline,media:Map<string,Media>,length:number,fps:number){
+  const clips=t.clips.filter(c=>c.track==="video").sort((a,b)=>a.start-b.start);
+  let cursor=0;
+  for(const c of clips){
+    const first=Math.ceil(c.start*fps),end=Math.ceil((c.start+c.length)*fps);
+    while(cursor<first){yield null;cursor++}
+    if(cursor>=end)continue;
+    const m=media.get(c.source)!;
+    if(m.video){
+      const times=Array.from({length:end-cursor},(_,i)=>m.origin+c.offset+((cursor+i)/fps-c.start));
+      for await(const frame of m.video.canvasesAtTimestamps(times))yield frame?.canvas;
+      cursor=end;
+    }else{
+      while(cursor<end){yield m.image;cursor++}
+    }
+  }
+  while(cursor<Math.ceil(length*fps)){yield null;cursor++}
 }
 
 export async function mp4(t:Timeline,media:Map<string,Media>,progress:(n:number)=>void){
@@ -86,7 +112,8 @@ export async function mp4(t:Timeline,media:Map<string,Media>,progress:(n:number)
   await output.start();
   try{
     // Interleave one second at a time to bound the muxer's pending packet queue.
-    for(let i=0;i<length*fps;i++){
+    let i=0;
+    for await(const frame of exportFrames(t,media,length,fps)){
       if(i%fps===0){
         progress(Math.floor(i/(length*fps)*100));
         const pos=Math.round(i/fps*48000),count=Math.min(48000,mix.length-pos);
@@ -96,8 +123,9 @@ export async function mp4(t:Timeline,media:Map<string,Media>,progress:(n:number)
           await sound.add(part);
         }
       }
-      await draw(canvas,t,media,i/fps);
+      paint(canvas,frame);
       await pictures.add(i/fps,Math.min(1/fps,length-i/fps));
+      i++;
     }
     await output.finalize();
     return new Blob([target.buffer!],{type:"video/mp4"});
