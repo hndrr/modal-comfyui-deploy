@@ -244,7 +244,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
         const lane=document.elementFromPoint(ev.clientX,ev.clientY)?.closest<HTMLElement>("[data-lane]")?.dataset.lane;
         if(c.track!=="video"&&lane&&lane!=="video")next.track=lane;
       }
-      if(next.track==="video"&&t.clips.some(v=>v.id!==c.id&&v.track==="video"&&v.start<next.start+next.length-.00001&&next.start<v.start+v.length-.00001))return;
+      if(next.track==="video"&&t.clips.some(v=>v.id!==c.id&&v.track==="video"&&v.start<next.start+next.length&&next.start<v.start+v.length))return;
       if(!moved){past.current=[...past.current.slice(-79),t];future.current=[];dirty.current=true;notify("");moved=true}
       next.fadeIn=Math.min(next.fadeIn,next.length);next.fadeOut=Math.min(next.fadeOut,next.length-next.fadeIn);
       set({...t,clips:t.clips.map(v=>v.id===c.id?next:v)});

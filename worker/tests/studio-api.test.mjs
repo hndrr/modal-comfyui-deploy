@@ -317,6 +317,7 @@ test("music uses the dedicated idempotent route, projects and library stay owner
     sources:[{id:"image",kind:"image",name:"Still",file:"still.png"}],
     clips:[{...clip,id:"b",start},{...clip,id:"a",start:0}]}});
   assert.equal((await call(path,owner,{method:"PUT",body:withCut(1),headers})).status,400);
+  assert.equal((await call(path,owner,{method:"PUT",body:withCut(2.999995),headers})).status,400);
   assert.equal((await call(path,owner,{method:"PUT",body:withCut(3),headers})).status,200);
   const saved=await call(path,owner,{method:"PUT",body,headers});
   assert.deepEqual(await saved.json(),{action:"save",id:TELA,project:{name:"Mix",timeline}});

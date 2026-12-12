@@ -259,8 +259,13 @@ function Studio(){
     if(page==="Create"&&t.tool==="generate_music")return false;
     if(page==="Music"&&(t.tool!=="generate_music"||t.row))return false;
     if(kind&&t.row?.outputs[0]?.kind!==kind)return false;
-    if(!t.row&&["completed","not_found"].includes(snapshots.get(t.prompt_id)?.status??"")&&!problem&&
-      (page!=="Library"||loading||offset!==null))return false;
+    // The jobs API can report completion before the work appears in the library.
+    // Keep the tracked result available via its job ID until the library row replaces it.
+    const status=snapshots.get(t.prompt_id)?.status;
+    if(!t.row&&!problem&&(status==="completed"||status==="not_found")){
+      if(loading||page==="Library"&&offset!==null)return false;
+      if(page!=="Library"&&status==="not_found")return false;
+    }
     return match([t.prompt,t.prompt_id,t.tool,t.row?.outputs[0]?.filename].join(" "));
   }).sort((a,b)=>b.created-a.created);
   const moreButton=offset!=null&&!loading?<button className="soft load-more" onClick={()=>append(offset)}>さらに読み込む</button>:null;
