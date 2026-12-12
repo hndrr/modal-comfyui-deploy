@@ -29,6 +29,11 @@ DIRECTORY_FILES = {
     "ace_music": (PACKAGES["ace_music"], "config.json", "decoder/config.json", "dit/config.json",
                   "dit/tokenizer/tokenizer.json", "dit/tokenizer/tokenizer_config.json", "lm/config.json",
                   "lm/loop/config.json", "lm/tokenizer.json", "lm/tokenizer_config.json", "lyric_language.json"),
+    "ace_step": (PACKAGES["ace_step"], "acestep-v15-xl-turbo/config.json", "acestep-v15-turbo/config.json",
+                 "acestep-v15-base/config.json", "vae/config.json",
+                 *(f"{part}/{file}" for part in ("acestep-5Hz-lm-1.7B", "Qwen3-Embedding-0.6B")
+                   for file in ("config.json", "tokenizer.json", "tokenizer_config.json", "merges.txt",
+                                "vocab.json", "chat_template.jinja"))),
     "stable_audio": ("model_spec.json", "model_config.json", "model.safetensors",
                      "t5gemma-b-b-ul2/model.safetensors", "t5gemma-b-b-ul2/config.json",
                      "t5gemma-b-b-ul2/tokenizer.json", "t5gemma-b-b-ul2/tokenizer.model",
@@ -95,7 +100,7 @@ def package(model, root):
         path = require_existing_file(root, str((folder / filename).relative_to(root)), "music model")
         if not path.stat().st_size:
             raise ValueError(f"Empty music model file: {path.name}")
-    return folder / PACKAGES[model] if model == "ace_music" and folder.is_dir() else folder
+    return folder / PACKAGES[model] if model in ("ace_music", "ace_step") and folder.is_dir() else folder
 
 
 def command(args, root, output):
