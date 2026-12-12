@@ -232,6 +232,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const frames=mode==="image"?1:Number(videoFrames);
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
+  const [audioStart,setAudioStart]=useState("0"),[audioEnd,setAudioEnd]=useState("");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
@@ -280,7 +281,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
-      set("audio",audio);set("window_frames",number(windowFrames));
+      set("audio",audio==="window"?"forced":audio);
+      if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
+      set("window_frames",number(windowFrames));
       set("window_blend",windowBlend==="warmup"?`warmup:${Number(warmup)}:${Number(carry)}`:
         windowBlend==="pin-carry"?`pin:${Number(carry)}`:windowBlend);
     }
@@ -311,6 +314,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     if(!inRange(gpuLimit,10,100,true))return "GPU 稼働率は 10〜100 の整数で指定してください。";
     if(shift==="custom"&&![shiftVideo,shiftAudio].every(v=>/^\d+(?:\.\d+)?$/.test(v)))return "シフトには 0 以上の数値を指定してください。";
     if(mode!=="image"){
+      if(audio==="window"){
+        if(![audioStart,audioEnd].every(v=>/^(?:\d+|\d*\.\d{1,3})$/.test(v)))return "音声の開始と終了を秒単位で、小数第3位まで指定してください。";
+        if(Number(audioStart)>=Number(audioEnd)||Number(audioEnd)>frames/FPS)return "音声の終了は開始より後、動画の長さ以内にしてください。";
+      }
       if(hasKeyframes&&!inRange(until,0,1))return "固定を解除するノイズレベルは 0〜1 で指定してください。";
       if(windowBlend==="warmup"&&!inRange(warmup,1,999999999,true))return "先行生成のステップ数には正の整数を指定してください。";
       if(["warmup","pin-carry"].includes(windowBlend)&&!inRange(carry,5,999999999,true))return "引き継ぐフレーム数には 5 以上の整数を指定してください。";
@@ -390,10 +397,17 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                 options={[["random","毎回ランダム"],["fixed","数値を固定"]]}/>
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
               {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
-                options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["none","音声なし"]]}/>}
+                options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
               <Choice label="出力形式" value={format||(mode==="image"?"png":"mp4")} onChange={setFormat}
                 options={(mode==="image"?["png","jpg","webp"]:["mp4"]).map(f=>[f,f.toUpperCase()] as const)}/>
             </div>
+            {mode!=="image"&&audio==="window"&&<>
+              <div className="c-grid">
+                <Field label="音声の開始（秒）" type="number" min={0} step={0.001} value={audioStart} onChange={setAudioStart}/>
+                <Field label="音声の終了（秒）" type="number" min={0.001} step={0.001} placeholder={String(Math.floor(frames*1000/FPS)/1000)} value={audioEnd} onChange={setAudioEnd}/>
+              </div>
+              <small className="c-muted c-note">参照音声または参照動画の音を指定区間だけ残し、前後の音を生成します。</small>
+            </>}
             <Field label="ネガティブプロンプト（任意）" rows={2} maxLength={8192} value={negative} onChange={setNegative}/>
             {mode!=="image"&&<div className="c-grid">
               {refs.map((ref,i)=>referenceImages.includes(ref)&&<label key={i} className="c-field">
@@ -421,7 +435,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                 <Choice label="生成ステップ数" value={steps} onChange={setSteps}
                   options={[["",modelSchedule?stepLabel:`${inheritedSteps}（ステップ配分を維持）`],...Array.from({length:100},(_,i)=>String(i+1))]}/>
                 <Field label="プロンプトの強さ（CFG）" type="number" min={1} max={20} step="any" placeholder="1.0" value={cfg} onChange={setCfg}/>
-                <Choice label="サンプラー" value={sampler||inheritedSampler} onChange={setSampler} options={H3_SAMPLERS}/>
+                <div>
+                  <Choice label="サンプラー" value={sampler||inheritedSampler} onChange={setSampler} options={H3_SAMPLERS}/>
+                  {sampler==="res_2s"&&<small className="c-muted">各ステップで原則2回計算するため、生成に時間がかかります。tea・taylor キャッシュは自動で無効になります。</small>}
+                </div>
                 <Choice label="シフト（映像 / 音声）" value={shift||inheritedShift} onChange={setShift}
                   options={[["6/3","映像 6・音声 3"],["12/3","映像 12・音声 3"],["custom","個別に指定"]]}/>
                 {shift==="custom"&&<>

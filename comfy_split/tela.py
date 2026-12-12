@@ -32,7 +32,8 @@ from comfy_split.storage import (
 
 # v0.5.14 introduced upload-only HTTP defaults and restricted per-request options.
 _release = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", os.environ.get("SPLIT_TELA_VERSION", ""))
-RESTRICTED_HTTP = bool(_release and tuple(map(int, _release.groups())) >= (0, 5, 14))
+TELA_VERSION = tuple(map(int, _release.groups())) if _release else ()
+RESTRICTED_HTTP = TELA_VERSION >= (0, 5, 14)
 
 TELA_GPUS = ("RTX-PRO-6000", "L40S")
 TELA_WORKERS = {
@@ -119,7 +120,7 @@ REF_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
 
 IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
 AUDIO_MODES = ("generate", "forced", "none")
-SAMPLERS = ("lcm", "euler", "piflow", "res_multistep")
+SAMPLERS = ("lcm", "euler", "piflow", "res_multistep", "res_2s")
 LORA_MODES = ("fold", "branch", "ref")
 DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
@@ -277,7 +278,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "mode", "preset", "prompt", "prompt_neg", "checkpoint", "loras",
         "first_frame", "last_frame", "refs", "pins", "keyframe_until",
         "canvas", "mask", "denoise", "diff_diffusion", "facefix", "refmods",
-        "size", "width", "height", "frames", "seed", "audio",
+        "size", "width", "height", "frames", "seed", "audio", "audio_window",
         "output_format", "crf",
         "quant", "sampler", "steps", "knots", "cfg", "shift",
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
@@ -485,6 +486,16 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if crf is not None and (type(crf) is not int or not 0 <= crf <= 51):
             raise ValueError("crf must be an integer in 0..51")
 
+    audio_window = raw.get("audio_window")
+    if audio_window is not None:
+        if audio != "forced":
+            raise ValueError("audio_window requires a video with audio='forced'")
+        if not isinstance(audio_window, dict) or set(audio_window) != {"start_ms", "end_ms"}:
+            raise ValueError("audio_window requires start_ms and end_ms")
+        start, end = audio_window["start_ms"], audio_window["end_ms"]
+        if type(start) is not int or type(end) is not int or not 0 <= start < end or end * 24 > frames * 1000:
+            raise ValueError("audio_window requires integer milliseconds with 0 <= start_ms < end_ms within the video")
+
     pins = raw.get("pins", [])
     if not isinstance(pins, list) or any(pin is not None and (type(pin) is not int or not 0 <= pin < frames) for pin in pins):
         raise ValueError("pins must contain frame indices in [0, frames) or null for unpinned images")
@@ -533,6 +544,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     sampler = raw.get("sampler", preset.get("sampler"))
     if sampler is not None and sampler not in SAMPLERS:
         raise ValueError(f"sampler must be one of: {', '.join(SAMPLERS)}")
+    if (sampler == "res_2s" or audio_window is not None) and TELA_VERSION < (0, 5, 19):
+        raise ValueError("res_2s and audio_window require Tela v0.5.19 or later")
 
     steps = raw.get("steps", preset.get("steps"))
     if steps is not None and (type(steps) is not int or not 1 <= steps <= 100):
@@ -642,6 +655,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         ("width", width),
         ("height", height),
         ("audio", audio),
+        ("audio_window", audio_window),
         ("crf", crf),
         ("sampler", sampler),
         ("steps", steps),
@@ -732,8 +746,29 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(input_root, spec["canvas"], "canvas")
     if mask := spec.get("mask"):
         require_existing_file(input_root, mask["filename"], "mask.filename")
+    soundtrack = None
     for idx, ref in enumerate(refs):
-        require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+        path = require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+        # An explicit soundtrack takes precedence over audio embedded in a guide.
+        ext = PurePosixPath(ref["filename"]).suffix.lower()
+        if ext in AUDIO_EXTS or (ext in VIDEO_EXTS and soundtrack is None):
+            soundtrack = (path, ext[1:])
+    if window := spec.get("audio_window"):
+        path, ext = soundtrack
+        demux = {"mp4": "mov", "m4a": "mov", "webm": "matroska", "mkv": "matroska"}.get(ext, ext)
+        try:
+            probe = subprocess.run([
+                "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demux, "-select_streams", "a:0",
+                "-show_entries", "stream=codec_name,duration", "-of", "json", str(path),
+            ], capture_output=True, timeout=15, check=True)
+        except subprocess.SubprocessError:
+            raise ValueError("Cannot inspect the audio_window reference") from None
+        streams = json.loads(probe.stdout)["streams"]
+        if not streams or not streams[0].get("codec_name"):
+            raise ValueError("audio_window requires a reference with an audio track")
+        duration = streams[0].get("duration")
+        if duration and duration != "N/A" and window["end_ms"] / 1000 > float(duration):
+            raise ValueError("audio_window extends beyond the reference audio")
 
 
 def _has_visual_refmod(path: Path) -> bool:
@@ -879,6 +914,8 @@ def build_render_payload(
         payload["height"] = spec["height"]
     if spec.get("audio"):
         payload["audio"] = spec["audio"]
+        if window := spec.get("audio_window"):
+            payload["audio"] = f"forced:{window['start_ms']}ms-{window['end_ms']}ms"
     if spec.get("crf") is not None:
         payload["crf"] = spec["crf"]
     if spec.get("ref_cache"):

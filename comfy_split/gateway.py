@@ -1101,8 +1101,8 @@ class Controller:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])
                             if backend == "tela":
-                                tela.verify_request_files(arguments, models_root=Path(storage.MOUNTS["models"]),
-                                                          input_root=input_root)
+                                await asyncio.to_thread(tela.verify_request_files, arguments,
+                                                        models_root=Path(storage.MOUNTS["models"]), input_root=input_root)
                                 if arguments["seed"] == -1:
                                     arguments["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
                                 worker_args = arguments

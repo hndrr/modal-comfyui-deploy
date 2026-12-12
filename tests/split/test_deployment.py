@@ -325,6 +325,7 @@ print(json.dumps({'standalone': True}))
         self.assertEqual([(c.args[0], c.kwargs["required_keys"]) for c in named.call_args_list],
                          [("media-delivery-secret", ["MEDIA_DELIVERY"])])
         self.assertEqual([s.name for s in definitions["ui"]["secrets"]], ["media-delivery-secret"])
+        self.assertEqual(image_env[definitions["ui"]["image"]]["SPLIT_TELA_VERSION"], "v0.5.18")
         for worker_name in ("GpuWorker", "gpu_worker_l4", "gpu_worker_l40s", "cpu_worker",
                             "tela_worker_rtx", "tela_worker_l40s", "flashvsr_worker", "relayvsr_worker"):
             self.assertEqual(definitions[worker_name]["secrets"], [])
