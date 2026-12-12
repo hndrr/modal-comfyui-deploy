@@ -1,0 +1,76 @@
+import asyncio
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from comfy_split import music
+from tests.split.support import remote_mock, volume_mocks
+
+
+class MusicTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(music.storage.MOUNTS, models=str(self.root)))
+        self.enterContext(patch.multiple(music.storage, JOBS=self.root / "jobs", STATE=self.root / "state",
+                                         OUTPUT=self.root / "outputs"))
+        self.volumes = volume_mocks("models", "output", "data")
+        self.messages = remote_mock([])
+        resources = SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=self.messages), self.volumes
+        self.enterContext(patch.object(music, "modal_resources", return_value=resources))
+        for model, name in music.PACKAGES.items():
+            for filename in music.YUE_FILES if model == "yue2" else ("",):
+                path = self.root / "audio.cpp" / name / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"fixture")
+
+    async def test_cli_contract_and_durable_output(self):
+        spawn = asyncio.create_subprocess_exec
+        calls = []
+
+        async def cli(*args, **kwargs):
+            calls.append(args)
+            return await spawn(sys.executable, "-c",
+                "import wave,sys;w=wave.open(sys.argv[1],'wb');w.setparams((2,2,48000,0,'NONE',''));"
+                "w.writeframes(bytes(480));w.close()", args[args.index("--out") + 1], **kwargs)
+
+        self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
+        for model, expected in (("ace_music", "lyrics=歌詞"), ("yue2", "semantic_max_tokens=750"),
+                                ("ace_step", "ace_step.dit_model_path=acestep-v15-xl-turbo"),
+                                ("stable_audio", "--duration-seconds")):
+            args = {"prompt": "jazz", "model": model, "seed": 1}
+            if model != "stable_audio":
+                args["lyrics"] = "歌詞"
+            spec = {"id": str(uuid4()), "music": music.normalize_request(args)[0]}
+            result = await music.music_worker_l4(spec)
+            self.assertEqual(result["status"], "completed", result)
+            self.assertIn(expected, calls[-1])
+            self.assertEqual(result, await music.music_worker_l4(spec))
+            entry = result["history"]["outputs"]["1"]["audio"][0]
+            self.assertTrue((music.storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
+        self.assertEqual(len(calls), 4)
+
+    async def test_cancel_and_failure_do_not_publish(self):
+        spec = {"id": str(uuid4()), "music": music.normalize_request({"prompt": "test"})[0]}
+        child = SimpleNamespace(returncode=None, pid=123, wait=AsyncMock())
+        self.messages.aio.return_value = [{"type": "interrupt"}]
+        with patch.object(asyncio, "create_subprocess_exec", return_value=child), patch.object(music.os, "killpg") as kill:
+            self.assertEqual((await music.music_worker_l40s(spec))["status"], "cancelled")
+            kill.assert_called_once_with(123, music.signal.SIGKILL)
+            child.wait.assert_awaited_once()
+            spec["id"] = str(uuid4())
+            child.returncode = 1
+            self.assertEqual((await music.music_worker_l4(spec))["status"], "failed")
+        self.volumes["output"].commit.aio.assert_not_called()
+
+    def test_incompatible_parameters_and_incomplete_package(self):
+        for change in ({"model": "stable_audio", "lyrics": "x"}, {"model": "yue2"}, {"gpu": "H100"},
+                       {"duration": 0}, {"bpm": 120}, {"seed": False}, {"out": "/tmp/file"}):
+            with self.assertRaises(ValueError):
+                music.normalize_request({"prompt": "song", **change})
+        (self.root / "audio.cpp" / "yue2" / music.YUE_FILES[-1]).unlink()
+        with self.assertRaises(ValueError):
+            music.package("yue2", self.root)

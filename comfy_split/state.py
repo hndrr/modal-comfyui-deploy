@@ -166,6 +166,15 @@ class Journal:
                 record.update({k: job[k] for k in ("gpu", "gpu_reason", "backend") if k in job})
                 if "mcp_digest" in job:
                     record["mcp_digest"] = job["mcp_digest"]
+            # Keep only public replay parameters and pointers to permanent dedicated outputs.
+            if job.get("backend") and job["status"] == "completed":
+                from comfy_split.media_server import output_rows
+                rows = output_rows(job)
+                if rows:
+                    compact = {k: job[k] for k in ("id", "status", "created_at", "backend", "gpu", "seconds") if k in job}
+                    compact.update(body={"prompt": job["body"]["prompt"]}, history={"outputs": job["history"]["outputs"]})
+                    write_json(self.path.parent / "studio" / "library" / f"{key}.json", compact)
+                    record.update(studio_kind=rows[0]["kind"], created_at=job["created_at"], backend=job["backend"])
             self.data["retired_jobs"][key] = record
             del self.data["jobs"][key]
             self._removed_jobs.add(key)

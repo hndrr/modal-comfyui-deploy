@@ -23,7 +23,7 @@ from comfy_split.extensions import load_extensions, check_requirements, reserved
 from comfy_split.runtime import (
     ComfyProcess, create_environment, environment_path, initialize_environment,
 )
-from comfy_split import flashvsr, gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, prefetch, tela, workflow_scan
+from comfy_split import flashvsr, gpu, job_progress, manager_queue, mcp_policy, media_delivery, model_files, music, prefetch, tela, workflow_scan
 from comfy_split.job_progress import waiting_for_gpu
 from comfy_split.state import ACTIVE, Journal, body_digest, job_history, write_json
 
@@ -41,14 +41,15 @@ def manager_path(path):
 
 class Controller:
     def __init__(self, worker, events, commands, volumes, root=storage.STATE, *, ui_function=None,
-                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None):
+                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None, music_workers=None):
         """Create the controller's journal, locks and background-task state."""
         self.worker = worker  # Default worker exposed to existing controller extensions.
         self.session_gpu = os.environ.get("SPLIT_SESSION_GPU", gpu.DEFAULT)
         self.workers = {self.session_gpu: worker, **(other_workers or {})}
         self.tela_workers = dict(tela_workers or {})
         self.upscale_workers = dict(upscale_workers or {})
-        self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values()]
+        self.music_workers = dict(music_workers or {})
+        self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values(), *self.music_workers.values()]
         self.cpu_worker = cpu_worker
         self.events, self.commands, self.volumes = events, commands, volumes
         self.journal = Journal(root)
@@ -374,7 +375,7 @@ class Controller:
         if upscaling:
             # A job queued before a deployment runs on the currently deployed worker.
             target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
-        dedicated = backend == "tela" or upscaling
+        dedicated = backend in ("tela", "music") or upscaling
         extra = {}
         if operation == "generate":
             await self.volumes["input"].commit.aio()
@@ -385,7 +386,8 @@ class Controller:
             if not dedicated and target != "CPU" and record.get("prefetch_candidates"):
                 extra["prefetch_candidates"] = record["prefetch_candidates"]
         if dedicated:
-            worker = self.upscale_workers.get(backend) if upscaling else self.tela_workers.get(target)
+            pool = self.music_workers if backend == "music" else self.tela_workers
+            worker = self.upscale_workers.get(backend) if upscaling else pool.get(target)
             if worker is None:
                 await self.finish(record, {"status": "failed", "error": f"{backend} 専用ワーカー（{target}）が利用できません。"})
                 return
@@ -584,7 +586,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
-                      and job.get("backend") not in flashvsr.NODE_TYPES
+                      and job.get("backend") != "music" and job.get("backend") not in flashvsr.NODE_TYPES
                       and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
@@ -1019,6 +1021,8 @@ class Controller:
                     if job.get("backend") in flashvsr.NODE_TYPES:
                         device = job.get("gpu", flashvsr.MODEL_GPUS[job["backend"]])
                         return web.json_response({"error": f"このアップスケールモデルは {device} 専用です。"}, status=409)
+                    if job.get("backend") == "music" and device not in music.GPUS:
+                        return web.json_response({"error": "audio.cpp は L4 と L40S に対応しています。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
@@ -1054,7 +1058,10 @@ class Controller:
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
                     return await submit(self, body, key)
-            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video"}:
+            if path == "/_remote_mcp/studio":
+                from comfy_split.studio import handle
+                return await handle(self, request)
+            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
                 authorize(request, self.journal.data["mode"])
@@ -1064,7 +1071,10 @@ class Controller:
                 body = await request.clone(client_max_size=MAX_BODY + 1).json()
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
-                    if path.endswith("/h3"):
+                    if path.endswith("/music"):
+                        backend, node_type = "music", music.NODE
+                        arguments, selected_gpu, gpu_reason = music.normalize_request(body)
+                    elif path.endswith("/h3"):
                         backend, node_type = "tela", tela.TELA_NODE_TYPE
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
                     else:
@@ -1092,8 +1102,19 @@ class Controller:
                     if backend == "seedvr2":
                         raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
                     from comfy_split import input_media
-                    if backend in flashvsr.NODE_TYPES and "source_prompt_id" in arguments:
-                        worker_args = flashvsr.resolve_output(arguments, self.journal.data["jobs"])
+                    if backend == "music":
+                        await self.volumes["models"].reload.aio()
+                        music.package(arguments["model"], Path(storage.MOUNTS["models"]))
+                        if arguments["seed"] == -1:
+                            arguments["seed"] = secrets.randbelow(2**32)
+                        worker_args = arguments
+                    elif backend in flashvsr.NODE_TYPES and "source_prompt_id" in arguments:
+                        source = arguments["source_prompt_id"]
+                        jobs = self.journal.data["jobs"]
+                        if source not in jobs:
+                            from comfy_split.studio import archived
+                            jobs = {source: archived(self.journal.path.parent, source)}
+                        worker_args = flashvsr.resolve_output(arguments, jobs)
                     else:
                         if backend == "tela":
                             await self.volumes["models"].reload.aio()
@@ -1427,6 +1448,7 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         ui_function=modal.Function.from_name(app_name, "ui"), warmed_cpu=warmed_cpu,
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
         tela_workers=tela.deployed_workers(app_name),
+        music_workers={key: modal.Function.from_name(app_name, "music_worker_" + key.lower()) for key in music.GPUS},
         upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.ACTIVE_MODELS})
 
 

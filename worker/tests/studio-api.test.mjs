@@ -25,6 +25,12 @@ async function setup(t) {
     const path = new URL(r.url).pathname;
     if (path === "/models/refmods") return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
+    if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
+    if (path === "/_remote_mcp/studio") {
+      const data=await r.clone().json();
+      if(data.action==="output")return Response.json({filename:"take.wav",subfolder:"saved"});
+      return Response.json(data);
+    }
     if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
@@ -282,4 +288,36 @@ test("enhancement reports an unavailable model binding or an incomplete prompt",
     assert.equal(response.status, 502);
     assert.match((await response.json()).error, /強化の結果/);
   }
+});
+
+test("music uses the dedicated idempotent route, projects and library stay owner-only",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const base="/studio/api/v1/",headers={Origin:"https://"+host,"Content-Type":"application/json"};
+  for(const path of ["projects","projects/"+TELA,"library","library/"+TELA+"/0","sources?filename=test.wav"]){
+    assert.equal((await call(base+path,service)).status,403);
+    assert.equal((await call(base+path,await sign({sub:"other",email:"other@example.com"}))).status,403);
+  }
+  const path=base+"projects/"+TELA;
+  const timeline={sources:[],tracks:[],clips:[],master:1,from:0,to:0};
+  const body=JSON.stringify({name:"Mix",timeline});
+  assert.equal((await call(path,owner,{method:"PUT",body})).status,403);
+  assert.equal((await call(path,owner,{method:"PUT",body:"{}",headers})).status,400);
+  assert.equal((await call(base+"sources?filename=../bad.wav",owner)).status,400);
+  assert.equal((await call(base+"library?limit=200",owner)).status,400);
+  assert.equal(hits.length,0);
+  const saved=await call(path,owner,{method:"PUT",body,headers});
+  assert.deepEqual(await saved.json(),{action:"save",id:TELA,project:{name:"Mix",timeline}});
+  assert.equal(hits.at(-1).headers.get("X-Split-Remote-Tool"),"1");
+  const read=await call(base+"library?kind=audio&limit=10",owner);
+  assert.deepEqual(await read.json(),{action:"library",offset:0,limit:10,kind:"audio"});
+  assert.equal((await call(base+"library/"+TELA+"/0",owner,{headers:{Range:"bytes=0-4"}})).status,206);
+  assert.equal(hits.at(-1).headers.get("Range"),"bytes=0-4");
+  const args={model:"ace_music",prompt:"piano",duration:30};
+  const music=await call(base+"jobs/music",owner,{method:"POST",headers,body:JSON.stringify({...args,request_id:"track1"})});
+  assert.equal((await music.json()).backend,"music");
+  assert.equal(hits.at(-1).url,origin+"/_remote_mcp/music");
+  assert.equal(hits.at(-1).headers.get("Idempotency-Key"),"remote-mcp:track1");
+  assert.deepEqual(await hits.at(-1).json(),args);
 });

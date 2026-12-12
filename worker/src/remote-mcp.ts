@@ -143,9 +143,9 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
             : await getMedia("video", send, browserOrigin, videoSchema.parse(args));
         }
         const submit = name === "enqueue_workflow";
-        const dedicated = name === "generate_h3" || name === "upscale_video";
+        const dedicated = name === "generate_h3" || name === "generate_music" || name === "upscale_video";
         const { request_id: _, ...payload } = args;
-        const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
+        const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : name === "generate_music" ? "/_remote_mcp/music" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
           method:"POST",signal:AbortSignal.timeout(50_000),
           headers: (submit || dedicated)
             ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
@@ -183,7 +183,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     const waiting=failure("Split CPU is starting. Retry after 2 seconds; keep the same request_id. No tool was executed.");
     return name==="read_audio_part" || name==="read_video_part" || name==="read_split_review_part" ? {...waiting,_meta:{"split/starting":true}} : waiting;
   } catch {
-    return failure((name==="enqueue_workflow" || name==="generate_h3" || name==="upscale_video") ?
+    return failure((name==="enqueue_workflow" || name==="generate_h3" || name==="generate_music" || name==="upscale_video") ?
       "No receipt available. Retry only with the SAME request_id and unchanged parameters." : "Split CPU request failed; retry the read.");
   }
 }
@@ -289,6 +289,15 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));
+  server.registerTool("generate_music",{_meta:dashboard("generate_music"),
+    description:"Generate one WAV with audio.cpp. ACE Music (https://acemusic.ai) or ACE-Step accepts optional lyrics. YuE2 requires lyrics and uses prompt for style and duration as a ceiling. Stable Audio uses an English instrumental prompt. Only ACE-Step accepts bpm, keyscale and timesignature. Returns prompt_id for get_job_progress, get_audio and cancel_job. Reuse the same request_id on retry.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),model:z.enum(["ace_music","ace_step","yue2","stable_audio"]).optional(),
+      prompt:z.string().min(1).max(4096),lyrics:z.string().max(16384).optional(),language:z.string().optional(),
+      duration:z.number().int().min(1).max(360).optional(),seed:z.number().int().min(-1).max(4294967295).optional(),
+      bpm:z.number().int().min(30).max(300).optional(),keyscale:z.string().optional(),timesignature:z.enum(["2","3","4","6"]).optional(),
+      gpu:z.enum(["L4","L40S"]).optional()}
+  }, a=>call("generate_music",a,browserOrigin));
   server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),
     description:"Double the width and height of one video with FlashVSR+ Turbo (default) or RelayVSR X2 on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
