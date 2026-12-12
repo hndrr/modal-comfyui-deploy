@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -145,6 +147,51 @@ class TelaValidationTests(unittest.TestCase):
                         {"refs": ["guide.mp4"]}, {"refs": ["guide.mp4"], "window_blend": "auto"}):
             with self.subTest(options=options), self.assertRaisesRegex(ValueError, "window_blend='pin'"):
                 tela.normalize_request({**raw, **options})
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 19))
+    def test_res_2s_and_forced_audio_window_on_a_resident_server(self):
+        raw = {"mode": "ref2va", "prompt": "rain", "sampler": "res_2s", "refs": ["guide.mp4", "voice.wav"],
+               "audio": "forced", "frames": 73, "window_frames": 39, "window_blend": "average"}
+        window = {"start_ms": 400, "end_ms": 2800}
+        with patch.object(tela, "verify_audio_window") as probe:
+            spec, _, _ = tela.validate_request({**raw, "audio_window": window}, models_root=self.models,
+                                               input_root=self.inputs)
+            probe.assert_called_once_with((self.inputs / "voice.wav").resolve(), window)
+        self.assertEqual(tela.normalize_request(spec)[0], spec)
+        cmd = tela.build_serve_command(spec)
+        self.assertEqual(cmd[cmd.index("--sampler") + 1], "res_2s")
+        self.assertEqual(tela.build_render_payload(spec, Path("out.mp4"))["audio"], "forced:400ms-2800ms")
+        full = tela.normalize_request(raw)[0]
+        self.assertEqual(tela.build_serve_command(full), cmd)
+        self.assertEqual(tela.build_render_payload(full, Path("out.mp4"))["audio"], "forced")
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 19))
+    def test_invalid_audio_windows_are_rejected_before_queueing(self):
+        raw = {"mode": "fl2va", "prompt": "rain", "refs": ["guide.mp4"], "audio": "forced",
+               "audio_window": {"start_ms": 0, "end_ms": 3041}, "frames": 73}
+        for options in ({"audio": "generate"}, {"audio": "none"}, {"audio_window": {"start_ms": 0}},
+                        *({"audio_window": {"start_ms": a, "end_ms": b}} for a, b in
+                          [(-1, 5), (0, 0), (10, 5), (0, 3042), (False, 1), (0, 1.2)])):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, "audio_window"):
+                tela.normalize_request({**raw, **options})
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg and ffprobe")
+    def test_audio_window_uses_track_length_even_when_video_is_longer(self):
+        for ext, codec in (("webm", "libopus"), ("mkv", "libopus"), ("mp4", "aac")):
+            with self.subTest(ext=ext):
+                path = self.inputs / f"short.{ext}"
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=3:r=5",
+                                "-f", "lavfi", "-i", "sine=duration=1:sample_rate=48000",
+                                "-c:v", "libvpx-vp9" if ext != "mp4" else "mpeg4", "-c:a", codec, str(path)], check=True)
+                tela.verify_audio_window(path, {"start_ms": 400, "end_ms": 1000})
+                with self.assertRaisesRegex(ValueError, "beyond the reference audio"):
+                    tela.verify_audio_window(path, {"start_ms": 400, "end_ms": 2800})
+        silent = self.inputs / "silent.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(self.inputs / "short.mp4"),
+                        "-an", "-c:v", "copy", str(silent)],
+                       check=True)
+        with self.assertRaisesRegex(ValueError, "audio track"):
+            tela.verify_audio_window(silent, {"start_ms": 0, "end_ms": 500})
 
     def test_masked_canvas_and_refmods_on_a_resident_server(self):
         refdir = self.models / "refmods" / "characters"
@@ -1185,6 +1232,56 @@ class TelaGatewayTests(AioHTTPTestCase):
                 lock_resp = await req_task
                 self.assertEqual(lock_resp.status, 200)
                 self.assertTrue(reload_called.is_set())
+
+    async def test_tela_version_gates_new_options_and_preserves_audio_window_in_history(self):
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "remote-mcp:window"}
+        body = {"mode": "ref2va", "prompt": "rain", "refs": ["guide.mp4"], "audio": "forced"}
+        window = {"start_ms": 0, "end_ms": 800}
+        with patch.dict(gateway.storage.MOUNTS, models=str(self.models), input=str(self.inputs)):
+            with patch.object(tela, "TELA_VERSION", (0, 5, 18)):
+                for option in ({"sampler": "res_2s"}, {"audio_window": window}):
+                    response = await self.client.post("/_remote_mcp/h3", headers=headers, json={**body, **option})
+                    self.assertEqual(response.status, 409)
+                    self.assertIn("v0.5.19", (await response.json())["error"])
+
+            def check_audio(path, selected):
+                self.assertFalse(self.control.lock.locked())
+                self.assertFalse(input_media._lock.locked())
+                self.assertNotEqual(path.parent, self.inputs)
+                self.assertEqual(path.read_bytes(), b"mp4")
+                self.assertEqual(selected, window)
+
+            with (patch.object(tela, "TELA_VERSION", (0, 5, 19)),
+                  patch.object(tela, "verify_audio_window", side_effect=check_audio) as probe):
+                payload = {**body, "sampler": "res_2s", "audio_window": window}
+                response = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
+                self.assertEqual(response.status, 200)
+                args = production.production("get_job_workflow", await response.json(), self.control.journal.data["jobs"])["arguments"]
+                self.assertEqual(tela.normalize_request(args)[0]["audio_window"], window)
+                (self.inputs / "guide.mp4").unlink()
+                retry = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
+                self.assertEqual((await retry.json())["prompt_id"], (await response.json())["prompt_id"])
+                probe.assert_called_once()
+                changed = await self.client.post("/_remote_mcp/h3", headers=headers, json={**payload, "audio_window": None})
+                self.assertEqual(changed.status, 409)
+
+    async def test_audio_check_does_not_enqueue_a_concurrent_retry_twice(self):
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "remote-mcp:retry"}
+        body = {"mode": "ref2va", "prompt": "rain", "refs": ["guide.mp4"], "audio": "forced",
+                "audio_window": {"start_ms": 0, "end_ms": 800}}
+        barrier = asyncio.Barrier(2)
+
+        async def check(*args):
+            await asyncio.wait_for(barrier.wait(), 2)
+
+        with (patch.dict(gateway.storage.MOUNTS, models=str(self.models), input=str(self.inputs)),
+              patch.object(tela, "TELA_VERSION", (0, 5, 19)),
+              patch.object(tela, "check_uploaded_audio", side_effect=check)):
+            first, retry = await asyncio.gather(*(self.client.post("/_remote_mcp/h3", headers=headers, json=body)
+                                                   for _ in range(2)))
+            self.assertEqual((first.status, retry.status), (200, 200))
+            self.assertEqual((await first.json())["prompt_id"], (await retry.json())["prompt_id"])
+            self.assertEqual(len(self.control.journal.data["jobs"]), 1)
 
     async def test_gpu_switching_and_get_job_workflow_for_tela_jobs(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}

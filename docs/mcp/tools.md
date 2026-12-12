@@ -96,6 +96,8 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。ライブ進捗ではない |
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
 
+`generate_h3` で Tela v0.5.19 以降を使う場合、`sampler` には `res_2s` も指定できます。`audio: "forced"` のときに `audio_window` で参照音声を固定する区間をミリ秒で指定できます。[指定例](usage.md#minimax-h3-で短い動画を生成する)
+
 `get_job_progress.phase` は、キュー待ち `queued`、呼び出し送信中 `dispatching`、GPU割り当て確認待ち `waiting_for_gpu`、ワーカー初期化中 `initializing`、実行中 `executing`、結果保存中 `saving`、終了 `finished` を表します。段階を特定できない場合は `unknown` です。終了時の成否は `status` で確認します。
 
 H3 動画の実行中は `progress` に `{"node":"1","value":65,"max":100,"unit":"percent"}` のように tela の生成率が入ります。MP4 を取得できるのは保存が終わって `status` が `completed` になった時点です。途中で止めるには、生成受付時と同じ `prompt_id` を `cancel_job` に渡します。

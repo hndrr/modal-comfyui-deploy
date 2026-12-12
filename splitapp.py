@@ -292,6 +292,7 @@ tela_image = modal.Image.debian_slim(python_version="3.12").apt_install("curl", 
 # The deployed workers already run the built image. Resolve the release only on the client.
 if modal.is_local():
     tela_url, tela_sha256, tela_tag = tela_release()
+    cpu_image = cpu_image.env({"SPLIT_TELA_VERSION": tela_tag})
     tela_image = tela_image.env({"SPLIT_TELA_VERSION": tela_tag}).run_commands(
         f"curl -fsSL --retry 3 {tela_url} -o /tmp/{TELA_TARBALL}",
         f"echo '{tela_sha256}  /tmp/{TELA_TARBALL}' | sha256sum --check -",

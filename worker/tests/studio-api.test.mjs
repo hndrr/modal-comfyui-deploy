@@ -68,7 +68,8 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   assert.equal((await call("/studio/api/v1/jobs", unknown)).status, 403);
   assert.equal(hits.length, 0);
 
-  const edit = {mode:"fl2va", prompt:"a cat", canvas:"scene.mp4", mask:"mask.png", facefix:true, refmods:["cat.safetensors"]};
+  const edit = {mode:"fl2va", prompt:"a cat", canvas:"scene.mp4", mask:"mask.png", facefix:true, refmods:["cat.safetensors"],
+    sampler:"res_2s", audio:"forced", refs:["voice.wav"], audio_window:{start_ms:0,end_ms:1200}};
   const response = await call("/studio/api/v1/jobs/h3", service, {method:"POST",
     headers:{"Content-Type":"application/json", "X-Split-Remote-Tool":"forged", "Idempotency-Key":"forged", "CF-Access-Client-Secret":"edge-only"},
     body:JSON.stringify({request_id:"studio-1", ...edit})});

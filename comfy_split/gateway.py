@@ -913,6 +913,24 @@ class Controller:
         return {"prompt_id": job["id"], "number": job["number"], "node_errors": {},
                 **{k: job[k] for k in ("gpu", "gpu_reason", "backend") if k in job}}
 
+    async def existing_submission(self, key, submission, digest):
+        for row in self.journal.data.get("mcp_reviews", {}).values():
+            if row.get("key") == key:
+                raise ValueError("request_id was already used with different content.")
+        for existing in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values()):
+            if existing.get("request_id") == key:
+                previous = existing.get("mcp_digest") or existing.get("body_digest") or body_digest(existing.get("body"))
+                valid_digests = {digest}
+                if submission["backend"] == "relayvsr":
+                    # Receipts issued before the L40S switch include the old GPU in their digest.
+                    valid_digests.add(body_digest({**submission, "gpu": "RTX-PRO-6000"}))
+                if previous not in valid_digests:
+                    raise ValueError("request_id was already used with different content.")
+                if existing["id"] in self._uncommitted_jobs:
+                    await self.persist()
+                return web.json_response(self.receipt(existing))
+        return None
+
     def prepare_prompt(self, body):
         for extension in self.plugins:
             body = extension.prepare(body)
@@ -1073,21 +1091,18 @@ class Controller:
                         selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
-                    for row in self.journal.data.get("mcp_reviews", {}).values():
-                        if row.get("key") == key:
-                            raise ValueError("request_id was already used with different content.")
-                    for existing in (*self.journal.data["jobs"].values(), *self.journal.data["retired_jobs"].values()):
-                        if existing.get("request_id") == key:
-                            previous = existing.get("mcp_digest") or existing.get("body_digest") or body_digest(existing.get("body"))
-                            valid_digests = {digest}
-                            if backend == "relayvsr":
-                                # Receipts issued before the L40S switch include the old GPU in their digest.
-                                valid_digests.add(body_digest({**submission, "gpu": "RTX-PRO-6000"}))
-                            if previous not in valid_digests:
-                                raise ValueError("request_id was already used with different content.")
-                            if existing["id"] in self._uncommitted_jobs:
-                                await self.persist()
-                            return web.json_response(self.receipt(existing))
+                    window = arguments.get("audio_window") if backend == "tela" else None
+                    if window and (receipt := await self.existing_submission(key, submission, digest)) is not None:
+                        return receipt
+
+                if window:
+                    await tela.check_uploaded_audio(arguments, self.volumes["input"])
+
+                async with self.lock:
+                    authorize(request, self.journal.data["mode"])
+                    # Another submission can win the same key during the audio check.
+                    if (receipt := await self.existing_submission(key, submission, digest)) is not None:
+                        return receipt
                     # Allow an identical retry to return a pre-existing SeedVR2 receipt.
                     if backend == "seedvr2":
                         raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
@@ -1101,8 +1116,8 @@ class Controller:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])
                             if backend == "tela":
-                                tela.verify_request_files(arguments, models_root=Path(storage.MOUNTS["models"]),
-                                                          input_root=input_root)
+                                await asyncio.to_thread(tela.verify_request_files, arguments,
+                                                        models_root=Path(storage.MOUNTS["models"]), input_root=input_root)
                                 if arguments["seed"] == -1:
                                     arguments["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
                                 worker_args = arguments
