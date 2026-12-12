@@ -21,7 +21,7 @@ export type FormApi={
 };
 export type UpscaleSource={source_prompt_id:string;output_index:number};
 /** Called with the new prompt_id and a short description of the request (the prompt). */
-export type Submitted=(promptId:string,summary:string)=>void;
+export type Submitted=(promptId:string,summary:string,args?:H3Draft|import("./music-form").MusicArgs)=>void;
 type Mode="fl2va"|"ref2va"|"image";
 const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8","anyflow2_t2va"],ref2va:["ref2va_pika6","anyflow2_ref2va","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
 const PRESET_LABEL:Record<(typeof H3_PRESETS)[number],string>={
@@ -70,7 +70,7 @@ function useInputs(api:FormApi,kind?:string){
       if(run===latest.current){setInputs(all);setError("")}
     }catch(e){if(run===latest.current)setError(errorText(e))}
   }
-  useEffect(()=>{void reload()},[]);
+
   return {inputs,error,reload};
 }
 
@@ -105,10 +105,12 @@ function Choice({label,value,onChange,options,pill}:{label:string;value:string;o
 
 /** File names come from the same saved-model inventory used by the dashboard. */
 function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category:ModelCategory;values:string[];onChange:(files:string[])=>void;initial:string}){
-  const [files,setFiles]=useState<string[]>([]),[status,setStatus]=useState("ファイルを読み込み中…");
+  const [files,setFiles]=useState<string[]>([]),[status,setStatus]=useState("");
   const [unavailable,setUnavailable]=useState(false),[manual,setManual]=useState("");
+  const [requested,requestFiles]=useState(false);
   useEffect(()=>{
-    let active=true;
+    if(!requested)return;
+    let active=true;setStatus("ファイルを読み込み中…");
     async function load(){
       const names:string[]=[];
       for(let offset:number|null|undefined=0;offset!=null;){
@@ -120,9 +122,10 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
     }
     void load().catch(()=>{if(active){setUnavailable(true);setStatus("ファイル一覧を取得できません。保存名でも指定できます。")}});
     return ()=>{active=false};
-  },[api,category]);
+  },[api,category,requested]);
   const multi=category==="refmods", label=multi?"保存済みの参照素材（RefMod）":"チェックポイント";
   return <div className="c-field">
+    {!requested&&<Button className="c-button" onPress={()=>requestFiles(true)}>{label}一覧を取得（Modal CPU）</Button>}
     {(!multi||values.length<9)&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
       options={[["",multi?(values.length?"参照素材を追加":"使用しない"):initial],...(multi?files.filter(f=>!values.includes(f)):[...new Set([...values,...files])].filter(f=>f!==initial))]}
       onChange={name=>onChange(multi?(name?[...values,name]:values):(name?[name]:[]))}/>}
@@ -195,6 +198,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
           </FileTrigger>
           <Text className="c-muted">またはこの枠へドロップ（256 MiBまで）</Text>
         </DropZone>
+        <Button className="c-button" isDisabled={!!upload} onPress={onUploaded}>保存済みの入力素材を取得（Modal CPU）</Button>
         <ComboBox className="c-field" selectedKey={value||null} menuTrigger="focus" isDisabled={!!upload}
           onSelectionChange={k=>{if(k!=null){onChange(String(k));setDone("");setError("");setOpen(false)}}}>
           <Label>保存済みの入力素材から選ぶ</Label>
@@ -408,7 +412,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     try{
       const receipt=await api.submit("generate_h3",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
-      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id,prompt.trim());
+      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id,prompt.trim(),args as H3Draft);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*",onRemove?:()=>void)=>

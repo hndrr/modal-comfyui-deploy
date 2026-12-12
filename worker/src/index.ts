@@ -5,7 +5,7 @@ import { mediaDocument } from "./media-document.ts";
 import { remoteMcp } from "./remote-mcp.ts";
 import {mediaSender, savedOutputRequest} from "./saved-media.ts";
 import {MediaDelivery} from "./media-delivery.ts";
-import {STUDIO_API, studioApi} from "./studio-api.ts";
+import {STUDIO_API, studioApi, studioMedia} from "./studio-api.ts";
 export {AiBudget} from "./ai-budget.ts";
 import {studioPage} from "./studio.ts";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
@@ -623,6 +623,15 @@ export default {
         return textResponse("Invalid origin.",403);
       if (!owner && /^(models|projects|library|sources)(\/|$)/.test(requestUrl.pathname.slice(STUDIO_API.length))) return textResponse("Studio is limited to the owner.",403);
       if (!studioApiPath) return studioPage(request);
+      if (requestUrl.pathname.startsWith(STUDIO_API+"media")) {
+        if (!owner) return textResponse("Studio is limited to the owner.",403);
+        try {
+          const delivery = env.MEDIA_DELIVERY ? new MediaDelivery(env.MEDIA_DELIVERY,undefined,undefined,env.MEDIA_DELIVERY_API_ORIGIN) : undefined;
+          return await studioMedia(request,delivery);
+        } catch {
+          return Response.json({error:"Mediaから作品を取得できません。"}, {status:502});
+        }
+      }
       let media;
       try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,
         buildUpstreamHeaders(new Request(requestUrl),env,modalOrigin)); }

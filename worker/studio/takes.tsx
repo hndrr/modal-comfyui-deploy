@@ -3,12 +3,13 @@ import type {Source} from "../src/studio-project";
 import {Credit,models,type MusicArgs} from "./music-form";
 import {clock,mediaUrl} from "./api";
 import {bytes,decode} from "./media";
-import {wav} from "./mix";
+import {wav,peaks} from "./mix";
 import {Empty,Icon,Region,Tool,Wave} from "./ui";
 import type {EditRequest} from "./editor";
 
-export type Take={source:Source;args:MusicArgs;created:number;waveform?:{peaks:number[];duration:number}|null};
+export type Take={source:Source;args?:MusicArgs;created:number;waveform?:{peaks:number[];duration:number}|null};
 
+const title=(t:Take)=>t.args?.prompt??t.source.name;
 export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}:{emptyTitle?:string;reload:()=>void;active:boolean;items:Take[];edit:(a:EditRequest)=>void;
   reuse:(args:MusicArgs)=>void;sendSound:(b:Blob)=>Promise<void>;more:React.ReactNode}){
   const [current,select]=useState<Take>(),[ab,compare]=useState<(Take|undefined)[]>([]);
@@ -18,7 +19,17 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
   const [stars,star]=useState<string[]>(()=>{try{return JSON.parse(localStorage.getItem("studio-stars")||"[]")}catch{return []}});
   const player=useRef<HTMLAudioElement>(null),seekTo=useRef(0);
   const [query,search]=useState(""),[favs,only]=useState(false);
-  const rows=items.filter(t=>(!favs||stars.includes(t.source.id))&&(t.args.prompt+" "+models[t.args.model]).toLowerCase().includes(query.toLowerCase()));
+  const [shapes,setShapes]=useState(new Map<string,Take["waveform"]>());
+  useEffect(()=>{
+    if(!current?.source.media||current.waveform||shapes.has(current.source.id))return;
+    let active=true;
+    const source=current.source;
+    void bytes(source).then(decode).then(buffer=>{
+      if(active)setShapes(prev=>new Map(prev).set(source.id,{peaks:Array.from(peaks(buffer)),duration:buffer.duration}));
+    }).catch(()=>{/* The browser may still support playback without decoding a waveform. */});
+    return ()=>{active=false};
+  },[current]);
+  const rows=items.filter(t=>(!favs||stars.includes(t.source.id))&&(title(t)+" "+(t.args?models[t.args.model]:"")).toLowerCase().includes(query.toLowerCase()));
   function seek(p:number){if(player.current){player.current.currentTime=p;time(p)}}
   function listen(t:Take,match=false){
     const p=player.current!;report("");
@@ -49,7 +60,7 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
     }catch(e){report((e as Error).message)}finally{wait(false)}
   }
   const at=rows.findIndex(t=>t.source.id===current?.source.id);
-  const shape=current?.waveform;
+  const shape=current?.waveform??(current&&shapes.get(current.source.id));
   return <div className="takes">
     <div className="takes-head"><h2>Takes</h2><small>{rows.length}</small><Tool name="reuse" label="最新の曲を取得" act={reload}/>
       <label className="finder"><Icon name="search" size={15}/><input type="search" value={query} onChange={e=>search(e.target.value)} placeholder="曲を検索" aria-label="曲を検索"/></label>
@@ -58,12 +69,12 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
     <div className="take-list">
       {!rows.length&&<Empty page="Music" title={items.length?"該当する曲がありません":emptyTitle??"最初の曲を作りましょう"} hint={items.length?"検索条件を変更してください":"完成した曲をここで試聴・比較できます。"}/>}
       {rows.map(t=>{
-        const {source:s,args}=t,isCurrent=s.id===current?.source.id,fav=stars.includes(s.id);
+        const {source:s,args}=t,wave=t.waveform??shapes.get(s.id),isCurrent=s.id===current?.source.id,fav=stars.includes(s.id);
         return <div key={s.id} className="take" data-active={isCurrent}>
-          <Tool name={isCurrent&&playing?"pause":"play"} label={(isCurrent&&playing?"停止 ":"試聴 ")+args.prompt} act={()=>listen(t)}/>
-          <button className="take-title" onClick={()=>listen(t)}><strong>{args.prompt}</strong><small>{models[args.model]} · {new Date(t.created).toLocaleDateString("ja-JP")}</small></button>
+          <Tool name={isCurrent&&playing?"pause":"play"} label={(isCurrent&&playing?"停止 ":"試聴 ")+title(t)+(s.media?"":"（Modal CPU）")} act={()=>listen(t)}/>
+          <button className="take-title" onClick={()=>listen(t)}><strong>{title(t)}</strong><small>{args?models[args.model]:"Audio"}{!s.media&&"（Modal CPU）"} · {new Date(t.created).toLocaleDateString("ja-JP")}</small></button>
           <button className="take-listen" aria-label="波形から再生" onClick={()=>listen(t)}><span className="take-wave">
-            {t.waveform&&<Wave data={t.waveform.peaks}/>}<time>{clock(t.waveform?.duration??args.duration)}</time>
+            {wave&&<Wave data={wave.peaks}/>}<time>{wave||args?clock(wave?.duration??args!.duration):"—"}</time>
           </span></button>
           <div className="take-buttons">
             {["A","B"].map((v,i)=><button className="slot" title={v+" に割り当て"} aria-pressed={ab[i]?.source.id===s.id} key={v}
@@ -72,7 +83,7 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
               const next=fav?stars.filter(id=>id!==s.id):[...stars,s.id];star(next);
               try{localStorage.setItem("studio-stars",JSON.stringify(next))}catch{report("お気に入りを保存できません。")}
             }}/>
-            <Tool name="reuse" label="設定を再利用" act={()=>reuse(args)}/>
+            {args&&<Tool name="reuse" label="設定を再利用" act={()=>reuse(args)}/>}
             <Tool name="Editor" label="Editorに追加" act={()=>edit({source:s})}/>
             <a href={mediaUrl(s)} className="icon-btn" download={s.name} title="WAVを保存" aria-label="WAVを保存"><Icon name="download"/></a>
           </div>
@@ -89,8 +100,8 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
         <Tool name={playing?"pause":"play"} label={playing?"一時停止":"再生"} act={()=>listen(current??rows[0])} disabled={!current&&!rows.length}/>
         <Tool name="next" label="次の曲" act={()=>listen(rows[at+1])} disabled={!rows[at+1]}/>
         <time>{clock(pos)} / {clock(duration)}</time>
-        <strong>{current?.args.prompt??"曲を選択"}</strong>
-        {["A","B"].map((v,i)=><button className="slot" key={v} disabled={!ab[i]} aria-pressed={!!current&&current.source.id===ab[i]?.source.id} title={ab[i]?.args.prompt??v+" に曲を割り当ててください"} onClick={()=>listen(ab[i]!,true)}>{v}</button>)}
+        <strong>{current?title(current):"曲を選択"}</strong>
+        {["A","B"].map((v,i)=><button className="slot" key={v} disabled={!ab[i]} aria-pressed={!!current&&current.source.id===ab[i]?.source.id} title={ab[i]?title(ab[i]):v+" に曲を割り当ててください"} onClick={()=>listen(ab[i]!,true)}>{v}</button>)}
         <input type="range" aria-label="音量" min="0" max="1" step=".01" value={volume} onChange={e=>{player.current!.volume=+e.target.value;level(+e.target.value)}}/>
       </div>
       <div className="scrub">

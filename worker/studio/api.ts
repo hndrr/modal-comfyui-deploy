@@ -4,6 +4,7 @@ export const API="/studio/api/v1/";
 const PART=8*1024**2;
 
 export function mediaUrl(source:Source){
+  if(source.media)return API+"media/"+source.media+"/content";
   return API+(source.file?"sources?filename="+encodeURIComponent(source.file):"library/"+source.job+"/"+source.index);
 }
 export function clock(seconds:number){

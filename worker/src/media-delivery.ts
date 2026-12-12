@@ -124,6 +124,38 @@ export class MediaDelivery {
     }
     return data;
   }
+  // Studio is a private, read-only consumer. Never run lookup, registration or sharing here.
+  async studioPage(kind:string,limit:number,offset:number) {
+    const q = new URLSearchParams({kind, limit:String(limit), offset:String(offset)});
+    const value = await this.json("/v1/split/media?" + q, {});
+    return z.object({
+      items:z.array(z.object({
+        media_id:z.uuid(), prompt_id:z.uuid().nullable(), output_index:z.int().nonnegative().nullable(),
+        filename:outputFileSchema.shape.filename, created:z.int().nonnegative(),
+        kind:z.enum(["image","video","audio"]), thumbnail:z.union([z.literal(0),z.literal(1)]),
+      })).max(limit),
+      next_offset:z.int().positive().nullable(),
+    }).parse(value);
+  }
+  async studioFile(id:string, part:"content"|"thumbnail", request:Request) {
+    const headers=new Headers();
+    const range=request.headers.get("Range");
+    if(range) headers.set("Range",range);
+    const response=await this.request(`/v1/split/media/${z.uuid().parse(id)}/${part}`,{method:request.method,headers});
+    if(![200,206].includes(response.status)){
+      await response.body?.cancel();
+      return new Response(null,{status:[404,410,416].includes(response.status)?response.status:502});
+    }
+    const type=mimeSchema.parse(contentType(response));
+    if(mimeKinds[type]==="3d" || part==="thumbnail"&&mimeKinds[type]!=="image")throw new DeliveryError("unexpected_media");
+    const out=new Headers({"Content-Type":type,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+      "Cross-Origin-Resource-Policy":"same-origin"});
+    for(const key of ["Content-Length","Content-Range","Accept-Ranges"]){
+      const value=response.headers.get(key);
+      if(value)out.set(key,value);
+    }
+    return new Response(response.body,{status:response.status,headers:out});
+  }
   async openReview(prompt_id:string,ref:{index:number}|{output_path:string}) {
     const data=await this.json("/v1/video-review",{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({prompt_id,...ref})});

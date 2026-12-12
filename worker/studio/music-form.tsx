@@ -26,7 +26,7 @@ export function MusicForm({api,onSubmitted,source}:{api:FormApi;onSubmitted:Subm
     try{
       const receipt=await api.submit("generate_music",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付を確認できません。もう一度押して確認してください。");
-      requests.done(args);onSubmitted(receipt.prompt_id,args.prompt);
+      requests.done(args);onSubmitted(receipt.prompt_id,args.prompt,args);
     }catch(e){report((e as Error).message)}finally{wait(false)}
   }
   return <form className="composer song" onSubmit={e=>{e.preventDefault();void submit()}}>

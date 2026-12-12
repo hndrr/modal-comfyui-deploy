@@ -1,3 +1,4 @@
+import type {MediaDelivery} from "./media-delivery.ts";
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {projectSchema} from "./studio-project.ts";
 import {callSplit} from "./remote-mcp.ts";
@@ -132,6 +133,23 @@ async function serveMedia(request:Request,media:Send,row:{filename:string;subfol
     if (value) out.set(name, value);
   }
   return new Response(r.body, {status:r.status, headers:out});
+}
+
+// Isolate ordinary browsing from both Modal origins, even when Media is absent or fails.
+export async function studioMedia(request:Request, delivery?:MediaDelivery):Promise<Response> {
+  const url=new URL(request.url), q=url.searchParams;
+  const path=url.pathname.slice(STUDIO_API.length);
+  if(path==="media"&&request.method==="GET"){
+    if(!delivery)return json({enabled:false,items:[],next_offset:null});
+    const kind=q.get("kind")??"",limit=Number(q.get("limit")??32),offset=Number(q.get("offset")??0);
+    if(!["","audio","video","image","h3","upscale"].includes(kind)||!Number.isInteger(limit)||limit<1||limit>64||!Number.isSafeInteger(offset)||offset<0)
+      return json({error:"Invalid media page"},400);
+    return json({enabled:true,...await delivery.studioPage(kind,limit,offset)});
+  }
+  const item=/^media\/([a-f0-9-]{36})\/(content|thumbnail)$/.exec(path);
+  if(delivery&&item&&UUID.test(item[1])&&["GET","HEAD"].includes(request.method))
+    return delivery.studioFile(item[1],item[2] as "content"|"thumbnail",request);
+  return json({error:"Not found."},404);
 }
 
 export async function studioApi(request:Request, send:Send, mediaSend:Send | undefined, origin:string, enhancer?:Enhancer):Promise<Response> {

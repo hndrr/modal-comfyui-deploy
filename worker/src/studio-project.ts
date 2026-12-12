@@ -6,8 +6,8 @@ const id=z.string().min(1).max(160);
 const source=z.object({
   id,name:z.string().min(1).max(512),kind:z.enum(["audio","video","image"]),
   file:z.string().regex(/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.(wav|mp3|ogg|opus|flac|m4a|mp4|webm|mkv|mov|png|webp|jpe?g)$/i).optional(),
-  job:z.uuid().optional(),index:z.number().int().min(0).optional()
-}).refine(s=>s.file ? !s.job : !!s.job&&s.index!==undefined);
+  media:z.uuid().optional(),job:z.uuid().optional(),index:z.number().int().min(0).optional()
+}).refine(s=>s.file ? !s.job&&!s.media : s.job ? s.index!==undefined : !!s.media);
 const track=z.object({
   id,name:z.string().max(100),gain:z.number().min(0).max(2),pan:z.number().min(-1).max(1),
   mute:z.boolean(),solo:z.boolean(),low:z.number().min(-18).max(18),mid:z.number().min(-18).max(18),high:z.number().min(-18).max(18),
