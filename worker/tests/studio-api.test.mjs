@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
+import {splitClip} from "../studio/mix.ts";
 import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
@@ -292,6 +293,22 @@ test("enhancement reports an unavailable model binding or an incomplete prompt",
     const response = await enhance({AI_BUDGET, AI:{run:async () => ({choices:[choice]})}});
     assert.equal(response.status, 502);
     assert.match((await response.json()).error, /強化の結果/);
+  }
+});
+
+test("video splits remain saveable at both the cut and the next clip boundary",async t=>{
+  const {sign,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const headers={Origin:"https://"+host,"Content-Type":"application/json"};
+  const sources=[{id:"image",kind:"image",name:"Still",file:"still.png"}];
+  // The first cut rounds the left end up, the second rounds the right end up.
+  for(const [start,length,at] of [[22.926,48,56.445],[8.571,46.37,20.739]]){
+    const clip={id:"a",source:"image",track:"video",start,length,offset:0,fadeIn:0,fadeOut:0};
+    const [left,right]=splitClip(clip,at);
+    const clips=[left,right,{...clip,id:"next",start:start+length}];
+    const body=JSON.stringify({name:"Split",timeline:{sources,clips,tracks:[],master:1,from:0,to:0}});
+    assert.equal((await call("/studio/api/v1/projects/"+TELA,owner,{method:"PUT",body,headers})).status,200);
+    assert.equal(left.start+left.length,right.start);
   }
 });
 

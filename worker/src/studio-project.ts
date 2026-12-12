@@ -22,7 +22,11 @@ export const projectSchema=z.object({name:z.string().trim().min(1).max(120),time
 })}).refine(({timeline:t})=>{
   const sources=new Map(t.sources.map(s=>[s.id,s.kind])),tracks=new Set(t.tracks.map(s=>s.id));
   const video=t.clips.filter(c=>c.track==="video").sort((a,b)=>a.start-b.start);
-  if(video.some((c,i)=>i>0&&c.start<video[i-1].start+video[i-1].length))return false;
+  for(let i=1;i<video.length;i++){
+    const end=video[i-1].start+video[i-1].length;
+    // Adding a split duration back to its start can round just past the next clip.
+    if(end-video[i].start>Number.EPSILON*end)return false;
+  }
   return sources.size===t.sources.length && tracks.size===t.tracks.length && !tracks.has("video") &&
     new Set(t.clips.map(c=>c.id)).size===t.clips.length &&
     t.clips.every(c=>sources.has(c.source)&&(c.track==="video"?sources.get(c.source)!=="audio":tracks.has(c.track)&&sources.get(c.source)!=="image"));

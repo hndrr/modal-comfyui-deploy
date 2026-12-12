@@ -8,10 +8,11 @@ export function endTime(t:Timeline){
   return t.clips.reduce((end,c)=>Math.max(end,c.start+c.length),0);
 }
 export function splitClip(c:Clip,at:number):Clip[]{
-  const n=at-c.start;
-  if(n<=0||n>=c.length)return [c];
+  // Use the computed left end as the cut. Adding n back can differ from at by one ulp.
+  const n=at-c.start,start=c.start+n,length=c.start+c.length-start;
+  if(n<=0||length<=0)return [c];
   return [{...c,length:n,fadeIn:Math.min(c.fadeIn,n),fadeOut:0},
-    {...c,id:crypto.randomUUID(),start:at,offset:c.offset+n,length:c.length-n,fadeIn:0,fadeOut:Math.min(c.fadeOut,c.length-n)}];
+    {...c,id:crypto.randomUUID(),start,offset:c.offset+n,length,fadeIn:0,fadeOut:Math.min(c.fadeOut,length)}];
 }
 
 // Deterministic stereo impulse, so playback and offline exports have the same room.
