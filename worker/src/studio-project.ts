@@ -15,7 +15,9 @@ const track=z.object({
   attack:z.number().min(0).max(1),release:z.number().min(0).max(1),
   decay:z.number().min(.1).max(8),wet:z.number().min(0).max(1),
 });
-const clip=z.object({id,source:id,track:id,start:time,offset:time,length:time.positive(),fadeIn:time,fadeOut:time});
+const level=z.number().min(0).max(1).optional();
+const clip=z.object({id,source:id,track:id,start:time,offset:time,length:time.positive(),fadeIn:time,fadeOut:time,
+  startGain:level,peakGain:level,endGain:level});
 export const projectSchema=z.object({name:z.string().trim().min(1).max(120),timeline:z.object({
   sources:z.array(source),tracks:z.array(track),clips:z.array(clip),master:z.number().min(0).max(2),
   from:time,to:time

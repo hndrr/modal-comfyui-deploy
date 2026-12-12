@@ -7,12 +7,27 @@ export function newTrack(n:number):Track{
 export function endTime(t:Timeline){
   return t.clips.reduce((end,c)=>Math.max(end,c.start+c.length),0);
 }
+// A clip cut inside a fade may start or end partway between silence and its peak.
+function envelope(c:Clip,at:number){
+  const {startGain=0,peakGain=1,endGain=0}=c;
+  const rampIn=Math.min(c.fadeIn,c.length),rampOut=Math.min(c.fadeOut,c.length-rampIn);
+  const outStart=c.length-rampOut;
+  const level=at<rampIn?startGain+(peakGain-startGain)*(at/rampIn):
+    at>outStart?endGain+(peakGain-endGain)*((c.length-at)/rampOut):peakGain;
+  return {level,peakGain,endGain,rampIn,rampOut,outStart};
+}
+
 export function splitClip(c:Clip,at:number):Clip[]{
   // Use the computed left end as the cut. Adding n back can differ from at by one ulp.
   const n=at-c.start,start=c.start+n,length=c.start+c.length-start;
   if(n<=0||length<=0)return [c];
-  return [{...c,length:n,fadeIn:Math.min(c.fadeIn,n),fadeOut:0},
-    {...c,id:crypto.randomUUID(),start,offset:c.offset+n,length,fadeIn:0,fadeOut:Math.min(c.fadeOut,length)}];
+  const {level,rampIn,rampOut,outStart}=envelope(c,n);
+  const left:Clip={...c,length:n,fadeIn:Math.min(rampIn,n),fadeOut:Math.max(0,n-outStart),endGain:undefined};
+  const right:Clip={...c,id:crypto.randomUUID(),start,offset:c.offset+n,length,
+    fadeIn:Math.max(0,rampIn-n),fadeOut:Math.min(rampOut,length),startGain:undefined};
+  if(n<rampIn)left.peakGain=right.startGain=level;
+  if(n>outStart)left.endGain=right.peakGain=level;
+  return [left,right];
 }
 
 // Deterministic stereo impulse, so playback and offline exports have the same room.
@@ -62,14 +77,12 @@ export function mix(ctx:BaseAudioContext,t:Timeline,media:Map<string,{audio?:Aud
       const src=ctx.createBufferSource();
       src.buffer=b;
       const fader=ctx.createGain();
-      const rampIn=Math.min(c.fadeIn,c.length),rampOut=Math.min(c.fadeOut,c.length-rampIn);
-      const outStart=c.length-rampOut;
-      const level=skip<rampIn?skip/rampIn:skip>outStart?(c.length-skip)/rampOut:1;
+      const {level,peakGain,endGain,rampIn,rampOut,outStart}=envelope(c,skip);
       fader.gain.setValueAtTime(level,begin);
-      if(skip<rampIn)fader.gain.linearRampToValueAtTime(1,begin+rampIn-skip);
+      if(skip<rampIn)fader.gain.linearRampToValueAtTime(peakGain,begin+rampIn-skip);
       if(rampOut){
-        if(skip<outStart)fader.gain.setValueAtTime(1,finish-rampOut);
-        fader.gain.linearRampToValueAtTime(0,finish);
+        if(skip<outStart&&rampIn<outStart)fader.gain.setValueAtTime(peakGain,finish-rampOut);
+        fader.gain.linearRampToValueAtTime(endGain,finish);
       }
       src.connect(fader).connect(input);
       src.start(begin,c.offset+skip,c.length-skip);playing.push(src);

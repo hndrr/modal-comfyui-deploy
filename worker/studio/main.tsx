@@ -164,7 +164,7 @@ function Studio(){
   const [kind,filter]=useState(""),[query,search]=useState(""),[compact,density]=useState(false);
   const [listed,list]=useState<Row[]>([]),[offset,next]=useState<number|null>(null),[more,append]=useState(0);
   const [projects,setProjects]=useState<Project[]>([]),[problem,report]=useState(""),[loading,wait]=useState(false);
-  const [h3,draft]=useState<H3Draft|{sound:string}>(),[song,compose]=useState<MusicArgs>(),[editRequest,sendEdit]=useState<EditRequest>();
+  const [h3,draft]=useState<H3Draft|{sound:string}>(),[song,compose]=useState<MusicArgs>(),[edits,setEdits]=useState<EditRequest[]>([]);
   const [mobileForm,write]=useState(true),finder=useRef<HTMLInputElement>(null);
   const [tracked,setTracked]=useState<Tracked[]>(load),[jobs,setJobs]=useState(new Map<string,Job>()),[status,setStatus]=useState("");
   const [open,setOpen]=useState<string>(),timer=useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -200,7 +200,7 @@ function Studio(){
   function go(p:Page){
     toggle(false);setOpen(undefined);search("");filter("");append(0);show(p);
   }
-  function edit(a:EditRequest){sendEdit(a);go("Editor")}
+  function edit(a:EditRequest){setEdits(q=>[...q,a]);go("Editor")}
   function reuse(t:Tracked){
     if(t.tool==="generate_music"){compose({...t.row!.arguments as MusicArgs});write(true);go("Music")}
     else{draft({...t.row!.arguments as H3Draft});go("Create")}
@@ -268,7 +268,7 @@ function Studio(){
     }
     return match([t.prompt,t.prompt_id,t.tool,t.row?.outputs[0]?.filename].join(" "));
   }).sort((a,b)=>b.created-a.created);
-  const moreButton=offset!=null&&!loading?<button className="soft load-more" onClick={()=>append(offset)}>さらに読み込む</button>:null;
+  const moreButton=offset!=null&&!loading?<button className="soft load-more" onClick={()=>offset===more?setRefresh(n=>n+1):append(offset)}>さらに読み込む</button>:null;
   const gallery=<ul className="s-grid" data-small={compact}>
     {rows.map(t=>{
       const j=snapshots.get(t.prompt_id),o=t.row?.outputs[0];
@@ -338,7 +338,8 @@ function Studio(){
             reload={()=>{append(0);setRefresh(n=>n+1)}} active={page==="Music"} items={takes} edit={edit} sendSound={sendSound} reuse={args=>{compose({...args});write(true)}} more={moreButton}/>
         </section>
       </div>
-      <div hidden={page!=="Editor"} className="edit-wrap"><Editor active={page==="Editor"} action={editRequest} sendSound={sendSound} onSaved={()=>setRefresh(n=>n+1)}/></div>
+      <div hidden={page!=="Editor"} className="edit-wrap"><Editor active={page==="Editor"} action={edits[0]} onHandled={()=>setEdits(q=>q.slice(1))}
+        sendSound={sendSound} onSaved={()=>setRefresh(n=>n+1)}/></div>
     </main>
     <ModalOverlay className="s-overlay" isDismissable isOpen={!!current} onOpenChange={o=>{if(!o)setOpen(undefined)}}>
       <Modal className="s-modal"><Dialog className="s-dialog">

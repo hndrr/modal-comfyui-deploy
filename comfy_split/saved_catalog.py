@@ -132,7 +132,9 @@ class SavedCatalog:
     def job_workflow(self, q):
         if set(q) != {"prompt_id"}:
             raise ValueError("Expected prompt_id")
-        job = self.job(q["prompt_id"])
+        # Only workflow lookup can read an archived Studio job. Keep it out of history.
+        prompt_id = q["prompt_id"]
+        job = saved_job(self.data, prompt_id) or read_json(self.data, f"state/studio/library/{prompt_id}.json")
         if replay := job_workflow_payload(job):
             return dict(prompt_id=q["prompt_id"], status=job["status"], **replay,
                         source="storage", live=False)

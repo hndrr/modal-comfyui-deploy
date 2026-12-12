@@ -200,6 +200,10 @@ async def handle(control, name, args):
         else {}
     )
     try:
+        if name == "get_job_workflow" and not jobs and isinstance(job_id, str):
+            from comfy_split.studio import archived
+            if job := await asyncio.to_thread(archived, control.journal.path.parent, job_id):
+                jobs[job["id"]] = job
         if name == "reuse_output":
             async with media._lock:
                 result = await asyncio.to_thread(production, name, args, jobs)

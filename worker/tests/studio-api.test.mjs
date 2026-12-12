@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
-import {splitClip} from "../studio/mix.ts";
+import {newTrack,splitClip} from "../studio/mix.ts";
 import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
@@ -310,6 +310,21 @@ test("video splits remain saveable at both the cut and the next clip boundary",a
     assert.equal((await call("/studio/api/v1/projects/"+TELA,owner,{method:"PUT",body,headers})).status,200);
     assert.equal(left.start+left.length,right.start);
   }
+});
+
+test("saving clips split inside both fades preserves the gain on each side of the cut",async t=>{
+  const {sign,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const headers={Origin:"https://"+host,"Content-Type":"application/json"};
+  const track=newTrack(1),sources=[{id:"song",kind:"audio",name:"song.wav",file:"song.wav"}];
+  const [first,rest]=splitClip({id:"take",source:"song",track:track.id,start:0,length:4,offset:0,fadeIn:2,fadeOut:1},1);
+  const clips=[first,...splitClip(rest,3.75)];
+  const body=JSON.stringify({name:"Fades",timeline:{sources,clips,tracks:[track],master:1,from:0,to:0}});
+  const response=await call("/studio/api/v1/projects/"+TELA,owner,{method:"PUT",body,headers});
+  assert.equal(response.status,200);
+  const [a,b,c]=(await response.json()).project.timeline.clips;
+  assert.deepEqual([a.peakGain,b.startGain,b.endGain,c.peakGain],[.5,.5,.25,.25]);
+  assert.deepEqual([a.fadeIn,b.fadeIn,b.fadeOut,c.fadeOut],[1,1,.75,.25]);
 });
 
 test("music uses the dedicated idempotent route, projects and library stay owner-only",async t=>{

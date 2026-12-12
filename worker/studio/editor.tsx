@@ -31,7 +31,7 @@ function Mixer({track,update}:{track:Track;update:(p:Partial<Track>)=>void}){
   </>
 }
 
-export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?:EditRequest;sendSound:(b:Blob)=>Promise<void>;onSaved:()=>void}){
+export function Editor({active,action,onHandled,sendSound,onSaved}:{active:boolean;action?:EditRequest;onHandled:()=>void;sendSound:(b:Blob)=>Promise<void>;onSaved:()=>void}){
   const [project,setProject]=useState(()=>({id:uuid(),name:"新しいプロジェクト"}));
   const [t,set]=useState(blank),[picked,pick]=useState(""),[channel,channelSelect]=useState("");
   const media=useRef(new Map<string,Media>()),files=useRef(new Map<string,File>());
@@ -72,8 +72,8 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
     if(!previous||!selected)return;
     const overlap=previous.start+previous.length-selected.start;
     commit({...t,clips:t.clips.map(c=>{
-      if(c===previous)return {...c,fadeOut:overlap,fadeIn:Math.min(c.fadeIn,c.length-overlap)};
-      if(c===selected)return {...c,fadeIn:overlap,fadeOut:Math.max(0,Math.min(c.fadeOut,c.length-overlap))};
+      if(c===previous)return {...c,endGain:undefined,fadeOut:overlap,fadeIn:Math.min(c.fadeIn,c.length-overlap)};
+      if(c===selected)return {...c,startGain:undefined,fadeIn:overlap,fadeOut:Math.max(0,Math.min(c.fadeOut,c.length-overlap))};
       return c;
     })});
   }
@@ -126,10 +126,9 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
     }catch(e){for(const m of loaded.values())m.dispose();issue(e)}finally{progress("")}
   }
   // Library and Music can send a request while the previous project is still saving.
-  const handled=useRef<EditRequest>(undefined);
   useEffect(()=>{
-    if(!action||action===handled.current||busy)return;
-    handled.current=action;
+    if(!action||busy)return;
+    onHandled();
     if("project" in action)void load(action.project);
     else void add(action.source,undefined,action.from,action.to);
   },[action,busy]);
@@ -238,7 +237,8 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
         const delta=limit(d,-Math.min(c.start,c.offset),c.length-.02);
         next.start+=delta;next.offset+=delta;next.length-=delta;
       }else if(handle==="right"){
-        next.length=limit(c.length+d,.02,Math.min(86400,media.current.get(c.source)!.duration-c.offset));
+        const remaining=Math.min(86400,media.current.get(c.source)!.duration-c.offset);
+        next.length=limit(c.length+d,Math.min(.02,remaining),remaining);
       }else{
         next.start=Math.max(0,c.start+d);
         const lane=document.elementFromPoint(ev.clientX,ev.clientY)?.closest<HTMLElement>("[data-lane]")?.dataset.lane;
@@ -305,7 +305,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
           const f=e.target.files?.[0];e.target.value="";
           if(!f||busy)return;
           if(f.size>256*1024**2||!/[.](mp3|wav|flac|m4a|ogg|opus|mp4|webm|mkv|mov|png|jpe?g|webp)$/i.test(f.name)){report("対応する256 MiB以下の素材を選んでください。");return}
-          void add({id:uuid(),name:f.name,kind:f.type.startsWith("image")?"image":f.type.startsWith("video")||/\.(mkv|mov|mp4|webm)$/i.test(f.name)?"video":"audio"},f);
+          void add({id:uuid(),name:f.name,kind:f.type.startsWith("image")||/\.(png|jpe?g|webp)$/i.test(f.name)?"image":f.type.startsWith("video")||/\.(mkv|mov|mp4|webm)$/i.test(f.name)?"video":"audio"},f);
         }}/>
         <button className="file-add" onClick={()=>fileInput.current?.click()}><Icon name="upload"/>素材を追加</button>
         <p>手元の素材はプロジェクト保存時にアップロードします。</p>

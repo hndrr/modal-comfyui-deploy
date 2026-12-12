@@ -58,7 +58,7 @@ export async function openMedia(source:Source,blob:Blob):Promise<Media>{
       const rate=await track.getSampleRate();
       if(duration*rate*8>256*1024**2)throw Error("映像の音声が長すぎます。短い素材をお試しください。");
       const audio=new AudioBuffer({numberOfChannels:2,sampleRate:rate,length:Math.ceil(rate*duration)});
-      for await(const part of new AudioBufferSink(track).buffers()){
+      for await(const part of new AudioBufferSink(track).buffers(undefined,origin+duration)){
         const at=Math.round((part.timestamp-origin)*rate);
         if(at>=audio.length||at+part.buffer.length<=0)continue;
         for(let ch=0;ch<2;ch++){
@@ -96,9 +96,14 @@ function paint(canvas:HTMLCanvasElement,frame?:HTMLCanvasElement|OffscreenCanvas
 // independently, but within a clip the decoder always advances in source order.
 async function* exportFrames(t:Timeline,media:Map<string,Media>,length:number,fps:number){
   const clips=t.clips.filter(c=>c.track==="video").sort((a,b)=>a.start-b.start);
+  // Multiplying a time just past a frame boundary by fps can round back to that frame.
+  function firstFrame(at:number){
+    const i=Math.round(at*fps);
+    return i/fps<at?i+1:i;
+  }
   let cursor=0;
   for(const c of clips){
-    const first=Math.ceil(c.start*fps),end=Math.ceil((c.start+c.length)*fps);
+    const first=firstFrame(c.start),end=firstFrame(c.start+c.length);
     while(cursor<first){yield null;cursor++}
     if(cursor>=end)continue;
     const m=media.get(c.source)!;
@@ -110,7 +115,7 @@ async function* exportFrames(t:Timeline,media:Map<string,Media>,length:number,fp
       while(cursor<end){yield m.image;cursor++}
     }
   }
-  while(cursor<Math.ceil(length*fps)){yield null;cursor++}
+  while(cursor<firstFrame(length)){yield null;cursor++}
 }
 
 export async function mp4(t:Timeline,media:Map<string,Media>,progress:(n:number)=>void){

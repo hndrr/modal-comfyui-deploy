@@ -204,6 +204,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/history", json={"delete": [key]})
         self.assertEqual(response.status, 200, await response.text())
         self.assertNotIn(key, journal.history())
+        operation = {"name": "get_job_workflow", "arguments": {"prompt_id": key}}
+        response = await self.client.post("/_remote_mcp/operations", headers=headers, json=operation)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual((await response.json())["arguments"], before["items"][0]["arguments"])
         self.assertEqual(await read(query), before)
         self.assertEqual((await read({"action": "output", "id": key, "index": 0}))["filename"], "take.wav")
         await read({"action": "save", "id": key, "project": {"name": "test", "timeline": {"tracks": []}}})
