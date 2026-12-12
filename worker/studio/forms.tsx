@@ -15,7 +15,7 @@ export type FormApi={
   /** One list_inputs page of up to 100 files, optionally of one kind. */
   listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
-  submit(tool:"generate_h3"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
+  submit(tool:"generate_h3"|"generate_music"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
   /** Rewrites a draft prompt (Studio only); the button is hidden without it. */
   enhance?(prompt:string,mode:string):Promise<string>;
 };
@@ -50,7 +50,7 @@ const PRESET_CHECKPOINT:Record<string,string>={
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 
 /** Keeps one request_id per distinct submission, so pressing again after a lost reply never renders twice. */
-function useRequestIds(){
+export function useRequestIds(){
   const ids=useRef(new Map<string,string>());
   return {
     id:(args:Record<string,unknown>)=>{const key=JSON.stringify(args);if(!ids.current.has(key))ids.current.set(key,crypto.randomUUID());return ids.current.get(key)!},
@@ -223,7 +223,13 @@ function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:b
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
 
-export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
+export type H3Draft={mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
+  frames:number;seed:number;audio?:string;output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
+  refs?:{filename:string}[];pins?:(number|null)[];canvas?:string;mask?:string;denoise?:number;facefix?:boolean;
+  refmods?:{name:string}[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
+  window_frames?:number;window_blend?:string;keyframe_until?:number};
+export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
+  const [attached,showAttachments]=useState(false);
   const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
@@ -260,6 +266,38 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   function changePreset(next:string){
     setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
+  useEffect(()=>{
+    if(!source)return;
+    setResult(undefined);setDraft(undefined);
+    if("sound" in source){
+      if(mode==="image")changeMode("fl2va");
+      const keep=refs.filter(r=>r.filename&&!/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename));
+      if(keep.length>=(mode==="ref2va"&&!remake?H3_MAX_REFS:9)){
+        setResult({tone:"error",text:"音声を追加するには参照素材を1つ外してください。"});showAttachments(true);return;
+      }
+      setRefs([...keep,{filename:source.sound,pin:""}]);setAudio("forced");showAttachments(true);void reload();return;
+    }
+    const s=source;
+    changeMode(s.mode);changePreset(s.preset??"");
+    setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
+    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed(String(s.seed));setAudio(s.audio??"");
+    setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
+    const dims=s.size??(s.width?s.width+"x"+s.height:"832x480");
+    if(dims.endsWith("mp")){setResolution("mp");setMp(dims.slice(0,-2))}
+    else if(RESOLUTIONS.some(([v])=>v===dims))setResolution(dims);
+    else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
+    let pin=0;
+    setRefs(s.refs?.length?s.refs.map(({filename})=>({filename,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""})):[{filename:"",pin:""}]);
+    setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
+    setRefmods(s.refmods?.map(r=>r.name)??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
+    setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
+    const [sv,sa]=String(s.shift??"").split("/");
+    if(sa){setShift("custom");setShiftVideo(sv);setShiftAudio(sa)}else setShift(sv);
+    setUntil(String(s.keyframe_until??0));setWindowFrames(String(s.window_frames??""));
+    const [blend,n,m]=(s.window_blend??"").split(":");
+    setWindowBlend(blend==="pin"&&n?"pin-carry":blend);setWarmup(m?n:"2");setCarry(m??n??"5");
+    showAttachments(!!(s.refs?.length||s.first_frame||s.last_frame||s.canvas));
+  },[source]);
   async function enhance(){
     if(!api.enhance||enhancing||busy||!prompt.trim())return;
     setEnhancing(true);setResult(undefined);
@@ -342,8 +380,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}
       onRemove={onRemove} removeDisabled={uploads.busy}/>;
   const summary=[size.replace("x"," × "),mode!=="image"&&secondsLabel(frames),seed!=="-1"&&seed&&`seed ${seed}`].filter(Boolean).join(" · ");
-  return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
+  return <Form className={compact?"composer floating":"composer"} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2 className="c-title">H3 で生成（Tela）</h2>
+    {compact?<Button className="attach-toggle" aria-label="参照素材を選択" aria-expanded={attached} onPress={()=>showAttachments(!attached)}>
+      <Plus/>{(!!refs[0]?.filename||first||last||canvas)&&<i/>}</Button>:<>
     <ToggleButtonGroup className="c-segmented" aria-label="作るもの" selectionMode="single" disallowEmptySelection
       selectedKeys={[mode==="image"?"image":"video"]} onSelectionChange={keys=>changeMode(keys.has("image")?"image":mode==="image"?"fl2va":mode)}>
       <ToggleButton className="c-segment" id="video">動画</ToggleButton><ToggleButton className="c-segment" id="image">画像</ToggleButton>
@@ -353,9 +393,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
         options={mode==="image"?[["image","H3 Image"]]:[["fl2va","FL2VA（参照動画は1本まで）"],["ref2va","Ref2VA（複数の参照動画に対応）"]]}/>
       <Choice label="プリセット" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p]] as const),["","追加のプリセットなし"]]}/>
     </div>
-    <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small>
+    <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div className="c-attachments" key={mode}>
+    <div hidden={compact&&!attached}><div className="c-attachments" key={mode}>
       {mode!=="image"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
       {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
       {mode!=="image"&&<>{refs.map((ref,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,ref.filename,v=>setRefs(r=>r.map((x,j)=>j===i?{filename:v,pin:""}:x)),"image/*,video/*,audio/*",
@@ -365,18 +405,26 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
       {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
+    </div>
     <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={v=>{setPrompt(v);setDraft(undefined)}} maxLength={16384} isDisabled={enhancing}>
-      <TextArea rows={3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
+      <TextArea rows={compact?1:3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
     </TextField>
     <div className="c-bar"><div className="c-pills">
-      <Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>
+      {compact?<>
+        <Choice pill label="モデル" value={mode} onChange={v=>changeMode(v as Mode)} options={[["fl2va","H3 · FL2VA"],["ref2va","H3 · Ref2VA"],["image","H3 · 画像"]]}/>
+        <Choice pill label="画質" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p].split(" · ")[0]] as const),["","標準"]]}/>
+        {mode!=="image"&&<Choice pill label="長さ" value={videoFrames} onChange={v=>{setVideoFrames(v);setRefs(rows=>rows.map(r=>Number(r.pin)>=Number(v)?{...r,pin:""}:r))}}
+          options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
+        <Choice pill label="サイズ" value={resolution} onChange={setResolution} options={RESOLUTIONS.map(([v,label])=>[v,v.includes("x")&&v!=="pixels"?v.replace("x","×"):label] as const)}/>
+      </>:<Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>}
       <DialogTrigger>
-        <Button className="c-pill"><span className="c-pill-key">設定</span>{summary}<Chevron/></Button>
+        <Button className="c-pill">{compact?"詳細":<><span className="c-pill-key">設定</span>{summary}</>}<Chevron/></Button>
         <Popover className="c-popover c-sheet c-settings" placement="top">
           <Dialog className="c-dialog" aria-label="生成の設定">
             <Heading slot="title" className="c-dialog-title">生成の設定</Heading>
             <div className="c-grid">
+              {compact&&<Choice label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?"自動（"+gpuAuto+" 優先）":g] as const)}/>}
               <Choice label="解像度" value={resolution} onChange={setResolution} options={RESOLUTIONS}/>
               {resolution==="pixels"&&<>
                 <Choice label="幅（px）" value={width} onChange={setWidth} options={DIMENSIONS}/>

@@ -163,6 +163,48 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
 
+    async def test_music_submission_preflight_retry_and_archive(self):
+        from comfy_split import music, storage
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",
+                   "Idempotency-Key": "remote-mcp:music-gateway"}
+        path = "/_remote_mcp/music"
+        body = {"prompt": "piano"}
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root)))
+        self.assertEqual((await self.client.post(path, json=body)).status, 403)
+        self.assertEqual((await self.client.post(path, headers=headers, json=body)).status, 409)
+        self.assertFalse(self.control.journal.data["jobs"])
+        (root / "audio.cpp").mkdir()
+        (root / "audio.cpp" / music.PACKAGES["ace_music"]).write_bytes(b"fixture")
+        r = await self.client.post(path, headers=headers, json=body)
+        self.assertEqual(r.status, 200, await r.text())
+        key = (await r.json())["prompt_id"]
+        self.assertEqual((await (await self.client.post(path, headers=headers, json=body)).json())["prompt_id"], key)
+        self.assertEqual((await self.client.post(path, headers=headers, json={"prompt": "changed"})).status, 409)
+        journal = self.control.journal
+        job = journal.data["jobs"][key]
+        self.assertEqual(job["gpu"], "L4")
+        self.assertGreaterEqual(job["body"]["music"]["seed"], 0)
+        dedicated = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-music")))
+        self.control.music_workers["L4"] = dedicated
+        await self.control.spawn(job, "generate")
+        self.assertEqual(dedicated.spawn.aio.await_args.args[0]["music"], job["body"]["music"])
+        self.worker.spawn.aio.assert_not_called()
+        job.update(status="completed", history={"outputs": {"1": {"audio": [{"type": "output", "filename": "take.wav"}]}}})
+        query = {"action": "library", "kind": "audio", "limit": 1, "offset": 0}
+        async def read(data):
+            response = await self.client.post("/_remote_mcp/studio", headers=headers, json=data)
+            self.assertEqual(response.status, 200, await response.text())
+            return await response.json()
+        before = await read(query)
+        self.assertEqual(before["items"][0]["tool"], "generate_music")
+        journal.retire([key])
+        journal.save()
+        self.assertEqual(await read(query), before)
+        self.assertEqual((await read({"action": "output", "id": key, "index": 0}))["filename"], "take.wav")
+        await read({"action": "save", "id": key, "project": {"name": "test", "timeline": {"tracks": []}}})
+        self.assertEqual((await read({"action": "load", "id": key}))["timeline"], {"tracks": []})
+
     async def test_partial_prompt_dispatches_only_selected_model_inputs(self):
         self.control.cpu.prefetch_sources = {"ExampleLoader": {"weights": ["checkpoints"]}}
         graph = {

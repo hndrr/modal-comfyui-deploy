@@ -1,0 +1,105 @@
+import {ALL_FORMATS,AudioBufferSink,AudioBufferSource,BlobSource,BufferTarget,CanvasSink,CanvasSource,Input,
+  Mp4OutputFormat,Output,canEncodeAudio,canEncodeVideo} from "mediabunny";
+import {audioBudget} from "../viewer/audio-budget.js";
+import type {Source,Timeline} from "../src/studio-project";
+import {mediaUrl} from "./api";
+import {bounce,peaks,endTime} from "./mix";
+
+export type Media={duration:number;audio?:AudioBuffer;peaks?:Float32Array;video?:CanvasSink;image?:ImageBitmap;
+  origin:number;width:number;height:number;dispose:()=>void};
+export async function bytes(source:Source){
+  const r=await fetch(mediaUrl(source));
+  if(!r.ok)throw Error(source.name+" を取得できません（"+r.status+"）。");
+  return r.blob();
+}
+export async function decode(blob:Blob){
+  const raw=await blob.arrayBuffer();
+  const mime=blob.type.split(";")[0].replace("audio/x-wav","audio/wav");
+  const estimate=audioBudget(new Uint8Array(raw),mime);
+  if(estimate&&estimate.pcmBytes>256*1024**2)throw Error("音声が長すぎます。短い音源をお試しください。");
+  return new OfflineAudioContext(2,1,48000).decodeAudioData(raw);
+}
+export async function openMedia(source:Source,blob:Blob):Promise<Media>{
+  if(source.kind==="image"){
+    const image=await createImageBitmap(blob);
+    return {duration:5,origin:0,width:image.width,height:image.height,image,dispose:()=>image.close()};
+  }
+  if(source.kind==="audio"){
+    const audio=await decode(blob);
+    return {audio,duration:audio.duration,peaks:peaks(audio),origin:0,width:0,height:0,dispose:()=>{}};
+  }
+  const input=new Input({source:new BlobSource(blob),formats:ALL_FORMATS});
+  try{
+    const video=await input.getPrimaryVideoTrack(),track=await input.getPrimaryAudioTrack();
+    if(!video||!await video.canDecode())throw Error("このブラウザでは映像をデコードできません。");
+    const origin=await video.getFirstTimestamp(),duration=(await video.computeDuration())-origin;
+    if(!Number.isFinite(duration)||duration<=0)throw Error("映像の長さを確認できません。");
+    const m:Media={duration,origin,video:new CanvasSink(video),width:await video.getDisplayWidth(),height:await video.getDisplayHeight(),dispose:()=>input.dispose()};
+    if(track){
+      if(!await track.canDecode())throw Error("動画の音声コーデックに対応していません。");
+      const rate=await track.getSampleRate();
+      if(duration*rate*8>256*1024**2)throw Error("映像の音声が長すぎます。短い素材をお試しください。");
+      const audio=new AudioBuffer({numberOfChannels:2,sampleRate:rate,length:Math.ceil(rate*duration)});
+      for await(const part of new AudioBufferSink(track).buffers()){
+        const at=Math.round((part.timestamp-origin)*rate);
+        if(at>=audio.length||at+part.buffer.length<=0)continue;
+        for(let ch=0;ch<2;ch++){
+          const samples=part.buffer.getChannelData(Math.min(ch,part.buffer.numberOfChannels-1));
+          audio.copyToChannel(samples.subarray(Math.max(0,-at)),ch,Math.max(0,at));
+        }
+      }
+      m.audio=audio;m.peaks=peaks(audio);
+    }
+    return m;
+  }catch(e){input.dispose();throw e}
+}
+export function dimensions(t:Timeline,media:Map<string,Media>){
+  const first=t.clips.filter(c=>c.track==="video").sort((a,b)=>a.start-b.start)[0];
+  const m=first&&media.get(first.source);
+  return m?[Math.ceil(m.width/2)*2,Math.ceil(m.height/2)*2]:[1280,720];
+}
+export async function draw(canvas:HTMLCanvasElement,t:Timeline,media:Map<string,Media>,at:number){
+  const clip=t.clips.find(c=>c.track==="video"&&c.start<=at&&c.start+c.length>at);
+  const m=clip&&media.get(clip.source);
+  const frame=m?.image??(m?.video&&clip?(await m.video.getCanvas(m.origin+clip.offset+at-clip.start))?.canvas:null);
+  const ctx=canvas.getContext("2d")!;
+  ctx.fillStyle="#080808";ctx.fillRect(0,0,canvas.width,canvas.height);
+  if(frame){
+    const scale=Math.min(canvas.width/frame.width,canvas.height/frame.height),w=frame.width*scale,h=frame.height*scale;
+    ctx.drawImage(frame,(canvas.width-w)/2,(canvas.height-h)/2,w,h);
+  }
+}
+
+export async function mp4(t:Timeline,media:Map<string,Media>,progress:(n:number)=>void){
+  const [width,height]=dimensions(t,media),fps=24;
+  const video={codec:"avc" as const,bitrate:Math.max(3000000,Math.round(width*height*4))};
+  const audio={codec:"aac" as const,bitrate:192000};
+  if(!await canEncodeVideo("avc",{width,height,frameRate:fps,bitrate:video.bitrate})||
+     !await canEncodeAudio("aac",{numberOfChannels:2,sampleRate:48000,bitrate:audio.bitrate}))
+    throw Error("この端末ではH.264またはAACの書き出しが使えません。対応するPCのブラウザで開いてください。");
+  const canvas=document.createElement("canvas");
+  canvas.width=width;canvas.height=height;
+  const target=new BufferTarget(),output=new Output({format:new Mp4OutputFormat(),target});
+  const pictures=new CanvasSource(canvas,video),sound=new AudioBufferSource(audio);
+  output.addVideoTrack(pictures,{frameRate:fps});output.addAudioTrack(sound);
+  const mix=await bounce(t,media),length=endTime(t);
+  await output.start();
+  try{
+    // Interleave one second at a time to bound the muxer's pending packet queue.
+    for(let i=0;i<length*fps;i++){
+      if(i%fps===0){
+        progress(Math.floor(i/(length*fps)*100));
+        const pos=Math.round(i/fps*48000),count=Math.min(48000,mix.length-pos);
+        if(count>0){
+          const part=new AudioBuffer({numberOfChannels:2,sampleRate:48000,length:count});
+          for(let ch=0;ch<2;ch++)part.copyToChannel(mix.getChannelData(ch).subarray(pos,pos+count),ch);
+          await sound.add(part);
+        }
+      }
+      await draw(canvas,t,media,i/fps);
+      await pictures.add(i/fps,Math.min(1/fps,length-i/fps));
+    }
+    await output.finalize();
+    return new Blob([target.buffer!],{type:"video/mp4"});
+  }finally{if(output.state!=="finalized")await output.cancel()}
+}

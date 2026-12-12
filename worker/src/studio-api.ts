@@ -1,9 +1,9 @@
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
+import {projectSchema} from "./studio-project.ts";
 import {callSplit} from "./remote-mcp.ts";
 import {readAtMost} from "./bounded-response.ts";
 
-// REST surface for the dedicated Tela (generate_h3) and VSR (upscale_video) workers.
-// Every operation reuses the MCP tool path, so Modal still validates each submission once.
+// Studio shares dedicated generation routes with MCP. Project and library access is owner-only.
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
@@ -107,12 +107,16 @@ async function output(request:Request, run:(name:string,args:Record<string,unkno
   if (page.isError) return reply(page);
   const row = (data(page) as {items?:{index:number;filename:string;subfolder?:string}[]})?.items?.[0];
   if (row?.index !== index) return json({error:"No output at that index."}, 404);
+  return serveMedia(request, media, row, "output");
+}
+
+async function serveMedia(request:Request,media:Send,row:{filename:string;subfolder?:string},type:"input"|"output") {
   const headers = new Headers();
   for (const name of ["Range","If-Range","If-None-Match"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
-  const r = await media("/view?" + new URLSearchParams({type:"output", filename:row.filename, subfolder:row.subfolder ?? ""}),
+  const r = await media("/view?" + new URLSearchParams({type, filename:row.filename, subfolder:row.subfolder ?? ""}),
     {method:"GET", headers, signal:request.signal});
   if (![200,206,304,416].includes(r.status)) {
     await r.body?.cancel();
@@ -137,16 +141,53 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   const run = (name:string, args:Record<string,unknown>) => callSplit(send, name, args, origin, undefined, mediaSend);
   try {
     if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
+    if (parts[0] === "library" || parts[0] === "projects") {
+      const [resource,id,index]=parts;
+      if(id!==undefined&&!UUID.test(id))return json({error:"Invalid ID"},400);
+      let payload:Record<string,unknown>;
+      if(resource==="library"&&method==="GET"&&parts.length===1){
+        const offset=Number(q.get("offset")??0),limit=Number(q.get("limit")??32),kind=q.get("kind")??"";
+        if(!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>64||!["","audio","video","image","visual","upscale"].includes(kind))
+          return json({error:"Invalid library page"},400);
+        payload={action:"library",offset,limit,kind};
+      }else if(resource==="library"&&method==="GET"&&parts.length===3&&/^\d{1,6}$/.test(index)){
+        payload={action:"output",id,index:Number(index)};
+      }else if(resource==="projects"&&method==="GET"&&parts.length<=2){
+        payload={action:id?"load":"projects",id};
+      }else if(resource==="projects"&&method==="PUT"&&parts.length===2){
+        const bytes=await readAtMost(new Response(request.body,{headers:request.headers}),JSON_LIMIT);
+        if(!bytes)return json({error:"Project too large"},413);
+        let value:unknown;
+        try{value=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"Invalid project JSON"},400)}
+        const parsed=projectSchema.safeParse(value);
+        if(!parsed.success)return json({error:"Invalid project"},400);
+        payload={action:"save",id,project:parsed.data};
+      }else return json({error:"Not found"},404);
+      const r=await send("/_remote_mcp/studio",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
+        body:JSON.stringify(payload),signal:AbortSignal.timeout(45_000)});
+      if(!r.ok){
+        await r.body?.cancel();
+        return json({error:r.status===404?"素材またはプロジェクトが見つかりません":"Studioの保存先に接続できません"},r.status===503?503:r.status===404?404:502);
+      }
+      if(payload.action==="output")return await serveMedia(request,mediaSend??send,await r.json<{filename:string;subfolder:string}>(),"output");
+      return new Response(r.body,{headers:{"Content-Type":"application/json","Cache-Control":"private, no-store"}});
+    }
+    if(parts.length===1&&parts[0]==="sources"&&method==="GET"){
+      const filename=q.get("filename")??"";
+      if(!/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.(wav|mp3|ogg|opus|flac|m4a|mp4|webm|mkv|mov|png|webp|jpe?g)$/i.test(filename))
+        return json({error:"Invalid media filename"},400);
+      return await serveMedia(request,send,{filename},"input");
+    }
     if (parts[0] === "jobs") {
       if (parts.length === 1 && method === "GET") {
         const ids = (q.get("ids") ?? "").split(",").filter(Boolean);
         if (ids.length > 64 || !ids.every(id => UUID.test(id))) return json({error:"ids must be up to 64 prompt_ids."}, 400);
         return reply(await run("read_split_dashboard_jobs", {prompt_ids:ids.map(id => id.toLowerCase())}));
       }
-      if (parts.length === 2 && (parts[1] === "h3" || parts[1] === "upscale") && method === "POST") {
+      if (parts.length === 2 && (parts[1] === "h3" || parts[1] === "upscale" || parts[1] === "music") && method === "POST") {
         const args = await body(request);
         if (!args) return json({error:"Expected a JSON object with request_id of 1-96 letters, digits, _ or -."}, 400);
-        return reply(await run(parts[1] === "h3" ? "generate_h3" : "upscale_video", args));
+        return reply(await run(parts[1] === "h3" ? "generate_h3" : parts[1] === "music" ? "generate_music" : "upscale_video", args));
       }
       const prompt_id = parts[1]?.toLowerCase() ?? "";
       if (!UUID.test(prompt_id)) return json({error:"Not found."}, 404);
@@ -161,12 +202,12 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         return json({...value, outputs:items.map(row => ({...row, url:STUDIO_API + "jobs/" + prompt_id + "/outputs/" + row.index}))});
       }
       if (parts.length === 3 && parts[2] === "cancel" && method === "POST") {
-        // Studio may stop only Tela/VSR jobs. Read the live controller record, not the saved copy.
+        // Studio may stop only dedicated jobs. Read the live controller record, not the saved copy.
         const plan = await callSplit(send, "get_job_workflow", {prompt_id}, origin);
         if (plan.isError) return reply(plan);
         const tool = (data(plan) as {tool?:unknown})?.tool;
-        if (tool !== "generate_h3" && tool !== "upscale_video")
-          return json({error:"Studio can cancel only generate_h3 and upscale_video jobs."}, 403);
+        if (tool !== "generate_h3" && tool !== "generate_music" && tool !== "upscale_video")
+          return json({error:"Studio can cancel only generate_h3, generate_music and upscale_video jobs."}, 403);
         return reply(await run("cancel_job", {prompt_id}));
       }
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
