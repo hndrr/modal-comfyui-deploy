@@ -2,6 +2,8 @@
 
 ## 本体への組み込み
 
+以下はデプロイ時に `SPLIT_CPU_MEMORY_SNAPSHOT=1` を指定した場合の動作です。標準設定では Gateway が単独で起動し、ComfyUI が必要な操作まで初期化を保留します。通常の専用ワーカーの起動確認には `GET /split/startup` を使用してください。下記の検証スクリプトは ComfyUI 本体も起動します。
+
 `splitapp.py`のCPU専用イメージで`enable_memory_snapshot=True`を指定する。モジュールの読み込み時に`comfy_split.cpu_snapshot.prepare()`がComfyUIだけを起動し、従来の`ui()` ASGIファクトリーから復元後の処理を開始する。関数名・公開URL・Proxy認証・自動停止の設定を維持し、GPUワーカーのイメージでは事前起動しない。
 
 - GatewayのController、Journal、拡張の接続、WebSocket、ジョブdispatcherはSnapshotに入れない。復元後に保存データを読み直して作る。Modalが更新した接続情報も親から子へ渡し、古い接続情報を再利用しない。一時ファイルは所有者のみ読める状態で渡し、読んだ直後に削除する。状態APIやログには含めない。

@@ -220,9 +220,6 @@ class Controller:
     async def start(self, app):
         """Recover durable state and interrupted preparations before starting CPU services."""
         self.client = ClientSession(timeout=ClientTimeout(total=None), auto_decompress=False)
-        await asyncio.to_thread(initialize_environment)
-        await self.volumes["environment"].commit.aio()
-        await self.volumes["data"].commit.aio()
         self.journal.recover()
         for operation in self.journal.data.get("admin_operations", {}).values():
             if operation.get("_hash") and operation["status"] == "running":
@@ -237,7 +234,24 @@ class Controller:
                 if candidate["version"] is None:
                     self.journal.data["candidate"] = None
         await self.persist()
-        await self.refresh_node_packs()
+        if self.snapshot_status is not None:
+            await self.start_comfy()
+        # Retention can remove large old environments. Let the UI and first
+        # requests finish before the dispatcher performs normal idle cleanup.
+        self.cleanup_due = time.monotonic() + 300
+        for extension in self.plugins:
+            await extension.start()
+        self.task = asyncio.create_task(self.dispatch())
+        if candidate and candidate["status"] == "validating" and session:
+            self.apply_task = asyncio.create_task(self.apply_environment(resume=True))
+
+    async def start_comfy(self):
+        """Prepare node packs only when a request needs the local ComfyUI runtime."""
+        async with self.lock:
+            await asyncio.to_thread(initialize_environment)
+            await self.volumes["environment"].commit.aio()
+            await self.volumes["data"].commit.aio()
+            await self.refresh_node_packs()
         self.startup_phase = "starting_comfy"
         warm_process = self.cpu.process
         if self.journal.data["mode"] == "split":
@@ -248,14 +262,6 @@ class Controller:
             self.snapshot_status["reused"] = (warm_process is not None and
                 self.cpu.process is warm_process and self.cpu.version is not None and
                 self.cpu.version == self.snapshot_status.get("environment"))
-        # Retention can remove large old environments. Let the UI and first
-        # requests finish before the dispatcher performs normal idle cleanup.
-        self.cleanup_due = time.monotonic() + 300
-        for extension in self.plugins:
-            await extension.start()
-        self.task = asyncio.create_task(self.dispatch())
-        if candidate and candidate["status"] == "validating" and session:
-            self.apply_task = asyncio.create_task(self.apply_environment(resume=True))
 
     async def refresh_node_packs(self):
         if not node_packs.enabled():
@@ -377,7 +383,7 @@ class Controller:
             target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
         dedicated = backend in ("tela", "music") or upscaling
         extra = {}
-        if operation == "generate":
+        if operation == "generate" and backend != "music":
             await self.volumes["input"].commit.aio()
             if not upscaling:
                 await self.volumes["models"].reload.aio()

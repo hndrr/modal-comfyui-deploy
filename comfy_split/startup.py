@@ -13,6 +13,39 @@ PAGE = Path(__file__).with_name("startup.html").read_text()
 NO_CACHE = {"Cache-Control": "no-store"}
 
 
+async def needs_comfy(request, path):
+    # Dedicated workers, their media and job management run directly on the gateway.
+    if path in {"/split/status", "/modal-control/v1/status", "/split/gpu-fallback",
+                "/queue", "/interrupt", "/free", "/history", "/_remote_mcp/studio", "/_remote_mcp/call",
+                "/_remote_mcp/music", "/_remote_mcp/h3", "/_remote_mcp/upscale_video",
+                "/_remote_mcp/progress", "/_remote_mcp/cancel", "/_remote_mcp/media"}:
+        return False
+    if path.startswith(("/_split/", "/split/jobs/", "/history/", "/_remote_mcp/review/")):
+        return False
+    if path == "/_remote_mcp/operations":
+        from comfy_split.remote_mcp import authorize
+        authorize(request, "split")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid operation") from None
+        return isinstance(body, dict) and body.get("name") in (
+            "list_nodes", "prepare_environment", "apply_environment", "change_node", "discard_environment")
+    return True
+
+
+def startup_page():
+    return web.Response(text=PAGE, content_type="text/html", headers={**NO_CACHE,
+        "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'"})
+
+
+def unavailable(status):
+    return web.json_response({"error": "起動に失敗しました。" if status["failed"]
+                              else "準備しています。しばらくして再接続してください。",
+                              "startup": status}, status=503, headers={**NO_CACHE, "Retry-After": "2"})
+
+
 class StartupGate:
     def __init__(self, controller, *, request_wait=20):
         self.controller = controller
@@ -22,60 +55,85 @@ class StartupGate:
         self.ready = False
         self.failed = False
         self.started = time.monotonic()
+        self.comfy_task = None
+        self.comfy_started = None
+        self.comfy_failed = False
 
     async def start(self, app):
         # Binding HTTP must not wait for Git, Volume copies, pip or Comfy imports.
         self.controller.starting = True
         self.task = asyncio.create_task(self.initialize(app))
 
-    async def initialize(self, app):
+    async def initialize(self, app, *, comfy=False):
         try:
             await self.controller.pin_cpu(True)
-            await self.controller.start(app)
-            self.ready = True
-        except asyncio.CancelledError:
-            raise
+            if comfy:
+                await self.controller.start_comfy()
+            else:
+                await self.controller.start(app)
+                self.ready = True
         except Exception:
-            self.failed = True
-            log.exception("CPU startup failed")
+            if comfy:
+                self.comfy_failed = True
+            else:
+                self.failed = True
+            log.exception("%s startup failed", "ComfyUI" if comfy else "Gateway")
         finally:
             self.controller.starting = False
             try:
                 await self.controller.reconcile_cpu_scaling()
             except Exception:
                 log.exception("Could not reconcile CPU scaling after startup")
-            self.finished.set()
+            if not comfy:
+                self.finished.set()
 
-    def status(self):
-        return {"ready": self.ready, "failed": self.failed,
-                "stage": "ready" if self.ready else "failed" if self.failed
-                else self.controller.startup_phase,
-                "elapsed_seconds": round(time.monotonic() - self.started),
+    def status(self, comfy=False):
+        ready, failed, started = self.ready, self.failed, self.started
+        if comfy and self.comfy_task:
+            ready = self.comfy_task.done() and not self.comfy_failed
+            failed, started = self.comfy_failed, self.comfy_started
+        return {"ready": ready, "failed": failed,
+                "stage": "ready" if ready else "failed" if failed else self.controller.startup_phase,
+                "elapsed_seconds": round(time.monotonic() - started),
                 "snapshot": getattr(self.controller, "snapshot_status", None)}
 
     async def handle(self, request):
         path = request.path.removeprefix("/api") if request.path.startswith("/api/") else request.path
-        if path == "/split/startup" and request.method in {"GET", "HEAD"}:
+        probe = path == "/split/startup" and request.method in {"GET", "HEAD"}
+        if probe and (not self.ready or request.query.get("comfy") != "1"):
             return web.json_response(self.status(), headers=NO_CACHE)
-        if not self.ready and request.method in {"GET", "HEAD"} and path in {"/", "/index.html"}:
-            return web.Response(text=PAGE, content_type="text/html", headers={**NO_CACHE,
-                "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
-                "style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'"})
+        home = request.method in {"GET", "HEAD"} and path in {"/", "/index.html"}
+        if not self.ready and home:
+            return startup_page()
         if not self.finished.is_set():
             # Existing API clients can complete a short cold start in one request.
             # A timed-out or disconnected request never cancels initialization.
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.finished.wait(), self.request_wait)
         if not self.ready:
-            return web.json_response({"error": "ComfyUIの起動に失敗しました。" if self.failed
-                                      else "ComfyUIを準備しています。しばらくして再接続してください。",
-                                      "startup": self.status()}, status=503,
-                                     headers={**NO_CACHE, "Retry-After": "2"})
+            return unavailable(self.status())
+        lazy = self.controller.snapshot_status is None and self.controller.journal.data["mode"] == "split"
+        if lazy and (probe or await needs_comfy(request, path)):
+            if self.comfy_task is None:
+                self.comfy_started = time.monotonic()
+                self.controller.starting = True
+                self.comfy_task = asyncio.create_task(self.initialize(request.app, comfy=True))
+            if probe:
+                return web.json_response(self.status(comfy=True), headers=NO_CACHE)
+            if home and not self.status(comfy=True)["ready"]:
+                return startup_page()
+            if not self.comfy_task.done():
+                await asyncio.wait([self.comfy_task], timeout=self.request_wait)
+            if self.comfy_failed or not self.comfy_task.done():
+                return unavailable(self.status(comfy=True))
+        if probe:
+            return web.json_response(self.status(), headers=NO_CACHE)
         return await self.controller.handle(request)
 
     async def close(self, app):
-        if self.task:
-            self.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self.task
+        for task in (self.comfy_task, self.task):
+            if task:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await self.controller.close(app)
