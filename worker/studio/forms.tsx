@@ -231,8 +231,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const size=resolution==="pixels"?`${width}x${height}`:resolution==="mp"?`${Number(mp)}mp`:resolution;
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const frames=mode==="image"?1:Number(videoFrames);
-  const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [audioStart,setAudioStart]=useState("0"),[audioEnd,setAudioEnd]=useState("");
+  const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
@@ -281,11 +281,14 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
-      set("audio",audio==="window"?"forced":audio);
-      if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
-      set("window_frames",number(windowFrames));
+      set("audio",audio);set("window_frames",number(windowFrames));
       set("window_blend",windowBlend==="warmup"?`warmup:${Number(warmup)}:${Number(carry)}`:
         windowBlend==="pin-carry"?`pin:${Number(carry)}`:windowBlend);
+    }
+    if(mode!=="image"&&(audio==="window"||audio==="full")){
+      args.audio="forced";
+      if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
+      else delete args.audio_window; // Explicitly clear any interval inherited from a saved job.
     }
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
@@ -396,8 +399,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
               <Choice label="シード" value={seed==="-1"?"random":"fixed"} onChange={v=>setSeed(v==="random"?"-1":"0")}
                 options={[["random","毎回ランダム"],["fixed","数値を固定"]]}/>
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
-              {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
-                options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
+              {mode!=="image"&&<Choice label="音声" value={audio==="forced"?"full":audio||(remake?"full":"generate")} onChange={setAudio}
+                options={[["generate","音声を生成"],["full","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
               <Choice label="出力形式" value={format||(mode==="image"?"png":"mp4")} onChange={setFormat}
                 options={(mode==="image"?["png","jpg","webp"]:["mp4"]).map(f=>[f,f.toUpperCase()] as const)}/>
             </div>

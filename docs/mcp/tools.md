@@ -88,13 +88,15 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | --- | --- | --- | --- |
 | `enqueue_workflow` | `request_id`、API形式の `workflow`、任意の `gpu`（`auto`＝料金優先、`auto-speed`＝速度優先、または `L4`・`L40S`・`RTX-PRO-6000`、明示試行用の `CPU`） | 選択結果の `gpu` と優先設定を含む理由の `gpu_reason` を返す。`prompt_id`、または外部送信の `approval_required` と本人用確認リンク | ComfyUI CPUで受付。対応済みAPI・軽い入出力だけならCPU、それ以外はGPUを起動。明示的な `CPU` 指定ならCPU対応未登録でもCPUで試行する。CPU指定でもMCPの拒否・承認条件は維持。外部送信は対応版の承認機能を適用して利用する |
 | `upscale_video` | `request_id`、入力動画の `filename` または完成ジョブの `source_prompt_id` と任意の `output_index`、`model`（`flashvsr` が既定、または `relayvsr`） | FlashVSR+ Turbo または RelayVSR X2 で幅と高さを2倍にし、元の音声を含む MP4 を生成。H3 出力は直接指定でき、手元の動画は `upload_media` で準備する | どちらも L40S で実行。進捗・取消・出力取得は共通 |
-| `generate_h3` | `request_id`、`mode`（`fl2va` / `ref2va` / `image`）、`prompt`。任意で `preset`（`fl2va_turbo8` / `ref2va_pika6` / `image_pdd6` / `viggle_remake_swap` / `viggle_remake_edit`）、`checkpoint`、`loras`、`first_frame` / `last_frame` / `refs`、`pins`、`keyframe_until`、マスク編集用の `canvas`・`mask`・`denoise`・`diff_diffusion`・`facefix`、参照素材 `refmods`、サイズ・`frames`・`audio`・`audio_window`（`forced` で固定する区間をミリ秒で指定）・`sampler`（`res_2s` など）・`spark`・`quant`・`gpu`（`auto` / `RTX-PRO-6000` / `L40S`）など | ComfyUI を経由せず H3 専用エンジン（`tela`）で生成を受付し、`prompt_id`・`gpu`・`gpu_reason`・`backend: "tela"` を返す。進捗・キャンセル・出力取得は共通ツールを使用 | ComfyUI CPUで受付 → 外向き通信遮断の H3 専用 GPU ワーカーで実行 → 出力と完了記録を通常と同じ Volume に保存 |
+| `generate_h3` | `request_id`、`mode`（`fl2va` / `ref2va` / `image`）、`prompt`。任意で `preset`（`fl2va_turbo8` / `ref2va_pika6` / `image_pdd6` / `viggle_remake_swap` / `viggle_remake_edit`）、`checkpoint`、`loras`、`first_frame` / `last_frame` / `refs`、`pins`、`keyframe_until`、マスク編集用の `canvas`・`mask`・`denoise`・`diff_diffusion`・`facefix`、参照素材 `refmods`、サイズ・`frames`・`spark`・`quant`・`gpu`（`auto` / `RTX-PRO-6000` / `L40S`）など | ComfyUI を経由せず H3 専用エンジン（`tela`）で生成を受付し、`prompt_id`・`gpu`・`gpu_reason`・`backend: "tela"` を返す。進捗・キャンセル・出力取得は共通ツールを使用 | ComfyUI CPUで受付 → 外向き通信遮断の H3 専用 GPU ワーカーで実行 → 出力と完了記録を通常と同じ Volume に保存 |
 | `queue` | `action: list / status`。個別確認は `prompt_id` | ジョブ一覧、または指定したジョブの現在の状態 | ComfyUI CPU。新規ジョブを作らない |
 | `get_job_progress` | `prompt_id` | 状態と実行段階、現在のノード、ステップ、CPU/GPUと選択理由、エラー、各種時間 | ComfyUI CPU。GPUを新規起動しない |
 | `get_modal_job_diagnostics` | `prompt_id`、任意で `source`・`limit` | 現在のワーカー呼び出しのModal側の状態と直近ログ。`source` は `system`・`stderr`・`stdout`、件数は既定30、最大100 | ComfyUI CPUから対象の呼び出しを照会 |
 | `get_modal_billing` | なし | Modalワークスペース全体の当月利用額、適用済みクレジット、調整内訳、調整後の請求額、設定した月額枠の推定残額（USD） | ComfyUI CPUから課金APIを照会 |
 | `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。ライブ進捗ではない |
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
+
+`generate_h3` で Tela v0.5.19 以降を使う場合、`sampler` には `res_2s` も指定できます。`audio: "forced"` のときに `audio_window` で参照音声を固定する区間をミリ秒で指定できます。[指定例](usage.md#minimax-h3-で短い動画を生成する)
 
 `get_job_progress.phase` は、キュー待ち `queued`、呼び出し送信中 `dispatching`、GPU割り当て確認待ち `waiting_for_gpu`、ワーカー初期化中 `initializing`、実行中 `executing`、結果保存中 `saving`、終了 `finished` を表します。段階を特定できない場合は `unknown` です。終了時の成否は `status` で確認します。
 

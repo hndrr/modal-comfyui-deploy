@@ -746,29 +746,62 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(input_root, spec["canvas"], "canvas")
     if mask := spec.get("mask"):
         require_existing_file(input_root, mask["filename"], "mask.filename")
-    soundtrack = None
     for idx, ref in enumerate(refs):
-        path = require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
-        # An explicit soundtrack takes precedence over audio embedded in a guide.
-        ext = PurePosixPath(ref["filename"]).suffix.lower()
-        if ext in AUDIO_EXTS or (ext in VIDEO_EXTS and soundtrack is None):
-            soundtrack = (path, ext[1:])
-    if window := spec.get("audio_window"):
-        path, ext = soundtrack
-        demux = {"mp4": "mov", "m4a": "mov", "webm": "matroska", "mkv": "matroska"}.get(ext, ext)
-        try:
-            probe = subprocess.run([
-                "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", demux, "-select_streams", "a:0",
-                "-show_entries", "stream=codec_name,duration", "-of", "json", str(path),
-            ], capture_output=True, timeout=15, check=True)
-        except subprocess.SubprocessError:
-            raise ValueError("Cannot inspect the audio_window reference") from None
+        require_existing_file(input_root, ref["filename"], f"refs[{idx}].filename")
+
+
+def soundtrack_path(spec: dict, input_root: Path) -> Path:
+    # Forced audio has either one explicit soundtrack or a single guide video.
+    names = [ref["filename"] for ref in spec["refs"]]
+    name = next((n for n in names if PurePosixPath(n).suffix.lower() in AUDIO_EXTS), None)
+    if not name:
+        name = next(n for n in names if PurePosixPath(n).suffix.lower() in VIDEO_EXTS)
+    return require_existing_file(input_root, name, "audio_window reference")
+
+
+async def check_uploaded_audio(spec, volume):
+    from comfy_split import input_media
+
+    # Modal cannot reload a Volume with open files. Keep only the copy under
+    # the input lock so that probing and decoding cannot block other requests.
+    with tempfile.TemporaryDirectory() as tmp:
+        async with input_media._lock:
+            await volume.reload.aio()
+            source = soundtrack_path(spec, Path(MOUNTS["input"]))
+            local = Path(tmp) / source.name
+            await asyncio.to_thread(shutil.copyfile, source, local)
+        await asyncio.to_thread(verify_audio_window, local, spec["audio_window"])
+
+
+def verify_audio_window(path: Path, window: dict) -> None:
+    if path.suffix.lower() not in AUDIO_EXTS | VIDEO_EXTS:
+        raise ValueError("Unsupported audio_window reference format")
+    ext = path.suffix[1:].lower()
+    demux = {"mp4": "mov", "m4a": "mov", "webm": "matroska", "mkv": "matroska"}.get(ext, ext)
+    source = ["-v", "error", "-protocol_whitelist", "file", "-f", demux, "-i", str(path)]
+    end = window["end_ms"]
+    try:
+        probe = subprocess.run(["ffprobe", *source, "-select_streams", "a:0", "-show_entries",
+                                "stream=codec_name,duration", "-of", "json"],
+                               capture_output=True, timeout=15, check=True)
         streams = json.loads(probe.stdout)["streams"]
         if not streams or not streams[0].get("codec_name"):
             raise ValueError("audio_window requires a reference with an audio track")
         duration = streams[0].get("duration")
-        if duration and duration != "N/A" and window["end_ms"] / 1000 > float(duration):
-            raise ValueError("audio_window extends beyond the reference audio")
+        if duration and duration != "N/A":
+            too_short = float(duration) < end / 1000
+        else:
+            # Matroska often omits track duration. Count only the first audio track,
+            # up to the requested end (at most 30 seconds of 16 kHz mono PCM).
+            audio = subprocess.run([
+                "ffmpeg", "-nostdin", *source, "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
+                "-ac", "1", "-ar", "16000", "-t", str(end / 1000), "-f", "s16le", "pipe:1",
+            ], capture_output=True, timeout=15, check=True)
+            too_short = len(audio.stdout) < end * 16 * 2
+    except subprocess.SubprocessError:
+        raise ValueError("Cannot inspect the audio_window reference") from None
+    if too_short:
+        raise ValueError("audio_window extends beyond the reference audio")
 
 
 def _has_visual_refmod(path: Path) -> bool:
@@ -791,6 +824,8 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     """Normalize a generate_h3 request and verify referenced files exist."""
     spec, selected_gpu, reason = normalize_request(raw)
     verify_request_files(spec, models_root=models_root, input_root=input_root)
+    if window := spec.get("audio_window"):
+        verify_audio_window(soundtrack_path(spec, input_root), window)
     return spec, selected_gpu, reason
 
 
