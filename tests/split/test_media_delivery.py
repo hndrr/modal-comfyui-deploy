@@ -114,6 +114,26 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(registered[0]["remix_origin"], {"prompt_id": prompt_id, "index": 0})
         self.assertEqual(uploaded, [(media_id, "image/png", png)])
 
+    async def test_large_videos_are_registered_up_to_the_single_put_limit(self):
+        config = media_delivery.load_config({"MEDIA_DELIVERY": VALID_JSON})
+        videos = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for size in (100_000_001, 100_000_000):
+                name = f"{size}.mp4"
+                with (root / name).open("wb") as file:
+                    file.truncate(size)
+                videos.append({"type": "output", "filename": name})
+            job = {"id": str(uuid.uuid4()), "status": "completed",
+                   "history": {"outputs": {"1": {"videos": videos}}}}
+            with patch.object(media_delivery, "_register", return_value=(200, {"status": "ready"}, None)) as register, \
+                 self.assertLogs("comfy_split.media_delivery", level="WARNING"):
+                count = await media_delivery.deliver_job(config, root, job, asyncio.Lock(), client=Mock())
+        self.assertEqual(count, 1)
+        register.assert_awaited_once()
+        self.assertEqual(register.await_args.args[2]["size_bytes"], 100_000_000)
+        self.assertEqual(register.await_args.args[3], {"prompt_id": job["id"], "index": 1})
+
     async def test_deliver_job_stops_cleanly_on_service_failure(self):
         calls = 0
 
