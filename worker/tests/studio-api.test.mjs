@@ -312,6 +312,12 @@ test("music uses the dedicated idempotent route, projects and library stay owner
   assert.equal((await call(base+"sources?filename=../bad.wav",owner)).status,400);
   assert.equal((await call(base+"library?limit=200",owner)).status,400);
   assert.equal(hits.length,0);
+  const clip={source:"image",track:"video",length:3,offset:0,fadeIn:0,fadeOut:0};
+  const withCut=start=>JSON.stringify({name:"Mix",timeline:{...timeline,
+    sources:[{id:"image",kind:"image",name:"Still",file:"still.png"}],
+    clips:[{...clip,id:"b",start},{...clip,id:"a",start:0}]}});
+  assert.equal((await call(path,owner,{method:"PUT",body:withCut(1),headers})).status,400);
+  assert.equal((await call(path,owner,{method:"PUT",body:withCut(3),headers})).status,200);
   const saved=await call(path,owner,{method:"PUT",body,headers});
   assert.deepEqual(await saved.json(),{action:"save",id:TELA,project:{name:"Mix",timeline}});
   assert.equal(hits.at(-1).headers.get("X-Split-Remote-Tool"),"1");

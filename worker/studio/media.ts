@@ -1,5 +1,5 @@
 import {ALL_FORMATS,AudioBufferSink,AudioBufferSource,BlobSource,BufferTarget,CanvasSink,CanvasSource,Input,
-  Mp4OutputFormat,Output,canEncodeAudio,canEncodeVideo} from "mediabunny";
+  FLAC,MP3,MP4,OGG,WAVE,Mp4OutputFormat,Output,canEncodeAudio,canEncodeVideo} from "mediabunny";
 import {audioBudget} from "../viewer/audio-budget.js";
 import type {Source,Timeline} from "../src/studio-project";
 import {mediaUrl} from "./api";
@@ -13,11 +13,28 @@ export async function bytes(source:Source){
   return r.blob();
 }
 export async function decode(blob:Blob){
-  const raw=await blob.arrayBuffer();
-  const mime=blob.type.split(";")[0].replace("audio/x-wav","audio/wav");
-  const estimate=audioBudget(new Uint8Array(raw),mime);
-  if(estimate&&estimate.pcmBytes>256*1024**2)throw Error("音声が長すぎます。短い音源をお試しください。");
-  return new OfflineAudioContext(2,1,48000).decodeAudioData(raw);
+  const maxBytes=256*1024**2;
+  const input=new Input({source:new BlobSource(blob),formats:[WAVE,FLAC,MP3,OGG,MP4]});
+  try{
+    const format=await input.getFormat();
+    const raw=await blob.arrayBuffer();
+    let estimate;
+    if(format===MP4){
+      // M4A is outside audioBudget's packet parsers. Measure the audio track itself.
+      const track=await input.getPrimaryAudioTrack();
+      if(track){
+        const seconds=await track.computeDuration()-await track.getFirstTimestamp();
+        const rate=Math.max(48000,await track.getSampleRate());
+        estimate={seconds,pcmBytes:Math.ceil(seconds*rate)*await track.getNumberOfChannels()*4};
+      }
+    }else{
+      // Only stop the scan once even a mono 48 kHz float buffer would exceed the limit.
+      estimate=audioBudget(new Uint8Array(raw),format===OGG?"audio/ogg":format.mimeType,maxBytes/(48000*4));
+    }
+    if(!estimate||!Number.isFinite(estimate.pcmBytes)||estimate.pcmBytes<=0)throw Error("音声の長さを確認できません。");
+    if(estimate.pcmBytes>maxBytes)throw Error("展開後の音声が256 MiBを超えます。短い音源をお試しください。");
+    return new OfflineAudioContext(2,1,48000).decodeAudioData(raw);
+  }finally{input.dispose()}
 }
 export async function openMedia(source:Source,blob:Blob):Promise<Media>{
   if(source.kind==="image"){

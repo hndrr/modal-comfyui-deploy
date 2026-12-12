@@ -86,10 +86,11 @@ def package(model, root):
 def command(args, root, output):
     model = args["model"]
     cmd = [CLI, "--task", "gen", "--family", model, "--model", str(package(model, root)),
-           "--backend", "cuda", "--seed", str(args["seed"]), "--out", str(output)]
+           "--backend", "cuda", "--seed", str(args["seed"]), "--out-format", "pcm16", "--out", str(output)]
     opts = {k: args[k] for k in ("language", "keyscale", "timesignature", "bpm") if k in args}
     if model == "yue2":
-        opts.update(style=args["prompt"], semantic_max_tokens=args["duration"] * 25)
+        tokens = args["duration"] * 25
+        opts.update(style=args["prompt"], semantic_min_tokens=min(200, tokens), semantic_max_tokens=tokens)
     else:
         cmd.extend(["--text", args["prompt"]])
     if model == "ace_music":

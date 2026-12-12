@@ -125,11 +125,14 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
       clear();media.current=loaded;setProject({id:p.id,name:p.name});set(p.timeline);
     }catch(e){for(const m of loaded.values())m.dispose();issue(e)}finally{progress("")}
   }
+  // Library and Music can send a request while the previous project is still saving.
+  const handled=useRef<EditRequest>(undefined);
   useEffect(()=>{
-    if(!action)return;
+    if(!action||action===handled.current||busy)return;
+    handled.current=action;
     if("project" in action)void load(action.project);
     else void add(action.source,undefined,action.from,action.to);
-  },[action]);
+  },[action,busy]);
   useEffect(()=>{
     function guard(e:BeforeUnloadEvent){if(dirty.current){e.preventDefault();e.returnValue=true}}
     window.addEventListener("beforeunload",guard);
@@ -287,7 +290,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
       <input disabled={!!busy} aria-label="プロジェクト名" maxLength={120} value={project.name} onChange={e=>{dirty.current=true;notify("");setProject({...project,name:e.target.value})}}/>
       <small>{busy||note}</small><button className="soft" disabled={!!busy||!project.name.trim()} onClick={()=>void persist()}>保存</button>
       <button className="primary" disabled={!end||!!busy} onClick={()=>showExport(!exporting)}>書き出し</button>
-      {exporting&&<div className="exports">
+      {exporting&&!busy&&<div className="exports">
         <button onClick={()=>void render("wav")}>全体をWAVで保存</button>
         <button disabled={!valid} onClick={()=>void render("range")}>選択区間をWAVで保存</button>
         <button disabled={!valid} onClick={()=>void render("h3")}>選択区間をH3に送る</button>
@@ -300,7 +303,7 @@ export function Editor({active,action,sendSound,onSaved}:{active:boolean;action?
       <section className="bin"><h3>素材</h3>
         <input ref={fileInput} type="file" hidden accept="audio/*,video/*,image/png,image/jpeg,image/webp" onChange={e=>{
           const f=e.target.files?.[0];e.target.value="";
-          if(!f)return;
+          if(!f||busy)return;
           if(f.size>256*1024**2||!/[.](mp3|wav|flac|m4a|ogg|opus|mp4|webm|mkv|mov|png|jpe?g|webp)$/i.test(f.name)){report("対応する256 MiB以下の素材を選んでください。");return}
           void add({id:uuid(),name:f.name,kind:f.type.startsWith("image")?"image":f.type.startsWith("video")||/\.(mkv|mov|mp4|webm)$/i.test(f.name)?"video":"audio"},f);
         }}/>

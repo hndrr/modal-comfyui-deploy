@@ -220,9 +220,14 @@ function Studio(){
     window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[]);
   const finished=tracked.filter(t=>jobs.get(t.prompt_id)?.status==="completed").map(t=>t.prompt_id).join(",");
+  const lastFinished=useRef(finished);
   const mediaKind=page==="Music"?"audio":page==="Tools"?"upscale":kind||(page==="Create"?"visual":"");
   useEffect(()=>{
     if(page==="Editor")return;
+    if(lastFinished.current!==finished){
+      lastFinished.current=finished;
+      if(more){append(0);return}
+    }
     let live=true;
     wait(true);report("");
     if(!more){list([]);next(null)}

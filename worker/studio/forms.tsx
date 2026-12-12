@@ -225,18 +225,19 @@ function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:b
 
 // Normalized settings without individual form controls are kept until the preset changes.
 const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","cuda_graph","window_overlap","window_rope",
-  "crf","spark","dwd_adapter","diff_diffusion","audio_window"] as const;
+  "crf","spark","dwd_adapter","diff_diffusion"] as const;
 type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
 type Reference={filename:string;size?:string};
 type RefMod={name:string;strength?:number;copies?:number};
 type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
 export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
-  frames:number;seed:number;audio?:string;output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
+  frames:number;seed:number;audio?:string;audio_window?:{start_ms:number;end_ms:number};output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
   refs?:Reference[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
   refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
   window_frames?:number;window_blend?:string;keyframe_until?:number};
 export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
-  const [attached,showAttachments]=useState(false);
+  const [attached,showAttachments]=useState(false),[attachmentKey,rekey]=useState(0);
+  const currentSource=useRef(source);
   const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
@@ -277,21 +278,25 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   }
   useEffect(()=>{
     if(!source)return;
-    setResult(undefined);setDraft(undefined);
+    currentSource.current=source;rekey(n=>n+1);
+    setResult(undefined);setDraft(undefined);setEnhancing(false);
     if("sound" in source){
       if(mode==="image")changeMode("fl2va");
       const keep=refs.filter(r=>r.filename&&!/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename));
       if(keep.length>=(mode==="ref2va"&&!remake?H3_MAX_REFS:9)){
         setResult({tone:"error",text:"音声を追加するには参照素材を1つ外してください。"});showAttachments(true);return;
       }
-      setExtra(({audio_window:_,...rest})=>rest);
+      setAudioStart("0");setAudioEnd("");
       setRefs([...keep,{filename:source.sound,pin:""}]);setAudio("forced");showAttachments(true);void reload();return;
     }
     const s=source;
     changeMode(s.mode);changePreset(s.preset??"");
     setExtra(Object.fromEntries(EXTRA_KEYS.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
     setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
-    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");setAudio(s.audio??"");
+    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");
+    setAudio(s.audio_window?"window":s.audio??"");
+    setAudioStart(s.audio_window?String(s.audio_window.start_ms/1000):"0");
+    setAudioEnd(s.audio_window?String(s.audio_window.end_ms/1000):"");
     setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
     const dims=s.size??(s.width?s.width+"x"+s.height:"832x480");
     if(dims.endsWith("mp")){setResolution("mp");setMp(dims.slice(0,-2))}
@@ -319,8 +324,11 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   async function enhance(){
     if(!api.enhance||enhancing||busy||!prompt.trim())return;
     setEnhancing(true);setResult(undefined);
-    try{const next=await api.enhance(prompt,mode);setDraft(prompt);setPrompt(next)}
-    catch(e){setResult({tone:"error",text:errorText(e)})}finally{setEnhancing(false)}
+    try{
+      const next=await api.enhance(prompt,mode);
+      if(currentSource.current===source){setDraft(prompt);setPrompt(next)}
+    }catch(e){if(currentSource.current===source)setResult({tone:"error",text:errorText(e)})}
+    finally{if(currentSource.current===source)setEnhancing(false)}
   }
   function changeMode(next:Mode){
     if(next===mode)return;
@@ -330,7 +338,6 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   function build(){
     const args:Record<string,unknown>={...extra,mode,prompt};
     if(!canvas||!mask)delete args.diff_diffusion;
-    if(audio!=="forced")delete args.audio_window;
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
@@ -338,15 +345,12 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
-      set("audio",audio);set("window_frames",number(windowFrames));
+      set("audio",audio==="window"?"forced":audio);
+      if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
+      set("window_frames",number(windowFrames));
       if(windowBlend==="warmup"){
         args.window_blend="warmup"+(warmup||carry?":"+(warmup||"auto"):"")+(carry?":"+carry:"");
       }else set("window_blend",windowBlend==="pin-carry"?"pin:"+carry:windowBlend);
-    }
-    if(mode!=="image"&&(audio==="window"||audio==="full")){
-      args.audio="forced";
-      if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
-      else delete args.audio_window; // Explicitly clear any interval inherited from a saved job.
     }
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
@@ -426,7 +430,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     </div>
     <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div hidden={compact&&!attached}><div className="c-attachments" key={mode}>
+    <div hidden={compact&&!attached}><div className="c-attachments" key={mode+attachmentKey}>
       {mode!=="image"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
       {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
       {mode!=="image"&&<>{refs.map((ref,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,ref.filename,v=>setRefs(r=>r.map((x,j)=>j===i?{filename:v,pin:""}:x)),"image/*,video/*,audio/*",
@@ -470,8 +474,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               {source&&"seed" in source&&source.seed>=0&&
                 <Button className="c-button" onPress={()=>setSeed(String(source.seed))}>元のシード {source.seed} を使う</Button>}
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
-              {mode!=="image"&&<Choice label="音声" value={audio==="forced"?"full":audio||(remake?"full":"generate")} onChange={setAudio}
-                options={[["generate","音声を生成"],["full","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
+              {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
+                options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
               <Choice label="出力形式" value={format||(mode==="image"?"png":"mp4")} onChange={setFormat}
                 options={(mode==="image"?["png","jpg","webp"]:["mp4"]).map(f=>[f,f.toUpperCase()] as const)}/>
             </div>

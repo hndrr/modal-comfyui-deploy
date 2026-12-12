@@ -48,11 +48,18 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             result = await music.music_worker_l4(spec)
             self.assertEqual(result["status"], "completed", result)
             self.assertIn(expected, calls[-1])
+            self.assertEqual(calls[-1][calls[-1].index("--out-format") + 1], "pcm16")
             self.assertEqual(result["history"]["waveform"], {"duration": .01, "peaks": [1] + [0]*158 + [.5]})
             self.assertEqual(result, await music.music_worker_l4(spec))
             entry = result["history"]["outputs"]["1"]["audio"][0]
             self.assertTrue((music.storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
+
+    def test_short_yue2_request_caps_minimum_at_token_budget(self):
+        args = music.normalize_request({"model": "yue2", "prompt": "pop", "lyrics": "hi", "duration": 1})[0]
+        cmd = music.command(args, self.root, "song.wav")
+        self.assertIn("semantic_min_tokens=25", cmd)
+        self.assertIn("semantic_max_tokens=25", cmd)
 
     async def test_cancel_and_failure_do_not_publish(self):
         spec = {"id": str(uuid4()), "music": music.normalize_request({"prompt": "test"})[0]}

@@ -1,1 +1,1 @@
-export function audioBudget(bytes:Uint8Array,mime:string):{seconds:number;pcmBytes:number}|undefined;
+export function audioBudget(bytes:Uint8Array,mime:string,stopAfterSeconds?:number):{seconds:number;pcmBytes:number}|undefined;

@@ -1339,9 +1339,14 @@ class Controller:
                     return web.json_response(history)
                 body = await request.json()
                 async with self.lock:
+                    archive = []
                     for key, job in self.journal.data["jobs"].items():
                         if job["status"] not in ACTIVE and (body.get("clear") or key in body.get("delete", [])):
-                            job["history"] = None
+                            if job.get("backend") and job["status"] == "completed":
+                                archive.append(key)
+                            else:
+                                job["history"] = None
+                    self.journal.retire(archive)
                     await self.persist()
                 return web.json_response({})
             if path == "/free":
