@@ -15,7 +15,7 @@ const {privateKey, publicKey} = await generateKeyPair("RS256");
 const TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
 
-async function setup(t) {
+async function setup(t, bindings={}) {
   const sign = claims => new SignJWT({type:"app", ...claims}).setProtectedHeader({alg:"RS256", kid:jwk.kid})
     .setIssuer(team).setAudience("browser").setExpirationTime("5m").sign(privateKey);
   const hits = [];
@@ -26,8 +26,12 @@ async function setup(t) {
     if (path === "/models/refmods") return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
+    if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
+    if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
     if (path === "/_remote_mcp/studio") {
       const data=await r.clone().json();
+      if(data.action==="library"&&data.kind==="video")return Response.json({error:"This client requires split mode."},{status:409});
+      if(data.action==="library"&&data.kind==="image")return new Response("Invalid query",{status:400});
       if(data.action==="output")return Response.json({filename:"take.wav",subfolder:"saved"});
       return Response.json(data);
     }
@@ -59,7 +63,7 @@ async function setup(t) {
     return new Response("ok");
   });
   const call = (path, token, init = {}) => worker.fetch(new Request("https://" + host + path,
-    {...init, headers:{"CF-Access-Jwt-Assertion":token, ...init.headers}}), env);
+    {...init, headers:{"CF-Access-Jwt-Assertion":token, ...init.headers}}), {...env,...bindings});
   return {sign, hits, call};
 }
 
@@ -320,4 +324,25 @@ test("music uses the dedicated idempotent route, projects and library stay owner
   assert.equal(hits.at(-1).url,origin+"/_remote_mcp/music");
   assert.equal(hits.at(-1).headers.get("Idempotency-Key"),"remote-mcp:track1");
   assert.deepEqual(await hits.at(-1).json(),args);
+});
+
+test("Library ranges use saved media, fall back on expired metadata and report upstream errors",async t=>{
+  const delivery="https://media.modal.run";
+  const {sign,hits,call}=await setup(t,{SPLIT_MEDIA_ORIGIN:JSON.stringify({hostname:host,origin:delivery})});
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const base="/studio/api/v1/library", headers={Range:"bytes=0-2"};
+  const read=id=>call(base+"/"+id+"/0",owner,{headers});
+  assert.equal((await read(TELA)).status,206);
+  assert.deepEqual(hits.map(r=>new URL(r.url).origin),[delivery,delivery]);
+  assert.equal(new URL(hits.at(-1).url).searchParams.get("filename"),"current.mp4");
+  assert.equal(hits.at(-1).headers.get("Range"),headers.Range);
+  hits.length=0;
+  assert.equal((await read(COMFY)).status,206);
+  assert.deepEqual(hits.map(r=>new URL(r.url).origin),[delivery,origin,delivery]);
+  assert.equal(new URL(hits.at(-1).url).searchParams.get("filename"),"take.wav");
+  for(const [kind,code,error] of [["video",409,"This client requires split mode."],["image",400,"Invalid query"]]){
+    const r=await call(base+"?kind="+kind,owner);
+    assert.equal(r.status,code);
+    assert.deepEqual(await r.json(),{error});
+  }
 });

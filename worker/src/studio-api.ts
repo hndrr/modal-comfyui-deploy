@@ -102,8 +102,7 @@ async function enhance(request:Request, enhancer:Enhancer | undefined):Promise<R
   return json({prompt:text, model:ENHANCE_MODEL});
 }
 
-async function output(request:Request, run:(name:string,args:Record<string,unknown>)=>Promise<CallToolResult>, media:Send, prompt_id:string, index:number) {
-  const page = await run("list_outputs", {prompt_id, offset:index, limit:1});
+async function output(request:Request, page:CallToolResult, media:Send, index:number) {
   if (page.isError) return reply(page);
   const row = (data(page) as {items?:{index:number;filename:string;subfolder?:string}[]})?.items?.[0];
   if (row?.index !== index) return json({error:"No output at that index."}, 404);
@@ -139,6 +138,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   const url = new URL(request.url), q = url.searchParams, method = request.method;
   const parts = url.pathname.slice(STUDIO_API.length).split("/");
   const run = (name:string, args:Record<string,unknown>) => callSplit(send, name, args, origin, undefined, mediaSend);
+  const lookup = (prompt_id:string,index:number) => run("list_outputs",{prompt_id,offset:index,limit:1});
   try {
     if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
     if (parts[0] === "library" || parts[0] === "projects") {
@@ -151,6 +151,12 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
           return json({error:"Invalid library page"},400);
         payload={action:"library",offset,limit,kind};
       }else if(resource==="library"&&method==="GET"&&parts.length===3&&/^\d{1,6}$/.test(index)){
+        // Saved-media serves Range requests directly. Only an expired job needs the Studio archive.
+        if(mediaSend){
+          const page=await lookup(id.toLowerCase(),Number(index));
+          if(!page.isError||page._meta?.["split/http_status"]!==404)
+            return await output(request,page,mediaSend,Number(index));
+        }
         payload={action:"output",id,index:Number(index)};
       }else if(resource==="projects"&&method==="GET"&&parts.length<=2){
         payload={action:id?"load":"projects",id};
@@ -165,6 +171,13 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       }else return json({error:"Not found"},404);
       const r=await send("/_remote_mcp/studio",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
         body:JSON.stringify(payload),signal:AbortSignal.timeout(45_000)});
+      if(r.status===400||r.status===409){
+        const bytes=await readAtMost(r,JSON_LIMIT);
+        const message=bytes?new TextDecoder().decode(bytes):"";
+        if(r.headers.get("Content-Type")?.includes("application/json")&&message)
+          return json(JSON.parse(message),r.status);
+        return json({error:message||"リクエストを確認してください"},r.status);
+      }
       if(!r.ok){
         await r.body?.cancel();
         return json({error:r.status===404?"素材またはプロジェクトが見つかりません":"Studioの保存先に接続できません"},r.status===503?503:r.status===404?404:502);
@@ -211,7 +224,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         return reply(await run("cancel_job", {prompt_id}));
       }
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
-        return await output(request, run, mediaSend ?? send, prompt_id, Number(parts[3]));
+        return await output(request, await lookup(prompt_id,Number(parts[3])), mediaSend ?? send, Number(parts[3]));
     }
     if (method === "GET" && parts.length === 2 && parts[0] === "models" && ["diffusion_models","refmods"].includes(parts[1])) {
       const offset = q.get("offset") ?? "0";

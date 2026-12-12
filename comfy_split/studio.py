@@ -17,8 +17,7 @@ def archived(root, key):
 
 
 def library(data, root, offset, limit, kind):
-    if offset < 0 or not 1 <= limit <= 64 or kind not in ("", "image", "video", "audio", "visual", "upscale"):
-        raise ValueError("Invalid library query")
+    # The authenticated Worker has validated the paging and filter arguments.
     candidates = []
     for group in ("jobs", "retired_jobs"):
         for job in data[group].values():

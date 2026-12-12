@@ -58,6 +58,28 @@ const toolLabel=(tool:string)=>tool==="generate_h3"?"H3":tool==="generate_music"
 const when=(ms:number)=>new Date(ms).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.status]??j.status:PHASE_LABEL[j.phase]??j.phase:"確認中";
 
+function Preview({media}:{media:Output}){
+  const [ready,show]=useState(false),release=useRef<()=>void>(()=>{});
+  useEffect(()=>{
+    let live=true;
+    readQueue=readQueue.then(()=>{
+      if(!live)return;
+      return new Promise<void>(resolve=>{
+        // Mobile browsers may ignore preload. Don't stall all later thumbnails.
+        const timer=setTimeout(resolve,10000);
+        release.current=()=>{clearTimeout(timer);resolve()};
+        show(true);
+      });
+    });
+    return ()=>{live=false;release.current()};
+  },[]);
+  if(!ready)return null;
+  const done=()=>release.current();
+  return media.kind==="video"
+    ?<video src={media.url} muted loop playsInline preload="metadata" onLoadedMetadata={done} onError={done}/>
+    :<img src={media.url} alt="" onLoad={done} onError={done}/>;
+}
+
 function Thumb({t,j}:{t:Tracked;j?:Job}){
   const frame=useRef<HTMLSpanElement>(null),[seen,setSeen]=useState(false);
   const done=j?.status==="completed";
@@ -75,7 +97,7 @@ function Thumb({t,j}:{t:Tracked;j?:Job}){
   const progress=j&&determinate(j);
   let content;
   if(items?.[0]?.kind==="audio")content=<span className="audio-tile"><Icon name="Music" size={48}/></span>;
-  else if(media)content=media.kind==="video"?<video src={media.url} muted loop playsInline preload="metadata"/>:<img src={media.url} alt="" loading="lazy"/>;
+  else if(media)content=seen&&<Preview key={media.url} media={media}/>;
   else if(j&&TERMINAL.has(j.status)&&(!done||error||items!==undefined))
     content=<div className="s-thumb-note" data-tone={tone(j)}>{done?error?"出力を読み込めません":"プレビューなし":stateLabel(j)}</div>;
   else content=<div className="s-pending"><span>{done?"読み込み中…":stateLabel(j)}</span>

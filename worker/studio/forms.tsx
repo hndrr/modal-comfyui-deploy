@@ -123,7 +123,7 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
   },[api,category]);
   const multi=category==="refmods", label=multi?"保存済みの参照素材（RefMod）":"チェックポイント";
   return <div className="c-field">
-    {(!multi||values.length<9)&&<Choice label={label} value={multi?"":values[0]??""}
+    {(!multi||values.length<9)&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
       options={[["",multi?(values.length?"参照素材を追加":"使用しない"):initial],...(multi?files.filter(f=>!values.includes(f)):[...new Set([...values,...files])].filter(f=>f!==initial))]}
       onChange={name=>onChange(multi?(name?[...values,name]:values):(name?[name]:[]))}/>}
     {multi&&values.map(name=><Button key={name} className="c-button" onPress={()=>onChange(values.filter(f=>f!==name))}>{name} を外す</Button>)}
@@ -223,10 +223,17 @@ function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:b
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
 
-export type H3Draft={mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
+// Normalized settings without individual form controls are kept until the preset changes.
+const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","cuda_graph","window_overlap","window_rope",
+  "crf","spark","dwd_adapter","diff_diffusion","audio_window"] as const;
+type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
+type Reference={filename:string;size?:string};
+type RefMod={name:string;strength?:number;copies?:number};
+type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
+export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
   frames:number;seed:number;audio?:string;output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
-  refs?:{filename:string}[];pins?:(number|null)[];canvas?:string;mask?:string;denoise?:number;facefix?:boolean;
-  refmods?:{name:string}[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
+  refs?:Reference[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
+  refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
   window_frames?:number;window_blend?:string;keyframe_until?:number};
 export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
   const [attached,showAttachments]=useState(false);
@@ -238,14 +245,15 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const frames=mode==="image"?1:Number(videoFrames);
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
-  const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState([{filename:"",pin:""}]);
+  const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<(Reference&{pin:string})[]>([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
   const [until,setUntil]=useState("0");
   const [warmup,setWarmup]=useState("2"),[carry,setCarry]=useState("5");
   const [shiftVideo,setShiftVideo]=useState("6"),[shiftAudio,setShiftAudio]=useState("3");
-  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("1.0");
-  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<string[]>([]);
+  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState<Mask>(""),[denoise,setDenoise]=useState("1.0");
+  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<RefMod[]>([]);
+  const [extra,setExtra]=useState<ExtraSettings>({});
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState("1.0"),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
@@ -264,7 +272,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const hasKeyframes=remake||!!first||!!last||referenceImages.some(ref=>ref.pin!=="");
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   function changePreset(next:string){
-    setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
+    setExtra({});setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
   useEffect(()=>{
     if(!source)return;
@@ -275,10 +283,12 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       if(keep.length>=(mode==="ref2va"&&!remake?H3_MAX_REFS:9)){
         setResult({tone:"error",text:"音声を追加するには参照素材を1つ外してください。"});showAttachments(true);return;
       }
+      setExtra(({audio_window:_,...rest})=>rest);
       setRefs([...keep,{filename:source.sound,pin:""}]);setAudio("forced");showAttachments(true);void reload();return;
     }
     const s=source;
     changeMode(s.mode);changePreset(s.preset??"");
+    setExtra(Object.fromEntries(EXTRA_KEYS.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
     setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
     setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");setAudio(s.audio??"");
     setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
@@ -287,15 +297,22 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     else if(RESOLUTIONS.some(([v])=>v===dims))setResolution(dims);
     else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
     let pin=0;
-    setRefs(s.refs?.length?s.refs.map(({filename})=>({filename,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""})):[{filename:"",pin:""}]);
+    setRefs(s.refs?.length?s.refs.map(({filename,size})=>({filename,size,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""})):[{filename:"",pin:""}]);
     setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
-    setRefmods(s.refmods?.map(r=>r.name)??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
+    setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
     setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
-    const [sv,sa]=String(s.shift??"").split("/");
-    if(sa){setShift("custom");setShiftVideo(sv);setShiftAudio(sa)}else setShift(sv);
+    if(!s.shift||s.shift==="6/3"||s.shift==="12/3")setShift(s.shift??"");
+    else{
+      const [video,audio]=s.shift.split("/");
+      setShift("custom");setShiftVideo(video);setShiftAudio(audio);
+    }
     setUntil(String(s.keyframe_until??0));setWindowFrames(String(s.window_frames??""));
-    const [blend,n,m]=(s.window_blend??"").split(":");
-    setWindowBlend(blend==="pin"&&n?"pin-carry":blend);setWarmup(m?n:"2");setCarry(m??n??"5");
+    const blend=s.window_blend??"";
+    const [method,n,m]=blend.split(":");
+    const pinCarry=method==="pin"&&n&&/^\d+$/.test(n);
+    setWindowBlend(pinCarry?"pin-carry":method==="warmup"?"warmup":blend);
+    setWarmup(method==="warmup"?n??"":"2");
+    setCarry(pinCarry?n:method==="warmup"?m??"":"5");
     showAttachments(!!(s.refs?.length||s.first_frame||s.last_frame||s.canvas));
   },[source]);
   async function enhance(){
@@ -310,7 +327,9 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(next==="image"||mode==="image"){setFormat("");setCanvas("");setMask("");setDenoise("1.0");setFacefix(false)}
   }
   function build(){
-    const args:Record<string,unknown>={mode,prompt};
+    const args:Record<string,unknown>={...extra,mode,prompt};
+    if(!canvas||!mask)delete args.diff_diffusion;
+    if(audio!=="forced")delete args.audio_window;
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
@@ -319,8 +338,9 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
       set("audio",audio);set("window_frames",number(windowFrames));
-      set("window_blend",windowBlend==="warmup"?`warmup:${Number(warmup)}:${Number(carry)}`:
-        windowBlend==="pin-carry"?`pin:${Number(carry)}`:windowBlend);
+      if(windowBlend==="warmup"){
+        args.window_blend="warmup"+(warmup||carry?":"+(warmup||"auto"):"")+(carry?":"+carry:"");
+      }else set("window_blend",windowBlend==="pin-carry"?"pin:"+carry:windowBlend);
     }
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
@@ -328,7 +348,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     }
     if(refmods.length)args.refmods=refmods;
     if(mode!=="image"){
-      const files=refs.map(ref=>ref.filename).filter(Boolean);if(files.length)args.refs=files;
+      const files=refs.filter(r=>r.filename).map(({filename,size})=>size?{filename,size}:filename);
+      if(files.length)args.refs=files;
       const pins=referenceImages.map(ref=>ref.pin===""?null:Number(ref.pin));
       if(pins.some(pin=>pin!==null))args.pins=pins;
       if(remake||first||last||pins.some(pin=>pin!==null))set("keyframe_until",number(until));
@@ -350,8 +371,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(shift==="custom"&&![shiftVideo,shiftAudio].every(v=>/^\d+(?:\.\d+)?$/.test(v)))return "シフトには 0 以上の数値を指定してください。";
     if(mode!=="image"){
       if(hasKeyframes&&!inRange(until,0,1))return "固定を解除するノイズレベルは 0〜1 で指定してください。";
-      if(windowBlend==="warmup"&&!inRange(warmup,1,999999999,true))return "先行生成のステップ数には正の整数を指定してください。";
-      if(["warmup","pin-carry"].includes(windowBlend)&&!inRange(carry,5,999999999,true))return "引き継ぐフレーム数には 5 以上の整数を指定してください。";
+      if(windowBlend==="warmup"&&warmup&&warmup!=="auto"&&!/^[1-9]\d{0,8}$/.test(warmup))return "先行生成のステップ数には正の整数を指定してください。";
+      if((windowBlend==="pin-carry"||windowBlend==="warmup"&&carry&&carry!=="auto")&&!/^(?:[5-9]|[1-9]\d{1,8})$/.test(carry))return "引き継ぐフレーム数には 5 以上の整数を指定してください。";
       const pins=referenceImages.filter(r=>r.pin!=="").map(r=>Number(r.pin));
       if(first&&pins.includes(0)||last&&pins.includes(frames-1))return "最初・最後のフレームと参照画像の固定位置が重なっています。";
     }
@@ -402,7 +423,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
           refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
         {refs.length<(mode==="ref2va"&&!remake ? H3_MAX_REFS : 9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,{filename:"",pin:""}])}><Plus/><span>参照素材を追加</span></Button>}</>}
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
-      {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
+      {canvas&&picker("マスク（白い部分を編集）",typeof mask==="string"?mask:mask.filename,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
     </div>
@@ -464,11 +485,18 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               <Field label="編集の強さ" hint="小さいほど元の絵を残します" placeholder="1.0" type="number" min={0} max={1} step="any" value={denoise} onChange={setDenoise} validate={denoiseError}/>
               {mask&&<Checkbox className="c-checkbox" isSelected={facefix} onChange={setFacefix}><span className="c-check" aria-hidden/>FaceFix（マスク領域を拡大して補正）</Checkbox>}
             </div>}
-            <ModelFiles api={api} category="refmods" values={refmods} onChange={setRefmods} initial=""/>
+            <ModelFiles api={api} category="refmods" values={refmods.map(r=>r.name)}
+              onChange={names=>setRefmods(names.map((name,i)=>refmods[i]?.name===name?refmods[i]:refmods.find(r=>r.name===name)??{name}))} initial=""/>
+            {!!Object.keys(extra).length&&<details className="c-inherited">
+              <summary>元の作品から引き継ぐ追加設定</summary>
+              <p>モデルやプリセットを変更すると、以下の設定は解除されます。</p>
+              <pre>{JSON.stringify(extra,null,2)}</pre>
+              <Button className="c-button" onPress={()=>setExtra({})}>追加設定を外す</Button>
+            </details>}
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">
-                <Choice label="生成ステップ数" value={steps} onChange={setSteps}
+                <Choice label="生成ステップ数" value={steps} onChange={v=>{setSteps(v);setExtra(({knots:_,...rest})=>rest)}}
                   options={[["",modelSchedule?stepLabel:`${inheritedSteps}（ステップ配分を維持）`],...Array.from({length:100},(_,i)=>String(i+1))]}/>
                 <Field label="プロンプトの強さ（CFG）" type="number" min={1} max={20} step="any" placeholder="1.0" value={cfg} onChange={setCfg}/>
                 <Choice label="サンプラー" value={sampler||inheritedSampler} onChange={setSampler} options={H3_SAMPLERS}/>
@@ -491,10 +519,10 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
                   </label>
                   <Choice label="区間のつなぎ方" value={windowBlend} onChange={setWindowBlend}
                     options={[["",referenceVideos.length?"重なる区間を平均（参照動画あり）":"前の区間に固定（参照動画なし）"],
-                      ["average","重なる区間を平均"],["pin","前の区間に固定"],["pin:full","重なる範囲をすべて固定"],
+                      ["auto","自動"],["average","重なる区間を平均"],["pin","前の区間に固定"],["pin:auto","自動の長さで固定"],["pin:full","重なる範囲をすべて固定"],
                       ["pin-carry","引き継ぐ長さを指定して固定"],["warmup","区間ごとに先行生成して合成"]]}/>
-                  {windowBlend==="warmup"&&<Field label="先行生成のステップ数" type="number" min={1} value={warmup} onChange={setWarmup}/>}
-                  {(windowBlend==="warmup"||windowBlend==="pin-carry")&&<Field label="引き継ぐフレーム数" type="number" min={5} value={carry} onChange={setCarry}/>}
+                  {windowBlend==="warmup"&&<Field label="先行生成のステップ数" inputMode="numeric" placeholder="自動" value={warmup} onChange={setWarmup}/>}
+                  {(windowBlend==="warmup"||windowBlend==="pin-carry")&&<Field label="引き継ぐフレーム数" inputMode="numeric" placeholder={windowBlend==="warmup"?"自動":"5 以上"} value={carry} onChange={setCarry}/>}
                 </>}
                 <Choice label="テキストの量子化（NVFP4 系は RTX PRO 6000）" value={text||"int8"} onChange={setText} options={H3_QUANT_TEXT}/>
                 <ModelFiles api={api} category="diffusion_models" initial={inheritedCheckpoint}
