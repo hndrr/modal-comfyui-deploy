@@ -55,6 +55,26 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((music.storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
 
+    def test_external_sidecars_and_reused_weights_are_checked_before_dispatch(self):
+        for model, files in music.DIRECTORY_FILES.items():
+            base = self.root / "audio.cpp"
+            (base / music.PACKAGES[model]).unlink()
+            directory = base / model
+            for name in files:
+                file = directory / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                if name == "model.safetensors":
+                    shared = self.root / "existing.safetensors"
+                    shared.write_bytes(b"shared")
+                    file.symlink_to(shared)
+                else:
+                    file.write_bytes(b"fixture")
+            expected = directory / music.PACKAGES[model] if model == "ace_music" else directory
+            self.assertEqual(music.package(model, self.root), expected)
+            (directory / files[-1]).unlink()
+            with self.assertRaisesRegex(ValueError, "not found"):
+                music.package(model, self.root)
+
     def test_short_yue2_request_caps_minimum_at_token_budget(self):
         args = music.normalize_request({"model": "yue2", "prompt": "pop", "lyrics": "hi", "duration": 1})[0]
         cmd = music.command(args, self.root, "song.wav")
