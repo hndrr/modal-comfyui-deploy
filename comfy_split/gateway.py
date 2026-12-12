@@ -247,11 +247,12 @@ class Controller:
 
     async def start_comfy(self):
         """Prepare node packs only when a request needs the local ComfyUI runtime."""
-        async with self.lock:
-            await asyncio.to_thread(initialize_environment)
-            await self.volumes["environment"].commit.aio()
-            await self.volumes["data"].commit.aio()
-            await self.refresh_node_packs()
+        # StartupGate shares one initialization task. Dedicated jobs must be
+        # able to acquire the journal lock while pip and node validation run.
+        await asyncio.to_thread(initialize_environment)
+        await self.volumes["environment"].commit.aio()
+        await self.volumes["data"].commit.aio()
+        await self.refresh_node_packs()
         self.startup_phase = "starting_comfy"
         warm_process = self.cpu.process
         if self.journal.data["mode"] == "split":
@@ -267,13 +268,19 @@ class Controller:
         if not node_packs.enabled():
             return
         data = self.journal.data
-        if data["mode"] != "split" or self.journal.busy() or data["candidate"] or data["session"]:
-            log.info("Managed node refresh deferred until an idle CPU startup")
-            return
-        previous = data["environment"]
+
+        def idle():
+            return (data["mode"] == "split" and not self.journal.busy()
+                    and not data["candidate"] and not data["session"])
+
+        async with self.lock:
+            if not idle():
+                log.info("Managed node refresh deferred until an idle CPU startup")
+                return
+            previous = data["environment"]
+            last_refresh = data.get(node_packs.REFRESH_KEY) or {}
         deployment = os.environ.get(node_packs.DEPLOYMENT_ENV, "unversioned")
         revisions = await asyncio.to_thread(node_packs.snapshot_revisions, previous)
-        last_refresh = data.get(node_packs.REFRESH_KEY) or {}
         if (revisions and last_refresh.get("deployment") == deployment
                 and last_refresh.get("revisions") == revisions):
             log.info("Managed nodes reused without GitHub access: %s (last update: %s)",
@@ -301,24 +308,31 @@ class Controller:
                 # A valid snapshot is reused until redeployment. Missing/broken
                 # snapshots can recover on a later startup after the cooldown,
                 # which must survive CPU restarts as well.
-                data[node_packs.REFRESH_KEY] = {"deployment": deployment,
-                    "environment": previous, "revisions": revisions,
-                    "status": "failed", "checked_at": time.time()}
-                await self.persist()
+                async with self.lock:
+                    if data["environment"] == previous:
+                        data[node_packs.REFRESH_KEY] = {"deployment": deployment,
+                            "environment": previous, "revisions": revisions,
+                            "status": "failed", "checked_at": time.time()}
+                        await self.persist()
                 return
             finally:
                 await self.candidate.stop()
             # Commit the complete snapshot before any new job can reference it.
             if version is not None:
                 await self.volumes["environment"].commit.aio()
-                data["environment"] = version
-            data[node_packs.REFRESH_KEY] = {"deployment": deployment,
-                "revisions": await asyncio.to_thread(node_packs.snapshot_revisions,
-                                                     data["environment"]),
-                "status": "updated" if version else "unchanged", "checked_at": time.time()}
-            await self.persist()
+            revisions = await asyncio.to_thread(node_packs.snapshot_revisions, version or previous)
+            async with self.lock:
+                # A dedicated job may have arrived during preparation.
+                if data["environment"] != previous or not idle():
+                    log.info("Managed node activation deferred after state changed")
+                    return
+                data["environment"] = version or previous
+                data[node_packs.REFRESH_KEY] = {"deployment": deployment,
+                    "revisions": revisions,
+                    "status": "updated" if version else "unchanged", "checked_at": time.time()}
+                await self.persist()
             log.info("Managed nodes checked for deployment: %s -> %s (%.2fs)",
-                     previous, data["environment"], time.monotonic() - started)
+                     previous, version or previous, time.monotonic() - started)
         finally:
             await self.pin_cpu(False)
 

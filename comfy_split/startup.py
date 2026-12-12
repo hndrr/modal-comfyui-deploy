@@ -11,6 +11,7 @@ from aiohttp import web
 log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("startup.html").read_text()
 NO_CACHE = {"Cache-Control": "no-store"}
+RETRY_SECONDS = 2
 
 
 async def needs_comfy(request, path):
@@ -43,7 +44,7 @@ def startup_page():
 def unavailable(status):
     return web.json_response({"error": "起動に失敗しました。" if status["failed"]
                               else "準備しています。しばらくして再接続してください。",
-                              "startup": status}, status=503, headers={**NO_CACHE, "Retry-After": "2"})
+                              "startup": status}, status=503, headers={**NO_CACHE, "Retry-After": str(RETRY_SECONDS)})
 
 
 class StartupGate:
@@ -57,7 +58,7 @@ class StartupGate:
         self.started = time.monotonic()
         self.comfy_task = None
         self.comfy_started = None
-        self.comfy_failed = False
+        self.comfy_retry_at = None
 
     async def start(self, app):
         # Binding HTTP must not wait for Git, Volume copies, pip or Comfy imports.
@@ -74,7 +75,7 @@ class StartupGate:
                 self.ready = True
         except Exception:
             if comfy:
-                self.comfy_failed = True
+                self.comfy_retry_at = time.monotonic() + RETRY_SECONDS
             else:
                 self.failed = True
             log.exception("%s startup failed", "ComfyUI" if comfy else "Gateway")
@@ -90,8 +91,9 @@ class StartupGate:
     def status(self, comfy=False):
         ready, failed, started = self.ready, self.failed, self.started
         if comfy and self.comfy_task:
-            ready = self.comfy_task.done() and not self.comfy_failed
-            failed, started = self.comfy_failed, self.comfy_started
+            failed = self.comfy_retry_at is not None
+            ready = self.comfy_task.done() and not failed
+            started = self.comfy_started
         return {"ready": ready, "failed": failed,
                 "stage": "ready" if ready else "failed" if failed else self.controller.startup_phase,
                 "elapsed_seconds": round(time.monotonic() - started),
@@ -114,8 +116,12 @@ class StartupGate:
             return unavailable(self.status())
         lazy = self.controller.snapshot_status is None and self.controller.journal.data["mode"] == "split"
         if lazy and (probe or await needs_comfy(request, path)):
-            if self.comfy_task is None:
-                self.comfy_started = time.monotonic()
+            now = time.monotonic()
+            if self.comfy_task is None or (self.comfy_task.done() and self.comfy_retry_at is not None
+                                           and now >= self.comfy_retry_at):
+                self.comfy_retry_at = None
+                self.comfy_started = now
+                self.controller.startup_phase = "initializing"
                 self.controller.starting = True
                 self.comfy_task = asyncio.create_task(self.initialize(request.app, comfy=True))
             if probe:
@@ -124,7 +130,7 @@ class StartupGate:
                 return startup_page()
             if not self.comfy_task.done():
                 await asyncio.wait([self.comfy_task], timeout=self.request_wait)
-            if self.comfy_failed or not self.comfy_task.done():
+            if self.comfy_retry_at is not None or not self.comfy_task.done():
                 return unavailable(self.status(comfy=True))
         if probe:
             return web.json_response(self.status(), headers=NO_CACHE)

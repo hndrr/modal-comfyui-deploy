@@ -84,13 +84,23 @@ class StartupGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await (await self.client.get("/split/startup?comfy=1")).json())["ready"])
         self.assertEqual((await self.client.get("/object_info")).status, 503)
         self.assertEqual((await self.client.post("/_remote_mcp/music")).status, 200)
+        clock = self.enterContext(patch("comfy_split.startup.time"))
+        clock.monotonic.return_value = self.gate.comfy_started + 60
         with self.assertLogs("comfy_split.startup", level="ERROR"):
             release.set()
             await self.gate.comfy_task
         self.assertTrue((await (await self.client.get("/split/startup?comfy=1")).json())["failed"])
+        self.assertEqual((await self.client.get("/object_info")).status, 503)
+        clock.monotonic.return_value += 2
         self.assertTrue((await (await self.client.get("/split/startup")).json())["ready"])
         self.assertEqual((await self.client.post("/_remote_mcp/h3")).status, 200)
         self.controller.start_comfy.assert_awaited_once()
+
+        self.controller.start_comfy.side_effect = None
+        responses = await asyncio.gather(self.client.get("/object_info"), self.client.get("/object_info"))
+        self.assertEqual([r.status for r in responses], [200, 200])
+        self.assertTrue((await (await self.client.get("/split/startup?comfy=1")).json())["ready"])
+        self.assertEqual(self.controller.start_comfy.await_count, 2)
 
     async def test_api_waits_for_short_start_and_disconnect_does_not_cancel_startup(self):
         self.gate.request_wait = 10
