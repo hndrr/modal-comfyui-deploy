@@ -187,7 +187,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(job["body"]["music"]["seed"], 0)
         dedicated = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-music")))
         self.control.music_workers["L4"] = dedicated
-        await self.control.spawn(job, "generate")
+        with patch("comfy_split.gateway.model_files.catalog_revision") as scan:
+            await self.control.spawn(job, "generate")
+            scan.assert_not_called()
         self.assertEqual(dedicated.spawn.aio.await_args.args[0]["music"], job["body"]["music"])
         self.worker.spawn.aio.assert_not_called()
         shape = {"duration": 3, "peaks": [0.2, 1.0]}

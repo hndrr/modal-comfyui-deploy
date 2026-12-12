@@ -62,10 +62,11 @@ class DeploymentTests(unittest.TestCase):
             return register
 
         prefetch_env = {"SPLIT_PREFETCH_GPUS": "L4", "SPLIT_PREFETCH_ENVIRONMENT": "env-test"}
-        with (patch.dict(os.environ, {**PLAIN, **prefetch_env}), patch.object(modal.App, "function", capture),
+        with (patch.dict(os.environ, {**PLAIN, **prefetch_env, "SPLIT_CPU_MEMORY_SNAPSHOT": "0"}), patch.object(modal.App, "function", capture),
               patch.object(modal.App, "cls", capture_cls), patch.object(modal.Image, "env", capture_env),
               patch("comfy_split.release.comfy_revision", return_value="a" * 40)):
-            runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
+            app = runpy.run_path(str(Path(comfyapp.__file__).with_name("splitapp.py")))
+        self.assertFalse(app["cpu_snapshot_enabled"])
         cpu, gpu = definitions["cpu_worker"], definitions["GpuWorker"]
         # Only the session GPU pool restores a running ComfyUI from a GPU memory snapshot.
         self.assertTrue(gpu.pop("enable_memory_snapshot"))
@@ -202,6 +203,7 @@ print(json.dumps({'standalone': True}))
 
         settings = {**Settings(node_packs=tuple(NODE_PACKS), integrations=tuple(INTEGRATIONS)).environment(),
                     REVISION_ENV: "",
+                    "SPLIT_CPU_MEMORY_SNAPSHOT": "1",
                     "SPLIT_MODAL_MONTHLY_CREDIT_USD": "25.50",
                     "GITHUB_SECRET_NAME": "private-repos",
                     "GEMINI_SECRET_NAME": "provider-a", "TYPESAFE_SECRET_NAME": "",

@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -19,7 +20,16 @@ from comfy_split.storage import VOLUME_NAMES
 app = modal.App("split-prepare-music")
 volume = modal.Volume.from_name(VOLUME_NAMES["models"])
 image = (scanner_image(modal.Image.debian_slim(python_version="3.12"))
-         .pip_install("huggingface_hub==0.35.1").add_local_python_source("comfy_split"))
+         .pip_install("huggingface_hub==0.35.1", "numpy==2.3.3").add_local_python_source("comfy_split"))
+
+
+def compact_planner_config(path, config):
+    # GGUF Radar reads 4 MiB. audio.cpp already loads these entries from tokenizer.json.
+    tokens = json.loads(path.with_name("tokenizer.json").read_bytes())["added_tokens"]
+    decoder = config.pop("added_tokens_decoder")
+    if len(tokens) != len(decoder) or decoder != {str(t.pop("id")): t for t in tokens}:
+        raise ValueError("Conflicting ACE-Step planner token definitions")
+    path.write_text(json.dumps(config, ensure_ascii=False))
 
 
 def unpack(header, folder, files):
@@ -55,8 +65,10 @@ def unpack(header, folder, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data[left:right])
         if path.suffix == ".json":
-            json.loads(path.read_bytes())
-        if path.name == "tokenizer_config.json":
+            config = json.loads(path.read_bytes())
+            if name == "acestep-5Hz-lm-1.7B/tokenizer_config.json":
+                compact_planner_config(path, config)
+        if path.name in ("tokenizer_config.json", "chat_template.jinja"):
             require_clean(path)
     if folder.name == "stable_audio":
         key = b"audiocpp.model_spec.json"
@@ -67,30 +79,158 @@ def unpack(header, folder, files):
         (folder / "model_spec.json").write_text(json.dumps(spec))
         return None
 
-    # ACE Music has three tensor maps after the sidecars, then the GGUF tensor directory.
+    # Both ACE packages have three tensor maps after the sidecars, then the GGUF tensor directory.
     # Drop only the three sidecar entries. Offsets are relative to the aligned tensor data.
     magic, version, tensors, fields = struct.unpack("<4sIQQ", header[:24])
-    if (magic, version, tensors, fields) != (b"GGUF", 3, 1400, 16):
-        raise ValueError("Unexpected ACE Music layout")
+    expected = 1815 if folder.name == "ace_step" else 1400
+    if (magic, version, tensors, fields) != (b"GGUF", 3, expected, 16):
+        raise ValueError("Unexpected ACE package layout")
     rest = stream.tell()
-    for _ in range(array("tensor_names", 8)):
-        string()
-    stream.read(array("tensor_ranks", 5) * 4)
-    stream.read(array("tensor_shapes", 11) * 8)
-    for _ in range(tensors):
-        string()
+    logical = [string() for _ in range(array("tensor_names", 8))]
+    count = array("tensor_ranks", 5)
+    ranks = struct.unpack(f"<{count}i", stream.read(count * 4))
+    count = array("tensor_shapes", 11)
+    shapes = iter(struct.unpack(f"<{count}q", stream.read(count * 8)))
+    layout = []
+    for name, rank in zip(logical, ranks, strict=True):
+        string()  # GGUF may shorten long names. Use the full logical names above.
         dims, = struct.unpack("<I", stream.read(4))
-        stream.read(8 * dims + 12)
+        stream.read(8 * dims)
+        kind, offset = struct.unpack("<IQ", stream.read(12))
+        layout.append((name, [next(shapes) for _ in range(rank)], kind, offset))
     end = stream.tell()
     if end >= len(header) or any(header[end:end + (-end % 32)]):
         raise ValueError("Invalid tensor alignment")
     head = header[:16] + struct.pack("<Q", fields - 3) + header[24:start] + header[rest:end]
-    return head + bytes(-len(head) % 32), end + (-end % 32)
+    return head + bytes(-len(head) % 32), end + (-end % 32), layout
+
+
+def vae_key(name):
+    """Map ACE-Step's named residual/stride blocks to ComfyUI's sequential layers."""
+    direction, *parts, param = name.split(".")
+    if parts[0] != "block":
+        layer = {"conv1": 0, "snake1": 6, "conv2": 7}[parts[0]]
+        return f"{direction}.layers.{layer}.{param}"
+    block = int(parts[1]) + 1
+    if parts[2].startswith("res_unit"):
+        unit = int(parts[2][-1]) - 1 + (2 if direction == "decoder" else 0)
+        sub = {"snake1": 0, "conv1": 1, "snake2": 2, "conv2": 3}[parts[3]]
+        layer = f"{unit}.layers.{sub}"
+    elif direction == "decoder":
+        layer = {"snake1": 0, "conv_t1": 1}[parts[2]]
+    else:
+        layer = {"snake1": 3, "conv1": 4}[parts[2]]
+    return f"{direction}.layers.{block}.layers.{layer}.{param}"
+
+
+def xl_plan(layout, sources):
+    """Validate all four BF16 inputs against the pinned logical tensor map before writing."""
+    plan = []
+    for name, shape, kind, offset in layout:
+        namespace, key = name.split("/", 1)
+        if namespace in ("lm_weights", "text_encoder_weights"):
+            key = "model." + key
+        elif namespace == "vae_weights":
+            key = vae_key(key)
+            # ComfyUI flattens Snake's [1, channels, 1] parameters without changing their order.
+            if key.endswith((".alpha", ".beta")):
+                shape = [shape[1]]
+        tensor = sources[namespace].pop(key, None)
+        if not tensor or tensor["dtype"] != "BF16" or tensor["shape"] != shape:
+            raise ValueError(f"Missing or incompatible ACE-Step XL tensor: {namespace}/{key}")
+        start, end = tensor["data_offsets"]
+        if start < 0 or end - start != math.prod(shape) * 2 or kind not in (0, 1, 8, 30):
+            raise ValueError(f"Invalid tensor layout: {name}")
+        plan.append((namespace, start, end - start, kind, offset))
+    if any(sources.values()):
+        raise ValueError("Unexpected extra ACE-Step XL tensors")
+    return plan
+
+
+def encode_bf16(data, kind):
+    """Encode a chunk in the format assigned by the Q8-DiT template."""
+    if kind == 30:  # BF16 planner, text encoder and VAE
+        return data
+    import numpy as np
+
+    x = (np.frombuffer(data, dtype="<u2").astype("<u4") << 16).view("<f4")
+    if not np.isfinite(x).all():
+        raise ValueError("Non-finite ACE-Step XL weights")
+    if kind == 0:
+        return x.tobytes()
+    with np.errstate(over="raise", invalid="raise"):
+        if kind == 1:
+            return x.astype("<f2").tobytes()
+        # GGML Q8_0: one FP16 scale followed by 32 signed bytes, ties away from zero.
+        blocks = x.reshape(-1, 32)
+        scale = np.max(np.abs(blocks), axis=1) / 127
+        inv = np.divide(1, scale, out=np.zeros_like(scale), where=scale != 0)
+        values = blocks * inv[:, None]
+        packed = np.empty(len(scale), dtype=[("d", "<f2"), ("q", "i1", 32)])
+        packed["d"] = scale
+        packed["q"] = np.copysign(np.floor(np.abs(values) + 0.5), values)
+        return packed.tobytes()
+
+
+def convert_xl(root, folder, files, inputs):
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        sources, readers = {}, {}
+        for namespace, rel in inputs.items():
+            path = require_existing_file(root, rel, "ACE-Step XL SafeTensors")
+            if path.suffix != ".safetensors":
+                raise ValueError("Expected SafeTensors")
+            require_clean(path)
+            stream = stack.enter_context(path.open("rb"))
+            size, = struct.unpack("<Q", stream.read(8))
+            if size > 16 * 1024**2:
+                raise ValueError("Oversized SafeTensors header")
+            tensors = json.loads(stream.read(size))
+            tensors.pop("__metadata__", None)
+            sources[namespace] = tensors
+            readers[namespace] = stream, stream.tell()
+
+        # The pinned range ends immediately after the first tensor (silence latent).
+        rev = "ac4d11eda6855ddedb16e42632e1a9376bfcfa81"
+        url = (f"https://huggingface.co/CaptainArni/audio.cpp-gguf/resolve/{rev}/"
+               f"ACE-Step1.5-GGUF/xl-turbo-q8dit/{files[0]}")
+        length = 65_534_592
+        with urlopen(Request(url, headers={"Range": f"bytes=0-{length - 1}"}), timeout=90) as response:
+            if response.status != 206:
+                raise ValueError("Server did not honor byte range")
+            header = response.read(length)
+        if hashlib.sha256(header).hexdigest() != "97d9d0b06208736761665c1798f66854b7eb2233dfb234f01fa66d7122cb1dca":
+            raise ValueError("Unexpected ACE-Step XL metadata")
+        head, data_start, layout = unpack(header, folder, files[1:])
+        if layout[0] != ("dit_xl_turbo_silence_latent/silence_latent", [1, 64, 15000], 30, 0):
+            raise ValueError("Missing ACE-Step XL silence latent")
+        plan = xl_plan(layout[1:], sources)
+        final = folder / files[0]
+        with final.open("xb") as output:
+            output.write(head)
+            output.write(header[data_start:])
+            for namespace, start, remaining, kind, offset in plan:
+                output.write(bytes(-output.tell() % 32))
+                if output.tell() != len(head) + offset:
+                    raise ValueError("Unexpected GGUF tensor offset")
+                stream, base = readers[namespace]
+                stream.seek(base + start)
+                while remaining:
+                    chunk = stream.read(min(remaining, 4 * 1024**2))
+                    if not chunk:
+                        raise ValueError("Truncated ACE-Step XL tensor")
+                    output.write(encode_bf16(chunk, kind))
+                    remaining -= len(chunk)
+        if final.stat().st_size != len(head) + 10_710_565_056 - data_start:
+            raise ValueError("Truncated ACE-Step XL package")
+        require_clean(final)
+        (folder / "source.json").write_text(json.dumps({"template_revision": rev, "sources": inputs}))
 
 
 @app.function(image=image, volumes={"/models": volume}, cpu=1, memory=2048, timeout=600,
               retries=0, max_containers=1, scaledown_window=2)
-def install(model, checkpoint="", encoder=""):
+def install(model, checkpoint="", encoder="", planner="", vae=""):
     from huggingface_hub import hf_hub_download
 
     root = Path("/models").resolve()
@@ -106,7 +246,10 @@ def install(model, checkpoint="", encoder=""):
         folder = Path(tmp) / model
         folder.mkdir()
         files = music.DIRECTORY_FILES[model]
-        if model == "stable_audio":
+        if model == "ace_step":
+            convert_xl(root, folder, files, {"dit_xl_turbo_weights": checkpoint, "text_encoder_weights": encoder,
+                                             "lm_weights": planner, "vae_weights": vae})
+        elif model == "stable_audio":
             # The original tensors stay in place. Only fetch the configuration/tokenizer prefix.
             for rel, filename in ((checkpoint, files[2]), (encoder, files[3])):
                 target = require_existing_file(root, rel, "SafeTensors")
@@ -136,7 +279,7 @@ def install(model, checkpoint="", encoder=""):
             record = provenance.verify_file(src, meta, digest)
             final = folder / files[0]
             with src.open("rb") as original, final.open("xb") as output:
-                head, offset = unpack(original.read(50_000_000), folder, (
+                head, offset, _ = unpack(original.read(50_000_000), folder, (
                     *files[1:], "LICENSE", "LICENSE-py3langid", "dit/tokenizer/merges.txt", "dit/tokenizer/vocab.json"))
                 original.seek(offset)
                 output.write(head)
@@ -154,5 +297,5 @@ def install(model, checkpoint="", encoder=""):
 
 
 @app.local_entrypoint()
-def main(model: str, checkpoint: str = "", encoder: str = ""):
-    print(install.remote(model, checkpoint, encoder))
+def main(model: str, checkpoint: str = "", encoder: str = "", planner: str = "", vae: str = ""):
+    print(install.remote(model, checkpoint, encoder, planner, vae))

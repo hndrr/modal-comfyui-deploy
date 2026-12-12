@@ -34,7 +34,7 @@
   reload.onclick = () => location.reload();
   async function check() {
     try {
-      const response = await fetch('/split/startup', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+      const response = await fetch('/split/startup?comfy=1', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error('Connection unavailable');
       const state = await response.json();
       if (state.ready) { location.reload(); return; }

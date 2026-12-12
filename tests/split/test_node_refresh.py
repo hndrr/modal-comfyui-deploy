@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -6,9 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from comfy_split import gpu, node_packs
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from comfy_split import gpu, music, node_packs, storage
 from comfy_split.config import NODE_PACKS, Settings
 from comfy_split.gateway import Controller
+from comfy_split.startup import StartupGate
 from comfy_split.state import Journal, write_json
 from tests.split.support import volume_mocks
 
@@ -44,6 +49,44 @@ class ManagedStartupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.control.journal.path.read_text())["environment"], "env-new")
         self.control.candidate.start.assert_awaited_once_with("env-new", cpu=True)
         self.assertEqual(self.worker.mock_calls, [])
+
+    async def test_music_is_accepted_during_node_validation_and_defers_activation(self):
+        validating, release = asyncio.Event(), asyncio.Event()
+
+        async def validate(version, *, cpu):
+            validating.set()
+            await release.wait()
+
+        self.control.candidate.start.side_effect = validate
+        self.control.cpu.start = AsyncMock()
+        self.control.dispatch = AsyncMock()
+        self.volumes.update(volume_mocks("models"))
+        root = Path(self.directory.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root)))
+        self.enterContext(patch("comfy_split.gateway.initialize_environment"))
+        (root / "audio.cpp").mkdir()
+        (root / "audio.cpp" / music.PACKAGES["ace_music"]).write_bytes(b"fixture")
+        gate = StartupGate(self.control)
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", gate.handle)
+        app.on_startup.append(gate.start)
+        app.on_cleanup.append(gate.close)
+        async with TestClient(TestServer(app)) as client:
+            await gate.finished.wait()
+            await client.get("/split/startup?comfy=1")
+            await asyncio.wait_for(validating.wait(), 2)
+            headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",
+                       "Idempotency-Key": "remote-mcp:music-during-refresh"}
+            response = await asyncio.wait_for(client.post("/_remote_mcp/music", headers=headers,
+                                                          json={"prompt": "piano"}), 2)
+            self.assertEqual(response.status, 200, await response.text())
+            key = (await response.json())["prompt_id"]
+            self.assertEqual(self.control.journal.data["jobs"][key]["environment"], "base")
+            release.set()
+            await gate.comfy_task
+            self.assertEqual(self.control.journal.data["environment"], "base")
+            self.assertNotIn(node_packs.REFRESH_KEY, self.control.journal.data)
+            self.control.cpu.start.assert_awaited_once_with("base", cpu=True)
 
     async def test_disabled_busy_and_editing_startups_do_not_fetch(self):
         with patch.dict(os.environ, Settings().environment()):

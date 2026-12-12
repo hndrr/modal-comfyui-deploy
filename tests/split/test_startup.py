@@ -24,7 +24,8 @@ class StartupGateTests(unittest.IsolatedAsyncioTestCase):
 
         self.controller = SimpleNamespace(start=AsyncMock(side_effect=initialize),
             pin_cpu=AsyncMock(), reconcile_cpu_scaling=AsyncMock(), close=AsyncMock(),
-            startup_phase="updating_nodes", starting=False,
+            startup_phase="updating_nodes", starting=False, snapshot_status=None,
+            journal=SimpleNamespace(data={"mode": "split"}), start_comfy=AsyncMock(),
             handle=AsyncMock(side_effect=lambda request: web.json_response({"comfy": True})))
         self.gate = StartupGate(self.controller, request_wait=0.02)
         app = web.Application()
@@ -56,9 +57,50 @@ class StartupGateTests(unittest.IsolatedAsyncioTestCase):
         await self.gate.finished.wait()
         self.assertFalse(self.controller.starting)
         self.assertTrue((await (await self.client.get("/api/split/startup")).json())["ready"])
-        self.assertEqual(await (await self.client.get("/")).json(), {"comfy": True})
         self.controller.start.assert_awaited_once()
         self.controller.reconcile_cpu_scaling.assert_awaited_once()
+        self.assertIn("ComfyUIを準備しています", await (await self.client.get("/")).text())
+        await self.gate.comfy_task
+        self.assertEqual(await (await self.client.get("/")).json(), {"comfy": True})
+        self.controller.start_comfy.assert_awaited_once()
+
+    async def test_dedicated_jobs_do_not_wait_for_comfy_or_its_recovery(self):
+        self.release.set()
+        await self.gate.finished.wait()
+        for route in ("music", "h3", "upscale_video", "studio", "progress", "cancel", "media"):
+            response = await self.client.post("/_remote_mcp/" + route)
+            self.assertEqual(response.status, 200)
+        self.assertEqual((await self.client.get("/split/status")).status, 200)
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split"}
+        response = await self.client.post("/_remote_mcp/operations", headers=headers,
+                                          json={"name": "read_split_dashboard_jobs", "arguments": {}})
+        self.assertEqual(response.status, 200)
+        self.controller.start_comfy.assert_not_awaited()
+        release = asyncio.Event()
+        async def fail():
+            await release.wait()
+            raise RuntimeError("unavailable")
+        self.controller.start_comfy.side_effect = fail
+        self.assertFalse((await (await self.client.get("/split/startup?comfy=1")).json())["ready"])
+        self.assertEqual((await self.client.get("/object_info")).status, 503)
+        self.assertEqual((await self.client.post("/_remote_mcp/music")).status, 200)
+        clock = self.enterContext(patch("comfy_split.startup.time"))
+        clock.monotonic.return_value = self.gate.comfy_started + 60
+        with self.assertLogs("comfy_split.startup", level="ERROR"):
+            release.set()
+            await self.gate.comfy_task
+        self.assertTrue((await (await self.client.get("/split/startup?comfy=1")).json())["failed"])
+        self.assertEqual((await self.client.get("/object_info")).status, 503)
+        clock.monotonic.return_value += 2
+        self.assertTrue((await (await self.client.get("/split/startup")).json())["ready"])
+        self.assertEqual((await self.client.post("/_remote_mcp/h3")).status, 200)
+        self.controller.start_comfy.assert_awaited_once()
+
+        self.controller.start_comfy.side_effect = None
+        responses = await asyncio.gather(self.client.get("/object_info"), self.client.get("/object_info"))
+        self.assertEqual([r.status for r in responses], [200, 200])
+        self.assertTrue((await (await self.client.get("/split/startup?comfy=1")).json())["ready"])
+        self.assertEqual(self.controller.start_comfy.await_count, 2)
 
     async def test_api_waits_for_short_start_and_disconnect_does_not_cancel_startup(self):
         self.gate.request_wait = 10
@@ -123,6 +165,9 @@ class StartupLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.controller.dispatch = AsyncMock()
         with patch("comfy_split.gateway.initialize_environment"):
             await self.controller.start(None)
+            self.controller.cpu.start.assert_not_awaited()
+            self.controller.refresh_node_packs.assert_not_awaited()
+            await self.controller.start_comfy()
         self.controller.cpu.start.assert_awaited_once_with("base", cpu=True)
         self.controller.cleanup_storage.assert_not_awaited()
         self.assertGreater(self.controller.cleanup_due, 0)

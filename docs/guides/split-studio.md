@@ -53,16 +53,23 @@ Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要がありま
 
 #### 外部設定と既存の重みを使う場合
 
-単一 GGUF の代わりに、ACE Music は設定を分離した GGUF、Stable Audio 3 Medium は既存の SafeTensors を利用できます。単一 GGUF があればそちらを優先します。手動で配置する場合の必要ファイルは `comfy_split/music.py` の `DIRECTORY_FILES` を参照してください。
+ACE Music と ACE-Step XL は設定を分離した GGUF、Stable Audio 3 Medium は既存の SafeTensors を利用できます。単一 GGUF があればそちらを優先します。手動で配置する場合の必要ファイルは `comfy_split/music.py` の `DIRECTORY_FILES` を参照してください。
 
 配置用のコマンドは選んだモデルだけを処理します。事前に対象の Modal プロファイル、配布元の利用条件、保存容量を確認してください。GPU は使いません。準備用の CPU とモデル Volume の料金が発生する場合があります。
 
 ```sh
 scripts/modal.sh run -m scripts.prepare_music --model ace_music
+scripts/modal.sh run -m scripts.prepare_music --model ace_step \
+  --checkpoint '<XL Turbo DiT の相対パス>' \
+  --encoder '<Qwen3 Embedding 0.6B の相対パス>' \
+  --planner '<5Hz LM 1.7B の相対パス>' \
+  --vae '<ACE-Step 1.5 VAE の相対パス>'
 scripts/modal.sh run -m scripts.prepare_music --model stable_audio \
   --checkpoint '<モデルVolume内のMediumチェックポイント相対パス>' \
   --encoder '<同じVolume内のT5Gemmaエンコーダー相対パス>'
 ```
+
+ACE-Step XL は ComfyUI 向けの BF16 SafeTensors 4点を読み取り、audio.cpp の Q8 DiT 形式に変換します。変換には [XL Turbo の配布パッケージ](https://huggingface.co/CaptainArni/audio.cpp-gguf/tree/ac4d11eda6855ddedb16e42632e1a9376bfcfa81/ACE-Step1.5-GGUF/xl-turbo-q8dit) の設定・テンソル配置・無音データだけを取得します。DiT の対象行列は Q8_0、言語モデル・テキストエンコーダー・VAE は BF16 です。元の重みは変更せず、検査に合格したファイル一式を `audio.cpp/ace_step/` に保存します。別途約 10 GiB の空き容量が必要です。既存のパッケージは上書きしません。
 
 - ACE Music は配布元のリビジョンと SHA-256 を確認し、GGUF に埋め込まれた設定・トークナイザーを外に出します。テンソル本体は再量子化しません。分離後の GGUF とテンプレートの検査に合格した場合のみ配置します。
 - Stable Audio は指定した2つの重みを検査し、同じ Volume 内の相対リンクで参照します。配布元からハッシュを固定した先頭部分だけを取得し、設定とトークナイザーを展開します。元の重みは移動・削除しないでください。

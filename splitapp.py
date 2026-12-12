@@ -170,8 +170,11 @@ image = image.run_commands(
 
 app = modal.App(APP_NAME)
 
-# Only this image preloads CPU ComfyUI during module import, before Modal's
-# snapshot point. Keep the existing function identity, proxy auth and URL.
+# Preloading ComfyUI blocks every route during snapshot creation. Keep it opt-in
+# for deployments dedicated to the ComfyUI editor.
+cpu_snapshot_enabled = os.environ.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1"
+
+
 def remote_mcp_image(base):
     archive = "node-v24.24.0-linux-x64.tar.xz"
     cpu = base.run_commands(
@@ -198,7 +201,9 @@ media_delivery_secret = os.environ.get("SPLIT_MEDIA_DELIVERY_SECRET", "").strip(
 media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, required_keys=["MEDIA_DELIVERY"])]
                           if media_delivery_secret else [])
 
-cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({"SPLIT_CPU_MEMORY_SNAPSHOT": "1", "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
+cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
+    "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
+    "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
     **billing_config,
     "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret,
     "SPLIT_COMFY_BILLING_ENABLED": "1" if billing_secret else "0",
@@ -206,7 +211,7 @@ cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({"SPLIT_CPU_M
     "SPLIT_IMAGE_NODE_NAMES": ",".join(repo.split("/")[-1] for repo in NODE_REVISIONS)})
 image = image.env({DEPLOYMENT_ENV: DEPLOYMENT_ID, "SPLIT_SESSION_GPU": session_gpu, **billing_config,
                    "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret})
-if not modal.is_local() and os.environ.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1":
+if not modal.is_local() and cpu_snapshot_enabled:
     from comfy_split.cpu_snapshot import prepare
 
     prepare()
@@ -369,7 +374,7 @@ relayvsr_worker = app.function(
     scaledown_window=30,
     cpu=2,
     memory=8192,
-    enable_memory_snapshot=True,
+    enable_memory_snapshot=cpu_snapshot_enabled,
     startup_timeout=600,
     secrets=[*provider_secrets, *github_secrets, *media_delivery_secrets],
     timeout=86400,
@@ -381,13 +386,17 @@ def ui():
     import secrets
     from modal._runtime.asgi import wait_for_web_server
 
-    from comfy_split.cpu_snapshot import resume
     from comfy_split.modal_proxy import web_server_proxy
     from comfy_split.gateway_access import ENV
 
     gateway_token = secrets.token_urlsafe(32)
     os.environ[ENV] = gateway_token
-    gateway = resume()
+    if cpu_snapshot_enabled:
+        from comfy_split.cpu_snapshot import resume
+        gateway = resume()
+    else:
+        import subprocess
+        gateway = subprocess.Popen([sys.executable, "-m", "comfy_split.gateway"], start_new_session=True)
 
     def monitor():
         time.sleep(10)

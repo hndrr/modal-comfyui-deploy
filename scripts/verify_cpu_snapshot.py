@@ -41,7 +41,7 @@ async def main(output, boots, expected_prompt=None, until_restored=False):
                     response.raise_for_status()
                     return await response.json()
             while True:
-                status = await get("/split/startup")
+                status = await get("/split/startup?comfy=1")
                 if status["failed"]:
                     raise RuntimeError(status)
                 if status["ready"]:
@@ -64,7 +64,10 @@ async def main(output, boots, expected_prompt=None, until_restored=False):
                 history = await get("/history/" + expected_prompt)
                 assert history[expected_prompt]["status"]["completed"], history
         snapshot = status["snapshot"]
-        restored = any(old["status"]["snapshot"]["initialization_id"] == snapshot["initialization_id"]
+        if until_restored and not snapshot:
+            raise RuntimeError("Snapshot verification requires SPLIT_CPU_MEMORY_SNAPSHOT=1 at deployment")
+        restored = bool(snapshot) and any(old["status"].get("snapshot")
+                       and old["status"]["snapshot"]["initialization_id"] == snapshot["initialization_id"]
                        and old["status"]["snapshot"]["container_id"] != snapshot["container_id"]
                        and old["status"]["snapshot"]["restoration_id"] != snapshot["restoration_id"]
                        for old in results)

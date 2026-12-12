@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 async def idle(client):
     async with asyncio.timeout(300):
         while True:
-            async with client.get("/split/startup", raise_for_status=False) as response:
+            async with client.get("/split/startup?comfy=1", raise_for_status=False) as response:
                 if response.status == 503:
                     await asyncio.sleep(1)
                     continue
