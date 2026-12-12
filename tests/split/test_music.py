@@ -1,4 +1,5 @@
 import asyncio
+import json
 import struct
 from pathlib import Path
 import sys
@@ -76,6 +77,16 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             (directory / files[-1]).unlink()
             with self.assertRaisesRegex(ValueError, "not found"):
                 music.package(model, self.root)
+
+    def test_xl_planner_config_only_drops_identical_tokens(self):
+        path = self.root / "tokenizer_config.json"
+        (self.root / "tokenizer.json").write_text('{"added_tokens":[{"id":7,"content":"music"}]}')
+        config = {"pad_token": "pad", "added_tokens_decoder": {"7": {"content": "music"}}}
+        prepare_music.compact_planner_config(path, config.copy())
+        self.assertEqual(json.loads(path.read_text()), {"pad_token": "pad"})
+        config["added_tokens_decoder"]["7"]["content"] = "other"
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            prepare_music.compact_planner_config(path, config)
 
     def test_xl_conversion_checks_logical_names_shapes_and_precision(self):
         layout = [("lm_weights/norm.weight", [2], 30, 0),

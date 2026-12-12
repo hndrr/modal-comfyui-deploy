@@ -23,6 +23,15 @@ image = (scanner_image(modal.Image.debian_slim(python_version="3.12"))
          .pip_install("huggingface_hub==0.35.1", "numpy==2.3.3").add_local_python_source("comfy_split"))
 
 
+def compact_planner_config(path, config):
+    # GGUF Radar reads 4 MiB. audio.cpp already loads these entries from tokenizer.json.
+    tokens = json.loads(path.with_name("tokenizer.json").read_bytes())["added_tokens"]
+    decoder = config.pop("added_tokens_decoder")
+    if len(tokens) != len(decoder) or decoder != {str(t.pop("id")): t for t in tokens}:
+        raise ValueError("Conflicting ACE-Step planner token definitions")
+    path.write_text(json.dumps(config, ensure_ascii=False))
+
+
 def unpack(header, folder, files):
     """Only called after checking the pinned digest. Never extract arbitrary archive paths."""
     start = header.index(b"audiocpp.embedded_files.names") - 8
@@ -56,7 +65,9 @@ def unpack(header, folder, files):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data[left:right])
         if path.suffix == ".json":
-            json.loads(path.read_bytes())
+            config = json.loads(path.read_bytes())
+            if name == "acestep-5Hz-lm-1.7B/tokenizer_config.json":
+                compact_planner_config(path, config)
         if path.name in ("tokenizer_config.json", "chat_template.jinja"):
             require_clean(path)
     if folder.name == "stable_audio":
