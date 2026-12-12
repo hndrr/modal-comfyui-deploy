@@ -4,6 +4,7 @@ export const API="/studio/api/v1/";
 const PART=8*1024**2;
 
 export function mediaUrl(source:Source){
+  if(source.media)return API+"media/"+source.media+"/content";
   return API+(source.file?"sources?filename="+encodeURIComponent(source.file):"library/"+source.job+"/"+source.index);
 }
 export function clock(seconds:number){
@@ -18,7 +19,9 @@ export function save(blob:Blob,name:string){
 // split CPU starts is retried a few times before the error reaches the form.
 export async function request<T>(path:string,init:RequestInit={}):Promise<T>{
   let r=await fetch(API+path,{...init,headers:typeof init.body==="string"?{"Content-Type":"application/json"}:init.headers});
-  for(let retry=0;r.status===503&&retry<10;retry++){
+  // Progress polling owns its retry budget and pauses when the tab is hidden.
+  const retries=path.startsWith("jobs?")?0:10;
+  for(let retry=0;r.status===503&&retry<retries;retry++){
     await new Promise(done=>setTimeout(done,1000*Number(r.headers.get("Retry-After")||2)));
     r=await fetch(API+path,{...init,headers:typeof init.body==="string"?{"Content-Type":"application/json"}:init.headers});
   }

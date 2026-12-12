@@ -6,7 +6,7 @@ import {PHASE_LABEL,STATUS_LABEL,determinate,duration,tone,type Job} from "../da
 import "../dashboard/dashboard.css";
 import "./studio.css";
 
-import {api,request,mediaUrl} from "./api";
+import {API,api,request,mediaUrl} from "./api";
 import type {Source} from "../src/studio-project";
 import {MusicForm,Credit,type MusicArgs} from "./music-form";
 import {Takes,type Take} from "./takes";
@@ -15,99 +15,58 @@ import {Icon,Tool,Empty} from "./ui";
 const pages=["Create","Music","Editor","Library","Tools"] as const;
 type Page=typeof pages[number];
 const STORE="split-studio-jobs";
-type Row={waveform?:Take["waveform"];prompt_id:string;tool:string;created:number;arguments:MusicArgs|H3Draft|{model:string};outputs:Output[];gpu?:string;seconds?:number};
+type Row={waveform?:Take["waveform"];prompt_id:string;tool:string;created:number;arguments?:MusicArgs|H3Draft|{model:string};outputs:Output[];gpu?:string;seconds?:number};
 type Listing={items:Row[];next_offset:number|null};
 type Project={id:string;name:string;updated:number};
+type Copy={media_id:string;filename:string;kind:Source["kind"];created:number;prompt_id:string|null;output_index:number|null;thumbnail:0|1};
+type MediaPage={enabled:boolean;items:Copy[];next_offset:number|null};
 function source(t:Tracked,o:Output):Source{
-  return {id:t.prompt_id+"-"+o.index,name:o.filename,kind:o.kind,job:t.prompt_id,index:o.index};
+  return {id:t.prompt_id+"-"+o.index,name:o.filename,kind:o.kind,media:o.media,
+    ...(o.unlinked?{}:{job:t.prompt_id,index:o.index})};
 }
 const TERMINAL=new Set(["completed","failed","cancelled","not_found"]);
-type Output={index:number;filename:string;kind:Source["kind"];url:string};
-type Tracked={prompt_id:string;tool:string;created:number;prompt?:string;row?:Row};
+type Output={index:number;filename:string;kind:Source["kind"];url:string;media?:string;thumbnail?:boolean;unlinked?:boolean};
+type Tracked={prompt_id:string;tool:string;created:number;prompt?:string;row?:Row;args?:Row['arguments'];status?:Job['status']};
 
 // The jobs API reads at most 64 IDs, so the list keeps the newest 64.
 const MAX_TRACKED=64;
 function load():Tracked[]{try{const v=JSON.parse(localStorage.getItem(STORE)??"[]");return Array.isArray(v)?v.slice(0,MAX_TRACKED):[]}catch{return []}}
 
-// A completed job's outputs never change: cards and the detail view share one read per job,
-// while thumbnails load one at a time so a long library does not burst the split CPU.
-const outputReads=new Map<string,Promise<Output[]|null>>();
-let readQueue:Promise<unknown>=Promise.resolve();
-function readOutputs(id:string){
-  let read=outputReads.get(id);
-  if(!read){
-    read=request<{outputs?:Output[]|null;outputs_error?:string}>(`jobs/${id}`)
-      .then(v=>{if(v.outputs_error)throw Error(v.outputs_error);return v.outputs??null});
-    outputReads.set(id,read);read.catch(()=>outputReads.delete(id));
-  }
-  return read;
-}
-function useOutputs(id:string|undefined,immediate=false){
-  const [state,setState]=useState<{items?:Output[]|null;error?:string}>({}),[attempt,setAttempt]=useState(0);
-  useEffect(()=>{
-    if(!id)return;let live=true;setState({});
-    const read=immediate?readOutputs(id):readQueue.then(()=>readOutputs(id));
-    if(!immediate)readQueue=read.catch(()=>{});
-    read.then(items=>{if(live)setState({items})},(e:Error)=>{if(live)setState({error:e.message})});
-    return()=>{live=false};
-  },[id,attempt,immediate]);
-  return {...state,retry:()=>setAttempt(n=>n+1)};
-}
-
-const toolLabel=(tool:string)=>tool==="generate_h3"?"H3":tool==="generate_music"?"Music":"アップスケール";
+// Media copies are the only files the gallery may load automatically.
+const toolLabel=(tool:string)=>tool==="generate_h3"?"H3":tool==="generate_music"?"Music":tool==="upscale_video"?"アップスケール":"Split";
 const when=(ms:number)=>new Date(ms).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
-const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.status]??j.status:PHASE_LABEL[j.phase]??j.phase:"確認中";
-
-function Preview({media}:{media:Output}){
-  const [ready,show]=useState(false),release=useRef<()=>void>(()=>{});
-  useEffect(()=>{
-    let live=true;
-    readQueue=readQueue.then(()=>{
-      if(!live)return;
-      return new Promise<void>(resolve=>{
-        // Mobile browsers may ignore preload. Don't stall all later thumbnails.
-        const timer=setTimeout(resolve,10000);
-        release.current=()=>{clearTimeout(timer);resolve()};
-        show(true);
-      });
-    });
-    return ()=>{live=false;release.current()};
-  },[]);
-  if(!ready)return null;
-  const done=()=>release.current();
-  return media.kind==="video"
-    ?<video src={media.url} muted loop playsInline preload="metadata" onLoadedMetadata={done} onError={done}/>
-    :<img src={media.url} alt="" onLoad={done} onError={done}/>;
-}
+const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.status]??j.status:PHASE_LABEL[j.phase]??j.phase:"端末の履歴";
 
 function Thumb({t,j}:{t:Tracked;j?:Job}){
-  const frame=useRef<HTMLSpanElement>(null),[seen,setSeen]=useState(false);
-  const done=j?.status==="completed";
-  useEffect(()=>{
-    if(!done||seen||!frame.current)return;
-    const observer=new IntersectionObserver(([entry])=>{
-      if(entry.isIntersecting){setSeen(true);observer.disconnect()}
-    });
-    observer.observe(frame.current);
-    return ()=>observer.disconnect();
-  },[done,seen]);
-  const {items:loaded,error}=useOutputs(done&&seen&&!t.row?t.prompt_id:undefined);
-  const items=t.row?.outputs??loaded;
-  const media=items?.find(o=>o.kind==="video"||o.kind==="image");
-  const progress=j&&determinate(j);
+  const media=t.row?.outputs[0],progress=j&&determinate(j);
   let content;
-  if(items?.[0]?.kind==="audio")content=<span className="audio-tile"><Icon name="Music" size={48}/></span>;
-  else if(media)content=seen&&<Preview key={media.url} media={media}/>;
-  else if(j&&TERMINAL.has(j.status)&&(!done||error||items!==undefined))
-    content=<div className="s-thumb-note" data-tone={tone(j)}>{done?error?"出力を読み込めません":"プレビューなし":stateLabel(j)}</div>;
-  else content=<div className="s-pending"><span>{done?"読み込み中…":stateLabel(j)}</span>
+  if(media?.kind==="audio")content=<span className="audio-tile"><Icon name="Music" size={48}/></span>;
+  else if(media?.media&&(media.thumbnail||media.kind==="image"))
+    content=<img loading="lazy" alt="" src={media.thumbnail?API+"media/"+media.media+"/thumbnail":media.url}/>;
+  else if(media?.media)content=<video src={media.url} muted loop playsInline preload="metadata"/>;
+  else if(!j||TERMINAL.has(j.status))
+    content=<div className="s-thumb-note" data-tone={j?tone(j):undefined}>{media?"Modal に保存済み":stateLabel(j)}</div>;
+  else content=<div className="s-pending"><span>{stateLabel(j)}</span>
     {progress&&<span className="s-bar" aria-hidden><span style={{width:`${progress.value/progress.max*100}%`}}/></span>}</div>;
-  return <span className="s-thumb" ref={frame}>{content}</span>;
+  return <span className="s-thumb">{content}</span>;
 }
 
-function Detail({t,j,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onEdit:(s:Source)=>void;onReuse:()=>void;t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancelled:()=>void;onRemove:()=>void}){
-  const done=j?.status==="completed",{items:loaded,error,retry}=useOutputs(done&&!t.row?t.prompt_id:undefined,true),progress=j&&determinate(j);
-  const items=t.row?.outputs??loaded;
+function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onEdit:(s:Source)=>void;onReuse:()=>void;t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancelled:()=>void;onRemove:()=>void}){
+  const [checked,check]=useState<Job&{outputs?:Output[]}>(),[reading,read]=useState(false),[error,failed]=useState("");
+  const j=checked??snapshot,progress=j&&determinate(j);
+  const items=t.row?.outputs??checked?.outputs;
+  const [allowOriginal,allow]=useState(false);
+  async function loadOriginal(){
+    read(true);failed("");
+    try{
+      if(!t.row){
+        const job=await request<Job&{outputs?:Output[];outputs_error?:string}>("jobs/"+encodeURIComponent(t.prompt_id));
+        if(job.outputs_error)throw Error(job.outputs_error);
+        check(job);
+      }
+      allow(true);
+    }catch(e){failed((e as Error).message)}finally{read(false)}
+  }
   const [cancelState,setCancelState]=useState<"idle"|"sending"|"accepted">("idle"),[cancelError,setCancelError]=useState("");
   const cancelRequested=cancelState==="accepted"||j?.cancel_requested;
   async function cancel(){
@@ -121,21 +80,22 @@ function Detail({t,j,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onE
   }
   return <div className="s-detail">
     <div className="s-detail-media">
-      {!done?<div className="s-pending"><span>{stateLabel(j)}</span></div>
-        :error?<p className="s-detail-note">{error} <Button className="s-button" onPress={retry}>再読み込み</Button></p>
-        :items===undefined?<p className="s-detail-note">出力を確認中…</p>
+      {(!j||j.status==="completed"&&!items?.[0]?.media&&!allowOriginal)?
+        <div className="s-detail-note"><Button className="s-button" isDisabled={reading} onPress={()=>void loadOriginal()}>
+          {reading?"読み込み中…":"Modalから読み込む（CPU起動）"}</Button>{error&&<p role="alert">{error}</p>}</div>
+        :j.status!=="completed"?<div className="s-thumb-note"><span>{stateLabel(j)}</span></div>
         :!items?.length?<p className="s-detail-note">表示できる出力はありません。</p>
         :items.map(o=><figure key={o.index}>
           {o.kind==="video"?<video src={o.url} controls autoPlay={o===items[0]} loop playsInline preload="metadata"/>:o.kind==="image"?<img src={o.url} alt={o.filename}/>:o.kind==="audio"?<audio src={o.url} controls/>:null}
           <figcaption><a href={o.url} target="_blank" rel="noopener" download={o.filename}>{o.filename}</a>
             {t.row&&<Button className="s-button" onPress={()=>onEdit(source(t,o))}>Editorで開く</Button>}
-            {o.kind==="video"&&<Button className="s-button" onPress={()=>onUpscale({source_prompt_id:t.prompt_id,output_index:o.index})}>2倍に拡大</Button>}</figcaption>
+            {o.kind==="video"&&!o.unlinked&&<Button className="s-button" onPress={()=>onUpscale({source_prompt_id:t.prompt_id,output_index:o.index})}>2倍に拡大</Button>}</figcaption>
         </figure>)}
     </div>
     <div className="s-detail-info">
       <div className="s-detail-head"><Heading slot="title">{toolLabel(t.tool)}</Heading>
         <Button className="s-close" aria-label="閉じる" onPress={onClose}>×</Button></div>
-      <span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"確認中"}</span>
+      <span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"端末の履歴"}</span>
       {progress&&<ProgressBar className="s-progress" value={progress.value} maxValue={progress.max} aria-label="動画生成の進捗">
         {({valueText,percentage})=><><span>{progress.percent?`動画生成 ${valueText}`:`${progress.value} / ${progress.max}`}</span><span className="s-bar"><span style={{width:`${percentage}%`}}/></span></>}
       </ProgressBar>}
@@ -144,12 +104,12 @@ function Detail({t,j,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onE
       <dl className="s-facts">
         {j&&!TERMINAL.has(j.status)&&<><dt>段階</dt><dd>{PHASE_LABEL[j.phase]??j.phase}</dd></>}
         <dt>GPU</dt><dd>{j?.gpu??"—"}</dd><dt>経過</dt><dd>{duration(j?.elapsed_seconds)}</dd>
-        <dt>投入</dt><dd>{when(t.created)}</dd><dt>prompt_id</dt><dd><code>{t.prompt_id}</code></dd>
+        <dt>投入</dt><dd>{when(t.created)}</dd><dt>{items?.[0]?.unlinked?"media_id":"prompt_id"}</dt><dd><code>{t.prompt_id}</code></dd>
       </dl>
       <div className="s-actions">
         {j&&!TERMINAL.has(j.status)&&<Button className="s-button s-danger" isDisabled={cancelState==="sending"||cancelRequested} onPress={()=>void cancel()}>
           {cancelRequested?"中止を依頼しました":cancelState==="sending"?"中止を依頼中…":"中止"}</Button>}
-        {t.row&&t.tool!=="upscale_video"&&<Button className="s-button" onPress={onReuse}>設定を再利用</Button>}
+        {t.args&&t.tool!=="upscale_video"&&<Button className="s-button" onPress={onReuse}>設定を再利用</Button>}
         {t.tool==="generate_music"&&<Credit/>}
         {!t.row&&<Button className="s-button" onPress={onRemove}>一覧から外す</Button>}
       </div>
@@ -163,6 +123,11 @@ function Studio(){
   const [page,show]=useState<Page>("Create"),[menu,toggle]=useState(false),[settings,configure]=useState(false);
   const [kind,filter]=useState(""),[query,search]=useState(""),[compact,density]=useState(false);
   const [listed,list]=useState<Row[]>([]),[offset,next]=useState<number|null>(null),[more,append]=useState(0);
+  const [enabled,enable]=useState<boolean>(),[archive,saveArchive]=useState<Row[]>([]),[archiveNext,moreArchive]=useState<number|null>(null);
+  const [syncing,sync]=useState(false),[syncError,syncFailed]=useState("");
+  const [pending,watch]=useState<string[]>([]),[pollPaused,pausePoll]=useState(false);
+  // Media copies arrive after job completion. Never restore this wait from browser history.
+  const copyUntil=useRef(new Map<string,number>());
   const [projects,setProjects]=useState<Project[]>([]),[problem,report]=useState(""),[loading,wait]=useState(false);
   const [h3,draft]=useState<H3Draft|{sound:string}>(),[song,compose]=useState<MusicArgs>(),[edits,setEdits]=useState<EditRequest[]>([]);
   const [mobileForm,write]=useState(true),finder=useRef<HTMLInputElement>(null);
@@ -173,28 +138,50 @@ function Studio(){
     try{localStorage.setItem(STORE,JSON.stringify(tracked));setStorageFailed(false)}
     catch{setStorageFailed(true)}
   },[tracked]);
-  const ids=tracked.map(t=>t.prompt_id).join(",");
+  // Never restart polling for IDs restored from localStorage or on a gallery refresh.
+  const ids=pending.join(",");
   useEffect(()=>{
+    if(!ids||pollPaused)return;
     // Each poll takes a ticket; a newer poll (tab shown again) makes older replies stale.
-    let active=true,epoch=0;
+    let active=true,epoch=0,failures=0;
     async function poll(){
       clearTimeout(timer.current);const run=++epoch;if(!active||document.hidden||!ids)return;
       try{
         const data=await request<{jobs?:Job[];status?:string}>(`jobs?ids=${ids}`);
         if(!active||run!==epoch)return;
-        if(data.status==="starting"){setStatus("CPU起動中…");timer.current=setTimeout(poll,2000);return}
-        const rows=new Map((data.jobs??[]).map(j=>[j.prompt_id,j]));
-        setJobs(rows);setStatus("");
-        if([...rows.values()].some(j=>!TERMINAL.has(j.status)))timer.current=setTimeout(poll,5000);
-      }catch(e){if(active&&run===epoch){setStatus((e as Error).message);timer.current=setTimeout(poll,5000)}}
+        if(data.status==="starting"){failures=0;setStatus("生成ジョブを確認中…");timer.current=setTimeout(poll,2000);return}
+        if(!data.jobs?.length)throw Error("進捗を取得できませんでした。");
+        failures=0;
+        const rows=new Map(data.jobs.map(j=>[j.prompt_id,j]));
+        setJobs(prev=>new Map([...prev,...rows]));setStatus("");
+        const done=[...rows.values()].filter(j=>TERMINAL.has(j.status));
+        if(done.length){
+          setTracked(prev=>prev.map(t=>rows.has(t.prompt_id)?{...t,status:rows.get(t.prompt_id)!.status}:t));
+          watch(prev=>prev.filter(id=>!done.some(j=>j.prompt_id===id)));
+          const completed=done.filter(j=>j.status==="completed");
+          if(completed.length){
+            for(const j of completed)copyUntil.current.set(j.prompt_id,Date.now()+20_000);
+            append(0);setRefresh(n=>n+1);
+          }
+        }else timer.current=setTimeout(poll,5000);
+      }catch(e){
+        if(!active||run!==epoch)return;
+        if(++failures>3){
+          pausePoll(true);setStatus("通信に失敗したため、進捗の自動確認を一時停止しました。");return;
+        }
+        setStatus((e as Error).message+" 5秒後に進捗を再確認します。");
+        timer.current=setTimeout(poll,5000);
+      }
     }
     void poll();document.addEventListener("visibilitychange",poll);
     return()=>{active=false;clearTimeout(timer.current);document.removeEventListener("visibilitychange",poll)};
-  },[ids,refresh]);
+  },[ids,pollPaused]);
   function submitted(tool:string){
-    return (prompt_id:string,prompt:string)=>{
+    return (prompt_id:string,prompt:string,args?:Row["arguments"])=>{
+      pausePoll(false);setStatus("");
+      watch(prev=>[prompt_id,...prev.filter(id=>id!==prompt_id)].slice(0,MAX_TRACKED));
       append(0);filter("");search("");
-      setTracked(t=>[{prompt_id,tool,created:Date.now(),prompt},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED));
+      setTracked(t=>[{prompt_id,tool,created:Date.now(),prompt,args},...t.filter(x=>x.prompt_id!==prompt_id)].slice(0,MAX_TRACKED));
     }
   }
   function go(p:Page){
@@ -202,8 +189,9 @@ function Studio(){
   }
   function edit(a:EditRequest){setEdits(q=>[...q,a]);go("Editor")}
   function reuse(t:Tracked){
-    if(t.tool==="generate_music"){compose({...t.row!.arguments as MusicArgs});write(true);go("Music")}
-    else{draft({...t.row!.arguments as H3Draft});go("Create")}
+    if(!t.args)return;
+    if(t.tool==="generate_music"){compose({...t.args as MusicArgs});write(true);go("Music")}
+    else{draft({...t.args as H3Draft});go("Create")}
   }
   async function sendSound(blob:Blob){
     const sound=await api.upload(new File([blob],"studio-mix.wav",{type:"audio/wav"}),()=>{});
@@ -219,59 +207,83 @@ function Studio(){
     };
     window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[]);
-  const finished=tracked.filter(t=>jobs.get(t.prompt_id)?.status==="completed").map(t=>t.prompt_id).join(",");
-  const lastFinished=useRef(finished);
-  const mediaKind=page==="Music"?"audio":page==="Tools"?"upscale":kind||(page==="Create"?"visual":"");
+  async function loadArchive(offset=0){
+    sync(true);syncFailed("");
+    try{
+      const data=await request<Listing>("library?limit=32&offset="+offset);
+      saveArchive(prev=>[...(offset?prev:[]),...data.items]);moreArchive(data.next_offset);
+      if(!offset)setProjects((await request<{items:Project[]}>("projects")).items);
+    }catch(e){syncFailed((e as Error).message)}finally{sync(false)}
+  }
+  const pageTool=page==="Music"?"generate_music":page==="Tools"?"upscale_video":page==="Create"?"generate_h3":undefined;
+  const mediaKind=page==="Music"?"audio":page==="Tools"?"upscale":page==="Create"?"h3":kind;
   useEffect(()=>{
     if(page==="Editor")return;
-    if(lastFinished.current!==finished){
-      lastFinished.current=finished;
-      if(more){append(0);return}
-    }
-    let live=true;
+    let live=true,retry:ReturnType<typeof setTimeout>|undefined;
     wait(true);report("");
     if(!more){list([]);next(null)}
-    request<Listing>("library?kind="+mediaKind+"&limit=32&offset="+more).then(data=>{
+    const read=()=>request<MediaPage>("media?kind="+mediaKind+"&limit=32&offset="+more).then(data=>{
       if(!live)return;
-      list(prev=>[...new Map([...(more?prev:[]),...data.items].map(r=>[r.prompt_id,r])).values()]);
+      enable(data.enabled);
+      const items=new Map<string,Row>();
+      for(const item of data.items){
+        const {filename,media_id,created,kind,prompt_id,output_index}=item;
+        const linked=prompt_id!==null&&output_index!==null;
+        const id=linked?prompt_id:media_id;
+        const tool=kind==="audio"?"generate_music":filename.endsWith("_upscaled_2x.mp4")?"upscale_video":/^.{6}_.{8}_h3_/.test(filename)?"generate_h3":"other";
+        const row=items.get(id)??{prompt_id:id,tool,created,outputs:[] as Output[]};
+        row.outputs.push({filename,kind,index:output_index??0,media:media_id,unlinked:!linked,thumbnail:!!item.thumbnail,url:""});
+        items.set(id,row);
+      }
+      list(prev=>{
+        const all=new Map((more?prev:[]).map(r=>[r.prompt_id,r]));
+        for(const [id,row] of items){
+          const before=all.get(id)?.outputs??[];
+          all.set(id,{...row,outputs:[...new Map([...before,...row.outputs].map(o=>[o.media,o])).values()]});
+        }
+        return [...all.values()];
+      });
       next(data.next_offset);
+      const waiting=copyUntil.current;
+      for(const [id,until] of waiting)
+        if(!data.enabled||items.has(id)||until<=Date.now())waiting.delete(id);
+      if(!more&&tracked.some(t=>waiting.has(t.prompt_id)&&(!pageTool||t.tool===pageTool)))
+        retry=setTimeout(read,4000);
     }).catch(e=>{if(live)report(e.message)}).finally(()=>{if(live)wait(false)});
-    if(page==="Library")request<{items:Project[]}>("projects").then(data=>{if(live)setProjects(data.items)}).catch(e=>{if(live)report(e.message)});
-    return ()=>{live=false};
-  },[page,mediaKind,more,finished,refresh]);
+    void read();
+    return ()=>{live=false;clearTimeout(retry)};
+  },[page,mediaKind,more,refresh]);
   const map=new Map(tracked.map(t=>[t.prompt_id,t]));
-  const takes:Take[]=[];
   const snapshots=new Map(jobs);
-  for(const row of listed){
-    const t:Tracked={prompt_id:row.prompt_id,tool:row.tool,created:row.created,prompt:"prompt" in row.arguments?row.arguments.prompt:"動画を2倍に拡大",row};
-    for(const output of row.outputs){
-      const s=source(t,output);
-      output.url=mediaUrl(s);
-      if(output.kind==="audio"&&t.tool==="generate_music")takes.push({source:s,args:row.arguments as MusicArgs,created:t.created,waveform:row.waveform});
-    }
+  for(const t of tracked)if(t.status&&TERMINAL.has(t.status)&&!snapshots.has(t.prompt_id))
+    snapshots.set(t.prompt_id,{prompt_id:t.prompt_id,status:t.status,phase:"finished"});
+  for(const item of [...archive,...listed]){
+    const prior=map.get(item.prompt_id),args=item.arguments??prior?.args;
+    const t:Tracked={prompt_id:item.prompt_id,args,tool:prior?.tool??item.tool,created:prior?.created??item.created,
+      prompt:args&&"prompt" in args?args.prompt:prior?.prompt??(item.tool==="upscale_video"?"動画を2倍に拡大":item.outputs[0]?.filename)};
+    t.row={...prior?.row,...item,outputs:item.outputs.map(o=>({...o,url:mediaUrl(source(t,o))}))};
     map.set(t.prompt_id,t);
-    snapshots.set(t.prompt_id,{prompt_id:t.prompt_id,status:"completed",phase:"finished",gpu:row.gpu,elapsed_seconds:row.seconds});
+    snapshots.set(t.prompt_id,{prompt_id:t.prompt_id,status:"completed",phase:"finished",gpu:t.row.gpu,elapsed_seconds:t.row.seconds});
   }
+  const takes:Take[]=[];
+  if(page==="Music")for(const t of map.values())if(t.tool==="generate_music"&&t.row)
+    for(const output of t.row.outputs)if(output.kind==="audio")
+      takes.push({source:source(t,output),args:t.args as MusicArgs|undefined,created:t.created,waveform:t.row.waveform});
+  takes.sort((a,b)=>b.created-a.created);
   const current=open?map.get(open):undefined;
   const match=(text:string)=>text.toLowerCase().includes(query.toLowerCase());
   const rows=[...map.values()].filter(t=>{
-    if(page==="Tools"&&t.tool!=="upscale_video")return false;
-    if(page==="Create"&&t.tool==="generate_music")return false;
-    if(page==="Music"&&(t.tool!=="generate_music"||t.row))return false;
+    if(pageTool&&t.tool!==pageTool)return false;
+    if(page==="Music"&&t.row)return false;
     if(kind&&t.row?.outputs[0]?.kind!==kind)return false;
-    // The jobs API can report completion before the work appears in the library.
-    // Keep the tracked result available via its job ID until the library row replaces it.
-    const status=snapshots.get(t.prompt_id)?.status;
-    if(!t.row&&!problem&&(status==="completed"||status==="not_found")){
-      if(loading||page==="Library"&&offset!==null)return false;
-      if(page!=="Library"&&status==="not_found")return false;
-    }
+    if(!t.row&&!snapshots.has(t.prompt_id)&&page!=="Library"&&enabled!==false)return false;
     return match([t.prompt,t.prompt_id,t.tool,t.row?.outputs[0]?.filename].join(" "));
   }).sort((a,b)=>b.created-a.created);
-  const moreButton=offset!=null&&!loading?<button className="soft load-more" onClick={()=>offset===more?setRefresh(n=>n+1):append(offset)}>さらに読み込む</button>:null;
+  if(page==="Create")rows.splice(12);
+  const moreButton=page!=="Create"&&offset!=null&&!loading?<button className="soft load-more" onClick={()=>offset===more?setRefresh(n=>n+1):append(offset)}>さらに読み込む</button>:null;
   const gallery=<ul className="s-grid" data-small={compact}>
     {rows.map(t=>{
-      const j=snapshots.get(t.prompt_id),o=t.row?.outputs[0];
+      const j=snapshots.get(t.prompt_id),o=t.row?.outputs[0],canReuse=t.args&&t.tool!=="upscale_video";
       return <li key={t.prompt_id} className="s-card"
         onPointerEnter={e=>void e.currentTarget.querySelector("video")?.play().catch(()=>{})}
         onPointerLeave={e=>e.currentTarget.querySelector("video")?.pause()}>
@@ -283,11 +295,13 @@ function Studio(){
               <span>{toolLabel(t.tool)}</span><span>{when(t.created)}</span></span>
           </span>
         </Button>
-        {o&&<div className="quick">
-          {t.tool!=="upscale_video"&&<Tool name="reuse" label="設定を再利用" act={()=>reuse(t)}/>}
-          <Tool name="Editor" label="Editorで開く" act={()=>edit({source:source(t,o)})}/>
-          {o.kind==="video"&&<Tool name="Tools" label="2倍に拡大" act={()=>{setSource({source_prompt_id:t.prompt_id,output_index:o.index});go("Tools")}}/>}
-          <a href={o.url} download={o.filename} aria-label="保存" className="icon-btn"><Icon name="download"/></a>
+        {(canReuse||o?.media)&&<div className="quick">
+          {canReuse&&<Tool name="reuse" label="設定を再利用" act={()=>reuse(t)}/>}
+          {o?.media&&<>
+            <Tool name="Editor" label="Editorで開く" act={()=>edit({source:source(t,o)})}/>
+            {o.kind==="video"&&!o.unlinked&&<Tool name="Tools" label="2倍に拡大" act={()=>{setSource({source_prompt_id:t.prompt_id,output_index:o.index});go("Tools")}}/>}
+            <a href={o.url} download={o.filename} aria-label="保存" className="icon-btn"><Icon name="download"/></a>
+          </>}
         </div>}
       </li>
     })}
@@ -307,34 +321,43 @@ function Studio(){
     </aside>
     <main className="workspace">
       {(status||storageFailed||problem)&&<div className="alert" role="status">{status||problem||"この端末に履歴を保存できません。"}
+        {pollPaused&&<button onClick={()=>{setStatus("");pausePoll(false)}}>進捗確認を再開</button>}
         {problem&&<button onClick={()=>setRefresh(n=>n+1)}>再読み込み</button>}</div>}
       {(page==="Create"||page==="Library"||page==="Tools")&&<div className={"gallery "+page}>
         <div className="gallery-head"><h1>{page}</h1>
-          {page!=="Tools"&&<div className="filters">{[["","すべて"],["video","動画"],["image","画像"],...(page==="Library"?[["audio","音楽"]]:[])].map(([id,label])=>
+          {page==="Library"&&<div className="filters">{[["","すべて"],["video","動画"],["image","画像"],["audio","音楽"]].map(([id,label])=>
             <button key={id} aria-pressed={kind===id} onClick={()=>{append(0);filter(id)}}>{label}</button>)}</div>}
-          <label className="finder"><Icon name="search" size={15}/><input ref={finder} aria-label="作品を検索" type="search" placeholder="作品を検索" value={query} onChange={e=>search(e.target.value)}/></label>
+          {page==="Library"&&<label className="finder"><Icon name="search" size={15}/><input ref={finder} aria-label="作品を検索" type="search" placeholder="作品を検索" value={query} onChange={e=>search(e.target.value)}/></label>}
+          {page!=="Library"&&<div className="gallery-sub"><h2>{page==="Tools"?"アップスケール履歴":"最近のH3生成"}</h2>
+            <button onClick={()=>go("Library")}>Libraryですべて見る →</button></div>}
           <Tool name="reuse" label="最新の作品を取得" act={()=>{append(0);setRefresh(n=>n+1)}}/>
         </div>
+        {page==="Library"&&<div className="gallery-sub">
+          <span>{enabled===false?"この端末の履歴":enabled?"Mediaの作品とこの端末の履歴":"作品とプロジェクト"}</span>
+          <button className="soft" disabled={syncing} onClick={()=>void loadArchive()}>{syncing?"読み込み中…":"作品・設定・プロジェクトをModalから取得（CPU起動）"}</button>
+          {syncError&&<span role="alert">{syncError}</span>}
+        </div>}
         {page==="Library"&&!kind&&!!projects.length&&<section className="projects">
           <h2>プロジェクト</h2>
           <div>{projects.filter(p=>match(p.name)).map(p=><button key={p.id} onClick={()=>edit({project:p.id})}>
             <Icon name="folder"/><span>{p.name}</span><small>{when(p.updated)}</small></button>)}</div>
           <h2>作品</h2></section>}
-        {rows.length?gallery:!problem&&page!=="Tools"&&<Empty page={page}
-          title={loading?"読み込み中…":query||kind?"該当する作品がありません":page==="Library"?"作品はまだありません":"何を作りますか？"}
-          hint={loading?"":query||kind?"検索や絞り込みを変更してください":page==="Library"?"StudioとMCPで生成した作品がここに並びます。":"プロンプトを入力するか、＋ から参照素材を追加してください。"}/>}
+        {rows.length?gallery:!problem&&<Empty page={page}
+          title={loading?"読み込み中…":query||kind?"該当する作品がありません":page==="Library"?"作品はまだありません":page==="Tools"?"動画を2倍に拡大":"何を作りますか？"}
+          hint={loading?"":query||kind?"検索や絞り込みを変更してください":page==="Library"?"StudioとMCPで生成した作品がここに並びます。":page==="Tools"?"下の欄に動画を追加するか、Libraryから選んでください。":"プロンプトを入力するか、＋ から参照素材を追加してください。"}/>}
         {moreButton}
+        {page==="Library"&&archiveNext!==null&&<button className="soft load-more" disabled={syncing} onClick={()=>void loadArchive(archiveNext)}>Modalからさらに取得（CPU起動）</button>}
       </div>}
       <div className="s-dock" hidden={page!=="Create"}>
         <div className="s-composer"><H3Form api={api} compact source={h3} onSubmitted={submitted("generate_h3")}/></div>
       </div>
-      <div className="tools-form" hidden={page!=="Tools"}><UpscaleForm api={api} source={upscale} onSubmitted={submitted("upscale_video")}/></div>
+      <div className="s-dock" hidden={page!=="Tools"}><div className="s-composer tools-form"><UpscaleForm api={api} source={upscale} onSubmitted={submitted("upscale_video")}/></div></div>
       <div className="music" hidden={page!=="Music"} data-form={mobileForm}>
         <div className="mobile-tabs"><button aria-pressed={mobileForm} onClick={()=>write(true)}>曲の設定</button><button aria-pressed={!mobileForm} onClick={()=>write(false)}>Takes</button></div>
-        <section className="write"><MusicForm api={api} source={song} onSubmitted={(id,prompt)=>{submitted("generate_music")(id,prompt);write(false)}}/></section>
+        <section className="write"><MusicForm api={api} source={song} onSubmitted={(id,prompt,args)=>{submitted("generate_music")(id,prompt,args);write(false)}}/></section>
         <section className="listen">
           {!!rows.length&&page==="Music"&&<div className="pending-takes">{rows.map(t=><button className="soft" key={t.prompt_id} onClick={()=>setOpen(t.prompt_id)}>{stateLabel(snapshots.get(t.prompt_id))} · {t.prompt}</button>)}</div>}
-          <Takes emptyTitle={loading?"読み込み中…":rows.some(t=>!TERMINAL.has(jobs.get(t.prompt_id)?.status??""))?"曲を生成しています":rows.length?"上の履歴から詳細を確認できます":undefined}
+          <Takes emptyTitle={loading?"読み込み中…":rows.some(t=>pending.includes(t.prompt_id))?"曲を生成しています":rows.length?"上の履歴から詳細を確認できます":undefined}
             reload={()=>{append(0);setRefresh(n=>n+1)}} active={page==="Music"} items={takes} edit={edit} sendSound={sendSound} reuse={args=>{compose({...args});write(true)}} more={moreButton}/>
         </section>
       </div>

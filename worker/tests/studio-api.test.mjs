@@ -24,6 +24,12 @@ async function setup(t, bindings={}) {
     if (r === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
     hits.push(r);
     const path = new URL(r.url).pathname;
+    if (path === "/v1/split/media") {
+      if (new URL(r.url).searchParams.get("offset")==="1")return new Response("unavailable",{status:503});
+      return Response.json({items:[{media_id:COMFY,prompt_id:TELA,output_index:0,filename:"clip.mp4",kind:"video",created:123,thumbnail:1,private:"omit"}],next_offset:null});
+    }
+    if (path === "/v1/split/media/"+COMFY+"/content")
+      return new Response("mp4",{status:206,headers:{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/10","Set-Cookie":"leak=1"}});
     if (path === "/models/refmods") return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
@@ -384,5 +390,47 @@ test("Library ranges use saved media, fall back on expired metadata and report u
     const r=await call(base+"?kind="+kind,owner);
     assert.equal(r.status,code);
     assert.deepEqual(await r.json(),{error});
+  }
+});
+
+test("Studio Media stays optional without touching Modal",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const path="/studio/api/v1/media";
+  assert.deepEqual(await (await call(path,owner)).json(),{enabled:false,items:[],next_offset:null});
+  assert.equal((await call(path+"/"+COMFY+"/content",owner)).status,404);
+  assert.equal(hits.length,0);
+});
+
+test("only the owner can browse Media and errors never fall back to Modal",async t=>{
+  const token="x".repeat(48);
+  const {sign,hits,call}=await setup(t,{MEDIA_DELIVERY:JSON.stringify({origin:"https://media.example.com",source_id:"split",token})});
+  const owner=await sign({sub:"user",email:"owner@example.com"}),path="/studio/api/v1/media";
+  const file=path+"/"+COMFY+"/content";
+  for(const denied of [await sign({sub:"",common_name:"studio.access"}),await sign({sub:"user",email:"guest@example.com"})]){
+    for(const url of [path,file])assert.equal((await call(url,denied)).status,403);
+  }
+  assert.equal((await call(path+"?kind=bogus",owner)).status,400);
+  assert.equal((await call(path+"/"+COMFY+"/share",owner)).status,404);
+  assert.equal(hits.length,0);
+  const listing=await (await call(path+"?kind=h3",owner)).json();
+  assert.equal(listing.items[0].media_id,COMFY);
+  assert.equal(listing.items[0].private,undefined);
+  const client=new AbortController();
+  const r=await call(file,owner,{signal:client.signal,headers:{Range:"bytes=0-2",Cookie:"private=1"}});
+  assert.equal(r.status,206);
+  assert.equal(r.headers.get("Content-Range"),"bytes 0-2/10");
+  assert.equal(r.headers.get("Set-Cookie"),null);
+  assert.equal(hits[1].headers.get("Range"),"bytes=0-2");
+  assert.equal(hits[1].signal.aborted,false);
+  client.abort();
+  assert.equal(hits[1].signal.aborted,true);
+  assert.equal((await call(path+"?offset=1",owner)).status,502);
+  assert.equal(hits.length,3);
+  for(const hit of hits){
+    assert.equal(new URL(hit.url).origin,"https://media.example.com");
+    assert.equal(hit.headers.get("Authorization"),"Bearer "+token);
+    assert.equal(hit.headers.get("Cookie"),null);
+    assert.equal(hit.headers.has("CF-Access-Jwt-Assertion"),false);
   }
 });
