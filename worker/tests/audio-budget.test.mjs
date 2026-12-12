@@ -26,6 +26,8 @@ test('low bitrate MP3 is checked by frame count, not just compressed bytes',()=>
   for(let n=0;n<9000;n++)long.set(frame,n*frame.length);
   assert.ok(long.length<1024*1024);
   assert.equal(permitted(budget(long,'audio/mpeg')),false);
+  // Studio accepts more than ten minutes of mono audio. Count beyond the player cutoff.
+  assert.equal(Math.round(budget(long,'audio/mpeg',1400).seconds),648);
   assert.equal(budget(frame.slice(0,20),'audio/mpeg'),undefined);
 });
 

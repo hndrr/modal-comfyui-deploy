@@ -31,6 +31,19 @@ class SavedRecordsTests(unittest.TestCase):
         self.assertNotIn("private-key", json.dumps(saved))
         self.assertFalse((self.root / "jobs").exists())
 
+    def test_archived_studio_workflow_remains_readable_without_restoring_history(self):
+        from comfy_split.music import NODE
+        graph = {"1": {"class_type": NODE, "inputs": {"prompt": "piano", "model": "ace_music"}}}
+        job = self.journal.enqueue({"prompt": graph})
+        job.update(status="completed", backend="music", gpu="L40S",
+                   history={"outputs": {"1": {"audio": [{"type": "output", "filename": "take.wav"}]}}})
+        self.journal.retire([job["id"]])
+        self.journal.save()
+        saved = self.catalog.job_workflow({"prompt_id": job["id"]})
+        self.assertEqual(saved["tool"], "generate_music")
+        self.assertEqual(saved["arguments"], {**graph["1"]["inputs"], "gpu": "L40S"})
+        self.assertEqual(self.catalog.history({"action": "list"})["items"], [])
+
     def test_receipt_merges_with_saved_graph_but_cannot_resurrect_retired_job(self):
         job = self.journal.enqueue({"prompt": self.graph})
         job["status"] = "running"

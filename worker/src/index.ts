@@ -608,7 +608,7 @@ export default {
       return textResponse("Proxy is not configured for this hostname.", 500);
     }
 
-    // A Studio service token reaches the Tela/VSR API on the split host and nothing else.
+    // A Studio service token reaches the dedicated generation API on the split host and nothing else.
     const studioApiPath = requestUrl.pathname.startsWith(STUDIO_API);
     if (identity.kind === "studio-api" && !(remoteSplitHost && studioApiPath))
       return textResponse("Cloudflare Access authentication required.", 403);
@@ -621,7 +621,7 @@ export default {
       // Browser cookies ride along on cross-site requests; only same-origin pages may change state.
       if (owner && !["GET","HEAD"].includes(request.method) && request.headers.get("Origin") !== requestUrl.origin)
         return textResponse("Invalid origin.",403);
-      if (!owner && requestUrl.pathname.startsWith(STUDIO_API + "models/")) return textResponse("Studio is limited to the owner.",403);
+      if (!owner && /^(models|projects|library|sources)(\/|$)/.test(requestUrl.pathname.slice(STUDIO_API.length))) return textResponse("Studio is limited to the owner.",403);
       if (!studioApiPath) return studioPage(request);
       let media;
       try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,

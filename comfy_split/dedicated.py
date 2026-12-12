@@ -62,7 +62,7 @@ async def wait_for_allocation(spec, events, commands):
 
 def job_workflow_payload(job):
     """Saved job records retain the public prompt, not private worker arguments."""
-    from comfy_split import flashvsr, tela
+    from comfy_split import flashvsr, music, tela
 
     graph = job.get("body", {}).get("prompt")
     if not isinstance(graph, dict) or len(graph) != 1:
@@ -77,6 +77,9 @@ def job_workflow_payload(job):
                     if model == "seedvr2" else "同じ動画は upscale_video から再実行できます。")
             return {"backend": model, "tool": "upscale_video", "arguments": {**arguments, "model": model},
                     "workflow": None, "note": note}
+    if node.get("class_type") == music.NODE:
+        return {"backend": "music", "tool": "generate_music", "arguments": {**arguments, "gpu": job.get("gpu", "L4")},
+                "workflow": None, "note": "Edit the arguments and resubmit with generate_music."}
     if node.get("class_type") == tela.TELA_NODE_TYPE:
         if job.get("gpu") in tela.TELA_GPUS:
             arguments["gpu"] = job["gpu"]

@@ -15,7 +15,7 @@ export type FormApi={
   /** One list_inputs page of up to 100 files, optionally of one kind. */
   listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
-  submit(tool:"generate_h3"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
+  submit(tool:"generate_h3"|"generate_music"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
   /** Rewrites a draft prompt (Studio only); the button is hidden without it. */
   enhance?(prompt:string,mode:string):Promise<string>;
 };
@@ -50,7 +50,7 @@ const PRESET_CHECKPOINT:Record<string,string>={
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 
 /** Keeps one request_id per distinct submission, so pressing again after a lost reply never renders twice. */
-function useRequestIds(){
+export function useRequestIds(){
   const ids=useRef(new Map<string,string>());
   return {
     id:(args:Record<string,unknown>)=>{const key=JSON.stringify(args);if(!ids.current.has(key))ids.current.set(key,crypto.randomUUID());return ids.current.get(key)!},
@@ -123,7 +123,7 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
   },[api,category]);
   const multi=category==="refmods", label=multi?"保存済みの参照素材（RefMod）":"チェックポイント";
   return <div className="c-field">
-    {(!multi||values.length<9)&&<Choice label={label} value={multi?"":values[0]??""}
+    {(!multi||values.length<9)&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
       options={[["",multi?(values.length?"参照素材を追加":"使用しない"):initial],...(multi?files.filter(f=>!values.includes(f)):[...new Set([...values,...files])].filter(f=>f!==initial))]}
       onChange={name=>onChange(multi?(name?[...values,name]:values):(name?[name]:[]))}/>}
     {multi&&values.map(name=><Button key={name} className="c-button" onPress={()=>onChange(values.filter(f=>f!==name))}>{name} を外す</Button>)}
@@ -223,7 +223,21 @@ function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:b
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
 
-export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
+// Normalized settings without individual form controls are kept until the preset changes.
+const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","cuda_graph","window_overlap","window_rope",
+  "crf","spark","dwd_adapter","diff_diffusion"] as const;
+type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
+type Reference={filename:string;size?:string};
+type RefMod={name:string;strength?:number;copies?:number};
+type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
+export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
+  frames:number;seed:number;audio?:string;audio_window?:{start_ms:number;end_ms:number};output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
+  refs?:Reference[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
+  refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
+  window_frames?:number;window_blend?:string;keyframe_until?:number};
+export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
+  const [attached,showAttachments]=useState(false),[attachmentKey,rekey]=useState(0);
+  const currentSource=useRef(source);
   const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
@@ -233,14 +247,15 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const frames=mode==="image"?1:Number(videoFrames);
   const [audioStart,setAudioStart]=useState("0"),[audioEnd,setAudioEnd]=useState("");
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
-  const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState([{filename:"",pin:""}]);
+  const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<(Reference&{pin:string})[]>([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
   const [until,setUntil]=useState("0");
   const [warmup,setWarmup]=useState("2"),[carry,setCarry]=useState("5");
   const [shiftVideo,setShiftVideo]=useState("6"),[shiftAudio,setShiftAudio]=useState("3");
-  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("1.0");
-  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<string[]>([]);
+  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState<Mask>(""),[denoise,setDenoise]=useState("1.0");
+  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<RefMod[]>([]);
+  const [extra,setExtra]=useState<ExtraSettings>({});
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState("1.0"),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
@@ -259,13 +274,61 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const hasKeyframes=remake||!!first||!!last||referenceImages.some(ref=>ref.pin!=="");
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   function changePreset(next:string){
-    setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
+    setExtra({});setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
+  useEffect(()=>{
+    if(!source)return;
+    currentSource.current=source;rekey(n=>n+1);
+    setResult(undefined);setDraft(undefined);setEnhancing(false);
+    if("sound" in source){
+      if(mode==="image")changeMode("fl2va");
+      const keep=refs.filter(r=>r.filename&&!/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename));
+      if(keep.length>=(mode==="ref2va"&&!remake?H3_MAX_REFS:9)){
+        setResult({tone:"error",text:"音声を追加するには参照素材を1つ外してください。"});showAttachments(true);return;
+      }
+      setAudioStart("0");setAudioEnd("");
+      setRefs([...keep,{filename:source.sound,pin:""}]);setAudio("forced");showAttachments(true);void reload();return;
+    }
+    const s=source;
+    changeMode(s.mode);changePreset(s.preset??"");
+    setExtra(Object.fromEntries(EXTRA_KEYS.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
+    setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
+    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");
+    setAudio(s.audio_window?"window":s.audio??"");
+    setAudioStart(s.audio_window?String(s.audio_window.start_ms/1000):"0");
+    setAudioEnd(s.audio_window?String(s.audio_window.end_ms/1000):"");
+    setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
+    const dims=s.size??(s.width?s.width+"x"+s.height:"832x480");
+    if(dims.endsWith("mp")){setResolution("mp");setMp(dims.slice(0,-2))}
+    else if(RESOLUTIONS.some(([v])=>v===dims))setResolution(dims);
+    else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
+    let pin=0;
+    setRefs(s.refs?.length?s.refs.map(({filename,size})=>({filename,size,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""})):[{filename:"",pin:""}]);
+    setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
+    setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
+    setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
+    if(!s.shift||s.shift==="6/3"||s.shift==="12/3")setShift(s.shift??"");
+    else{
+      const [video,audio]=s.shift.split("/");
+      setShift("custom");setShiftVideo(video);setShiftAudio(audio);
+    }
+    setUntil(String(s.keyframe_until??0));setWindowFrames(String(s.window_frames??""));
+    const blend=s.window_blend??"";
+    const [method,n,m]=blend.split(":");
+    const pinCarry=method==="pin"&&n&&/^\d+$/.test(n);
+    setWindowBlend(pinCarry?"pin-carry":method==="warmup"?"warmup":blend);
+    setWarmup(method==="warmup"?n??"":"2");
+    setCarry(pinCarry?n:method==="warmup"?m??"":"5");
+    showAttachments(!!(s.refs?.length||s.first_frame||s.last_frame||s.canvas));
+  },[source]);
   async function enhance(){
     if(!api.enhance||enhancing||busy||!prompt.trim())return;
     setEnhancing(true);setResult(undefined);
-    try{const next=await api.enhance(prompt,mode);setDraft(prompt);setPrompt(next)}
-    catch(e){setResult({tone:"error",text:errorText(e)})}finally{setEnhancing(false)}
+    try{
+      const next=await api.enhance(prompt,mode);
+      if(currentSource.current===source){setDraft(prompt);setPrompt(next)}
+    }catch(e){if(currentSource.current===source)setResult({tone:"error",text:errorText(e)})}
+    finally{if(currentSource.current===source)setEnhancing(false)}
   }
   function changeMode(next:Mode){
     if(next===mode)return;
@@ -273,7 +336,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     if(next==="image"||mode==="image"){setFormat("");setCanvas("");setMask("");setDenoise("1.0");setFacefix(false)}
   }
   function build(){
-    const args:Record<string,unknown>={mode,prompt};
+    const args:Record<string,unknown>={...extra,mode,prompt};
+    if(!canvas||!mask)delete args.diff_diffusion;
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
@@ -281,14 +345,12 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("gpu_limit",number(gpuLimit));
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
-      set("audio",audio);set("window_frames",number(windowFrames));
-      set("window_blend",windowBlend==="warmup"?`warmup:${Number(warmup)}:${Number(carry)}`:
-        windowBlend==="pin-carry"?`pin:${Number(carry)}`:windowBlend);
-    }
-    if(mode!=="image"&&(audio==="window"||audio==="full")){
-      args.audio="forced";
+      set("audio",audio==="window"?"forced":audio);
       if(audio==="window")args.audio_window={start_ms:Math.round(Number(audioStart)*1000),end_ms:Math.round(Number(audioEnd)*1000)};
-      else delete args.audio_window; // Explicitly clear any interval inherited from a saved job.
+      set("window_frames",number(windowFrames));
+      if(windowBlend==="warmup"){
+        args.window_blend="warmup"+(warmup||carry?":"+(warmup||"auto"):"")+(carry?":"+carry:"");
+      }else set("window_blend",windowBlend==="pin-carry"?"pin:"+carry:windowBlend);
     }
     if(canvas){
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
@@ -296,7 +358,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     }
     if(refmods.length)args.refmods=refmods;
     if(mode!=="image"){
-      const files=refs.map(ref=>ref.filename).filter(Boolean);if(files.length)args.refs=files;
+      const files=refs.filter(r=>r.filename).map(({filename,size})=>size?{filename,size}:filename);
+      if(files.length)args.refs=files;
       const pins=referenceImages.map(ref=>ref.pin===""?null:Number(ref.pin));
       if(pins.some(pin=>pin!==null))args.pins=pins;
       if(remake||first||last||pins.some(pin=>pin!==null))set("keyframe_until",number(until));
@@ -322,8 +385,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
         if(Number(audioStart)>=Number(audioEnd)||Number(audioEnd)>frames/FPS)return "音声の終了は開始より後、動画の長さ以内にしてください。";
       }
       if(hasKeyframes&&!inRange(until,0,1))return "固定を解除するノイズレベルは 0〜1 で指定してください。";
-      if(windowBlend==="warmup"&&!inRange(warmup,1,999999999,true))return "先行生成のステップ数には正の整数を指定してください。";
-      if(["warmup","pin-carry"].includes(windowBlend)&&!inRange(carry,5,999999999,true))return "引き継ぐフレーム数には 5 以上の整数を指定してください。";
+      if(windowBlend==="warmup"&&warmup&&warmup!=="auto"&&!/^[1-9]\d{0,8}$/.test(warmup))return "先行生成のステップ数には正の整数を指定してください。";
+      if((windowBlend==="pin-carry"||windowBlend==="warmup"&&carry&&carry!=="auto")&&!/^(?:[5-9]|[1-9]\d{1,8})$/.test(carry))return "引き継ぐフレーム数には 5 以上の整数を指定してください。";
       const pins=referenceImages.filter(r=>r.pin!=="").map(r=>Number(r.pin));
       if(first&&pins.includes(0)||last&&pins.includes(frames-1))return "最初・最後のフレームと参照画像の固定位置が重なっています。";
     }
@@ -352,8 +415,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}
       onRemove={onRemove} removeDisabled={uploads.busy}/>;
   const summary=[size.replace("x"," × "),mode!=="image"&&secondsLabel(frames),seed!=="-1"&&seed&&`seed ${seed}`].filter(Boolean).join(" · ");
-  return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
+  return <Form className={compact?"composer floating":"composer"} onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2 className="c-title">H3 で生成（Tela）</h2>
+    {compact?<Button className="attach-toggle" aria-label="参照素材を選択" aria-expanded={attached} onPress={()=>showAttachments(!attached)}>
+      <Plus/>{(!!refs[0]?.filename||first||last||canvas)&&<i/>}</Button>:<>
     <ToggleButtonGroup className="c-segmented" aria-label="作るもの" selectionMode="single" disallowEmptySelection
       selectedKeys={[mode==="image"?"image":"video"]} onSelectionChange={keys=>changeMode(keys.has("image")?"image":mode==="image"?"fl2va":mode)}>
       <ToggleButton className="c-segment" id="video">動画</ToggleButton><ToggleButton className="c-segment" id="image">画像</ToggleButton>
@@ -363,30 +428,38 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
         options={mode==="image"?[["image","H3 Image"]]:[["fl2va","FL2VA（参照動画は1本まで）"],["ref2va","Ref2VA（複数の参照動画に対応）"]]}/>
       <Choice label="プリセット" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p]] as const),["","追加のプリセットなし"]]}/>
     </div>
-    <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small>
+    <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div className="c-attachments" key={mode}>
+    <div hidden={compact&&!attached}><div className="c-attachments" key={mode+attachmentKey}>
       {mode!=="image"&&<>{picker("最初のフレーム",first,setFirst)}{picker("最後のフレーム",last,setLast)}</>}
       {/* A finished upload writes to its row index, so rows stay put (削除 is disabled) while one is in flight. */}
       {mode!=="image"&&<>{refs.map((ref,i)=><div key={i} className="c-attach-slot">{picker(`参照素材 ${i+1}`,ref.filename,v=>setRefs(r=>r.map((x,j)=>j===i?{filename:v,pin:""}:x)),"image/*,video/*,audio/*",
           refs.length>1?()=>setRefs(r=>r.filter((_,j)=>j!==i)):undefined)}</div>)}
         {refs.length<(mode==="ref2va"&&!remake ? H3_MAX_REFS : 9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,{filename:"",pin:""}])}><Plus/><span>参照素材を追加</span></Button>}</>}
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
-      {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
+      {canvas&&picker("マスク（白い部分を編集）",typeof mask==="string"?mask:mask.filename,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
+    </div>
     <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={v=>{setPrompt(v);setDraft(undefined)}} maxLength={16384} isDisabled={enhancing}>
-      <TextArea rows={3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
+      <TextArea rows={compact?1:3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
     </TextField>
     <div className="c-bar"><div className="c-pills">
-      <Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>
+      {compact?<>
+        <Choice pill label="モデル" value={mode} onChange={v=>changeMode(v as Mode)} options={[["fl2va","H3 · FL2VA"],["ref2va","H3 · Ref2VA"],["image","H3 · 画像"]]}/>
+        <Choice pill label="画質" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p].split(" · ")[0]] as const),["","標準"]]}/>
+        {mode!=="image"&&<Choice pill label="長さ" value={videoFrames} onChange={v=>{setVideoFrames(v);setRefs(rows=>rows.map(r=>Number(r.pin)>=Number(v)?{...r,pin:""}:r))}}
+          options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
+        <Choice pill label="サイズ" value={resolution} onChange={setResolution} options={RESOLUTIONS.map(([v,label])=>[v,v.includes("x")&&v!=="pixels"?v.replace("x","×"):label] as const)}/>
+      </>:<Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>}
       <DialogTrigger>
-        <Button className="c-pill"><span className="c-pill-key">設定</span>{summary}<Chevron/></Button>
+        <Button className="c-pill">{compact?"詳細":<><span className="c-pill-key">設定</span>{summary}</>}<Chevron/></Button>
         <Popover className="c-popover c-sheet c-settings" placement="top">
           <Dialog className="c-dialog" aria-label="生成の設定">
             <Heading slot="title" className="c-dialog-title">生成の設定</Heading>
             <div className="c-grid">
+              {compact&&<Choice label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?"自動（"+gpuAuto+" 優先）":g] as const)}/>}
               <Choice label="解像度" value={resolution} onChange={setResolution} options={RESOLUTIONS}/>
               {resolution==="pixels"&&<>
                 <Choice label="幅（px）" value={width} onChange={setWidth} options={DIMENSIONS}/>
@@ -398,9 +471,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
               }} options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
               <Choice label="シード" value={seed==="-1"?"random":"fixed"} onChange={v=>setSeed(v==="random"?"-1":"0")}
                 options={[["random","毎回ランダム"],["fixed","数値を固定"]]}/>
+              {source&&"seed" in source&&source.seed>=0&&
+                <Button className="c-button" onPress={()=>setSeed(String(source.seed))}>元のシード {source.seed} を使う</Button>}
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
-              {mode!=="image"&&<Choice label="音声" value={audio==="forced"?"full":audio||(remake?"full":"generate")} onChange={setAudio}
-                options={[["generate","音声を生成"],["full","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
+              {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
+                options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
               <Choice label="出力形式" value={format||(mode==="image"?"png":"mp4")} onChange={setFormat}
                 options={(mode==="image"?["png","jpg","webp"]:["mp4"]).map(f=>[f,f.toUpperCase()] as const)}/>
             </div>
@@ -431,11 +506,18 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
               <Field label="編集の強さ" hint="小さいほど元の絵を残します" placeholder="1.0" type="number" min={0} max={1} step="any" value={denoise} onChange={setDenoise} validate={denoiseError}/>
               {mask&&<Checkbox className="c-checkbox" isSelected={facefix} onChange={setFacefix}><span className="c-check" aria-hidden/>FaceFix（マスク領域を拡大して補正）</Checkbox>}
             </div>}
-            <ModelFiles api={api} category="refmods" values={refmods} onChange={setRefmods} initial=""/>
+            <ModelFiles api={api} category="refmods" values={refmods.map(r=>r.name)}
+              onChange={names=>setRefmods(names.map((name,i)=>refmods[i]?.name===name?refmods[i]:refmods.find(r=>r.name===name)??{name}))} initial=""/>
+            {!!Object.keys(extra).length&&<details className="c-inherited">
+              <summary>元の作品から引き継ぐ追加設定</summary>
+              <p>モデルやプリセットを変更すると、以下の設定は解除されます。</p>
+              <pre>{JSON.stringify(extra,null,2)}</pre>
+              <Button className="c-button" onPress={()=>setExtra({})}>追加設定を外す</Button>
+            </details>}
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">
-                <Choice label="生成ステップ数" value={steps} onChange={setSteps}
+                <Choice label="生成ステップ数" value={steps} onChange={v=>{setSteps(v);setExtra(({knots:_,...rest})=>rest)}}
                   options={[["",modelSchedule?stepLabel:`${inheritedSteps}（ステップ配分を維持）`],...Array.from({length:100},(_,i)=>String(i+1))]}/>
                 <Field label="プロンプトの強さ（CFG）" type="number" min={1} max={20} step="any" placeholder="1.0" value={cfg} onChange={setCfg}/>
                 <div>
@@ -461,10 +543,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                   </label>
                   <Choice label="区間のつなぎ方" value={windowBlend} onChange={setWindowBlend}
                     options={[["",referenceVideos.length?"重なる区間を平均（参照動画あり）":"前の区間に固定（参照動画なし）"],
-                      ["average","重なる区間を平均"],["pin","前の区間に固定"],["pin:full","重なる範囲をすべて固定"],
+                      ["auto","自動"],["average","重なる区間を平均"],["pin","前の区間に固定"],["pin:auto","自動の長さで固定"],["pin:full","重なる範囲をすべて固定"],
                       ["pin-carry","引き継ぐ長さを指定して固定"],["warmup","区間ごとに先行生成して合成"]]}/>
-                  {windowBlend==="warmup"&&<Field label="先行生成のステップ数" type="number" min={1} value={warmup} onChange={setWarmup}/>}
-                  {(windowBlend==="warmup"||windowBlend==="pin-carry")&&<Field label="引き継ぐフレーム数" type="number" min={5} value={carry} onChange={setCarry}/>}
+                  {windowBlend==="warmup"&&<Field label="先行生成のステップ数" inputMode="numeric" placeholder="自動" value={warmup} onChange={setWarmup}/>}
+                  {(windowBlend==="warmup"||windowBlend==="pin-carry")&&<Field label="引き継ぐフレーム数" inputMode="numeric" placeholder={windowBlend==="warmup"?"自動":"5 以上"} value={carry} onChange={setCarry}/>}
                 </>}
                 <Choice label="テキストの量子化（NVFP4 系は RTX PRO 6000）" value={text||"int8"} onChange={setText} options={H3_QUANT_TEXT}/>
                 <ModelFiles api={api} category="diffusion_models" initial={inheritedCheckpoint}

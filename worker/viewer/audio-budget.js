@@ -1,6 +1,7 @@
 // Runs inside the player before decodeAudioData allocates an entire PCM buffer.
 // Packet/frame counts bound expansion; container duration tags alone are not trusted.
-export function audioBudget(b,mime){
+// A caller using a larger PCM budget must raise the scan limit accordingly.
+export function audioBudget(b,mime,stopAfterSeconds=600){
   const view=new DataView(b.buffer,b.byteOffset,b.byteLength), length=b.length;
   const tag=(at,s)=>at+s.length<=length && [...s].every((c,i)=>b[at+i]===c.charCodeAt(0));
   const u16=at=>view.getUint16(at,true), u32=at=>view.getUint32(at,true);
@@ -61,7 +62,7 @@ export function audioBudget(b,mime){
         // the bound more conservative, never hide long constant-value frames.
         seconds+=frames/Math.min(rate,hz);found++;
         maxChannels=Math.max(maxChannels,(b[i+3]>>4)<8?(b[i+3]>>4)+1:2);
-        if(seconds>600)return result(seconds,maxChannels);
+        if(seconds>stopAfterSeconds)return result(seconds,maxChannels);
       }
       if(!found)return;
       return result(Math.max(seconds,declared/rate),maxChannels);
@@ -83,7 +84,7 @@ export function audioBudget(b,mime){
         const size=Math.floor((version===3?144000:72000)*kbps/rate)+((b[at+2]>>1)&1);
         if(size<4 || at+size>length)return;
         seconds+=(version===3?1152:576)/rate;channels=Math.max(channels,(b[at+3]>>6)===3?1:2);frames++;
-        if(seconds>600)return result(seconds,channels);
+        if(seconds>stopAfterSeconds)return result(seconds,channels);
         at+=size;
       }
       if(at!==length || !frames)return;
@@ -123,7 +124,7 @@ export function audioBudget(b,mime){
             seconds+=ms*frames/1000;
           }else{if(!packetSize || head[0]&1)return;seconds+=maxBlock/2/rate;}
           packets++;packetSize=0;head=[];
-          if(seconds>600)return result(seconds,channels);
+          if(seconds>stopAfterSeconds)return result(seconds,channels);
         }
         eos=!!(flags&4);at=cursor;
       }
