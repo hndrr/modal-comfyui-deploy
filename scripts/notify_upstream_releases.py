@@ -25,7 +25,7 @@ SCOPE = {
     TELA: "H3 用の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
           "引数、プリセットを generate_h3 や Studio に公開するか、この Issue で判断します。"
           "既存の画像・動画生成、GPU と量子化設定への影響も確認します。"
-          f"RelayVSR X2 は Tela {relayvsr.TELA_TAG} 固定です。更新する場合は C API と2倍拡大時の画角・時刻・音声を確認します。",
+          f"RelayVSR X2/X4 は Tela {relayvsr.TELA_TAG} 固定です。更新する場合は C API と2倍・4倍拡大時の画角・時刻・音声を確認します。",
     MCP: "Split のワークフロー編集・ノード照会。上流のツールや引数をリモート MCP で公開できるか。",
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
 }
@@ -33,7 +33,7 @@ ENGINES = (
     ("FlashVSR+", flashvsr.ENGINE_REPO, flashvsr.SOURCE_REV, "FlashVSR+ Turbo の推論コード・依存パッケージと L40S での2倍アップスケール。"),
 )
 MODELS = (
-    ("RelayVSR X2", relayvsr.MODEL_REPO, relayvsr.MODEL_REV, relayvsr.MODEL_FILES),
+    ("RelayVSR X2/X4", relayvsr.MODEL_REPO, relayvsr.MODEL_REV, relayvsr.MODEL_FILES),
     ("FlashVSR+ Turbo", flashvsr.MODEL_REPO, flashvsr.MODEL_REV, flashvsr.MODEL_FILES),
 )
 
@@ -252,7 +252,7 @@ def pinned_updates(seen):
         for path in changed:
             change = "削除" if path not in new else "追加" if path not in old else "内容変更"
             body += f"| `{path}` | {change} |\n"
-        body += "\n既存のエンジンでの重み読み込み、2倍アップスケールの出力・フレーム数・音声保持を確認します。"
+        body += "\n既存のエンジンでの重み読み込み、各倍率での出力・フレーム数・音声保持を確認します。"
         yield f"hf/{repo}", f"{name} の Hugging Face モデルの更新を確認する", body, key
 
 

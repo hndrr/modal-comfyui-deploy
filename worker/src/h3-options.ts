@@ -10,3 +10,4 @@ export const H3_QUANT_TEXT = ["int8", "int4", "w4a8", "nvfp4", "nvfp4a8"] as con
 export const H3_SAMPLERS = ["lcm", "euler", "piflow", "res_multistep", "res_2s"] as const;
 export const H3_GPUS = ["auto", "RTX-PRO-6000", "L40S"] as const;
 export const UPSCALE_MODELS = ["flashvsr", "relayvsr"] as const;
+export const upscaleArgs = (choice:string) => choice==="relayvsr4" ? {model:"relayvsr",scale:4} : {model:choice};

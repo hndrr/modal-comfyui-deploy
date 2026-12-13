@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from "react";
+import {upscaleArgs} from "../src/h3-options.ts";
 import {call,openLink,payload,type Args,type Result} from "./host";
 import {Preview,mediaLink,type Target} from "./media";
 import {Facts,bytes,errorText} from "./facts";
@@ -133,7 +134,7 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
     try{const r=await fn();if(from===identityRef.current)setReport(r)}catch(e){if(from===identityRef.current)setReport({tone:"error",text:errorText(e)})}finally{act(false)}}
   async function upscale():Promise<Report> {
     const source=mode==="inputs"?{filename:selected.filename}:{source_prompt_id:job,output_index:selected.index};
-    const args={...source,model:upscaleModel};
+    const args={...source,...upscaleArgs(upscaleModel)};
     const key=JSON.stringify(args);
     const requestId=upscaleRequests.current.get(key)??crypto.randomUUID();
     upscaleRequests.current.set(key,requestId);
@@ -208,9 +209,9 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
         {selected&&!target&&<div className="preview"><h2>{selected.filename}</h2>{mode==="outputs"&&fallback&&<button onClick={()=>void openLink(mediaLink(selected.url)??fallback)}>保存ページを開く</button>}</div>}
         {!directTarget&&selected?.kind==="video"&&kindOf(selected.filename)==="video"&&<div className="toolbar">
           <label>アップスケールモデル <select value={upscaleModel} disabled={busy} onChange={e=>setUpscaleModel(e.target.value)}>
-            <option value="flashvsr">FlashVSR+ Turbo</option><option value="relayvsr">RelayVSR X2</option>
+            <option value="flashvsr">FlashVSR+ Turbo</option><option value="relayvsr">RelayVSR X2</option><option value="relayvsr4">RelayVSR X4</option>
           </select></label>
-          <button disabled={busy} onClick={()=>void action(upscale)}>2倍に拡大</button>
+          <button disabled={busy} onClick={()=>void action(upscale)}>{upscaleArgs(upscaleModel).scale??2}倍に拡大</button>
         </div>}
         {!directTarget&&selected&&<div className="toolbar"><button disabled={busy} onClick={()=>void action(async()=>({tone:"ok",facts:await call("inspect_media",mode==="inputs"?{filename:selected.filename}:{prompt_id:job,index:selected.index})}))}>情報を調べる</button>
           {mode==="outputs"&&selected.kind!=="3d"&&<button disabled={busy} onClick={()=>void action(async()=>{const r=await call("reuse_output",{prompt_id:job,index:selected.index}) as {filename?:string};return {tone:"ok",text:`入力素材に追加しました: ${r.filename??selected.filename}`}})}>入力素材に追加</button>}</div>}

@@ -40,6 +40,14 @@ class FlashVSRInputTests(unittest.TestCase):
                 flashvsr.normalize_request({"filename": "clip.mp4", "model": model})
 
 
+    def test_scale_is_opt_in_and_x4_requires_relayvsr(self):
+        args = {"filename": "clip.mp4", "model": "relayvsr"}
+        self.assertEqual(flashvsr.normalize_request(args), flashvsr.normalize_request({**args, "scale": 2}))
+        self.assertEqual(flashvsr.normalize_request({**args, "scale": 4})[1]["scale"], 4)
+        for model, scale in (("flashvsr", 4), ("relayvsr", True), ("relayvsr", "4"), ("relayvsr", 3)):
+            with self.assertRaisesRegex(ValueError, "scale"):
+                flashvsr.normalize_request({**args, "model": model, "scale": scale})
+
     def test_source_job_and_index_validation(self):
         job_id = "f3c01c1a-4883-480e-9611-ebdd118e7055"
         source = {"source_prompt_id": job_id}
@@ -85,7 +93,7 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
             return await spawn(sys.executable, "-c", "import shutil,sys; shutil.copyfile(*sys.argv[1:])",
                                *args[-2:], **kwargs)
 
-        spec = {"id": self.spec["id"], "relayvsr": self.spec["flashvsr"]}
+        spec = {"id": self.spec["id"], "relayvsr": {**self.spec["flashvsr"], "scale": 4}}
         with patch.object(flashvsr.asyncio, "create_subprocess_exec", side_effect=render) as child:
             result = await relayvsr.relayvsr_worker(spec)
             self.assertEqual(await relayvsr.relayvsr_worker(spec), result)
@@ -94,6 +102,7 @@ class FlashVSRWorkerTests(unittest.IsolatedAsyncioTestCase):
         marker = json.loads((flashvsr.storage.JOBS / f'{spec["id"]}.started.json').read_text())
         self.assertEqual(marker["device"], "L40S")
         entry = result["history"]["outputs"]["1"]["images"][0]
+        self.assertTrue(entry["filename"].endswith("_upscaled_4x.mp4"))
         self.assertEqual((self.output / entry["subfolder"] / entry["filename"]).read_bytes(), self.source.read_bytes())
         self.volumes["output"].commit.aio.assert_awaited_once()
 
@@ -172,7 +181,7 @@ class UpscaleMetadataTests(unittest.TestCase):
             video.encode.side_effect = [[packet], []]
             render.return_value.__iter__.return_value = iter([MagicMock()])
             flashvsr.upscale(self.source, self.output, "relayvsr")
-            render.assert_called_once_with(Path("padded.mp4"), 256, 384)
+            render.assert_called_once_with(Path("padded.mp4"), 256, 384, 2)
             render.return_value.close.assert_called_once_with()
             target.add_stream.assert_called_with("libx264", rate=24)
             self.assertEqual(video.codec_context.sample_aspect_ratio, 1)
@@ -212,31 +221,32 @@ class RelayVSRFrameTests(unittest.TestCase):
                 lib = Mock()
                 batches = []
 
-                def render(engine, rgb, n, h, w):
+                def render(engine, rgb, n, h, w, scale):
                     batches.append(rgb[:, 0, 0, 0].tolist())
-                    output = np.repeat(np.repeat(rgb, 2, axis=1), 2, axis=2)
+                    output = np.repeat(np.repeat(rgb, scale, axis=1), scale, axis=2)
                     return output.ctypes.data_as(ct.POINTER(ct.c_uint8))
 
                 lib.relayvsr_render.side_effect = render
                 with patch.dict(sys.modules, av=av), patch.object(ct, "CDLL", return_value=lib):
-                    self.assertEqual(list(relayvsr.frames(Path("padded.mp4"), size, size)), list(range(count)))
+                    self.assertEqual(list(relayvsr.frames(Path("padded.mp4"), size, size, 4)), list(range(count)))
+                self.assertIn(b":x4:vae=", lib.tela_open.call_args.args[0][1])
                 self.assertEqual(batches, [list(range(start, end)) for start, end in spans])
-                lib.h3_open.assert_called_once()
-                lib.h3_close.assert_called_once_with(lib.h3_open.return_value)
+                lib.tela_open.assert_called_once()
+                lib.tela_close.assert_called_once_with(lib.tela_open.return_value)
 
     def test_tela_render_error_releases_engine(self):
         import numpy as np
 
         lib = Mock()
         lib.relayvsr_render.return_value = None
-        lib.h3_error.return_value = b"render failed"
+        lib.tela_error.return_value = b"render failed"
         av = MagicMock()
         av.open.return_value.__enter__.return_value.decode.return_value = [av.frame]
         av.frame.to_ndarray.return_value = np.zeros((64, 64, 3), np.uint8)
         with (patch.dict(sys.modules, av=av), patch.object(ct, "CDLL", return_value=lib),
               self.assertRaisesRegex(RuntimeError, "render failed")):
             next(relayvsr.frames(Path("padded.mp4"), 128, 128))
-        lib.h3_close.assert_called_once_with(lib.h3_open.return_value)
+        lib.tela_close.assert_called_once_with(lib.tela_open.return_value)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("av"),
@@ -263,19 +273,27 @@ class FlashVSRMediaTests(unittest.TestCase):
             return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a",
                                            "-c", "copy", "-f", "data", "-"])
 
-        for audio in (True, False):
-            with self.subTest(audio=audio), tempfile.TemporaryDirectory() as tmp:
+        def relay_frames(padded, width, height, scale):
+            import av
+            with av.open(str(padded)) as video:
+                for frame in video.decode(video=0):
+                    yield frame.reformat(width=width, height=height, format="rgb24")
+
+        for model, scale, audio in (("flashvsr", 2, True), ("flashvsr", 2, False),
+                                    ("relayvsr", 2, True), ("relayvsr", 4, True)):
+            with self.subTest(model=model, scale=scale, audio=audio), tempfile.TemporaryDirectory() as tmp:
                 source, output = Path(tmp, "input.mp4"), Path(tmp, "result.mp4")
                 command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=190x122:rate=30000/1001"]
                 if audio:
                     command += ["-itsoffset", "0.08", "-f", "lavfi", "-i", "sine=sample_rate=48000", "-c:a", "aac"]
                 run([*command, "-t", "0.8", "-vf", "select=not(eq(mod(n\\,4)\\,2))", "-fps_mode", "vfr",
                      "-c:v", "libx264", str(source)], check=True)
-                with patch.object(flashvsr.subprocess, "run", side_effect=render):
-                    flashvsr.upscale(source, output)
+                with (patch.object(flashvsr.subprocess, "run", side_effect=render),
+                      patch.object(relayvsr, "frames", relay_frames)):
+                    flashvsr.upscale(source, output, model, scale)
                 before, after = probe(source), probe(output)
-                self.assertEqual(after["streams"][0]["width"], 380)
-                self.assertEqual(after["streams"][0]["height"], 244)
+                self.assertEqual(after["streams"][0]["width"], 190 * scale)
+                self.assertEqual(after["streams"][0]["height"], 122 * scale)
                 self.assertEqual([f["best_effort_timestamp_time"] for f in after["frames"]],
                                  [f["best_effort_timestamp_time"] for f in before["frames"]])
                 if audio:
