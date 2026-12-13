@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {PHASE_LABEL,STATUS_LABEL,determinate,duration as elapsed,type Job} from "../dashboard/jobs";
 import type {Source} from "../src/studio-project";
-import {models,type MusicArgs} from "./music-form";
+import {models,type MusicArgs} from "../dashboard/music-form";
 import {clock,mediaUrl} from "./api";
 import {bytes,decode} from "./media";
 import {wav,peaks} from "./mix";

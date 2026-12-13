@@ -12,6 +12,12 @@ Split Studio は H3 による動画・画像生成、audio.cpp による作曲�
 
 Worker の secret に `SPLIT_REMOTE_MCP` を登録しておく必要があります（[MCP 設定・運用ガイド](../mcp/setup.md)）。Studio はその `split_hostname` のホストで動き、`owner_email` と一致するブラウザの利用者だけが開けます。音楽を使う場合は下記のモデル配置も必要です。サーバーを更新する際は [Split の手順](comfyui-split.md) に沿って Modal 側の専用ワーカーとゲートウェイを先に反映し、その後に Worker を更新します。
 
+### ブラウザ版の同梱を切り替える
+
+移行期間中は `worker/studio/` のブラウザ版を既定で同梱します。ブラウザ版を外すには `worker/` でビルド時に `SPLIT_STUDIO_UI=off` を指定します。たとえば `SPLIT_STUDIO_UI=off npm run deploy` で反映すると、所有者が `/studio` やその JS・CSS にアクセスしても 404 になります。`/studio/api/v1/`、MCP の制作画面、ComfyUI は引き続き利用できます。
+
+この設定は Worker の実行時 secret ではありません。再デプロイ時にも同じ設定を指定してください。設定がなく、ブラウザ版のソースがない場合は自動で同梱を省きます。`on` を明示すると、ソースがなければビルドに失敗します。
+
 ## ブラウザで使う
 
 `https://<SPLIT_PUBLIC_HOST>/studio` を開き、Cloudflare Access でログインします。
