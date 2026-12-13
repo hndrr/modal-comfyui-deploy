@@ -4,7 +4,8 @@ import {mediaHeaderValid} from "./media.ts";
 
 export type MediaSend = (path:string, init:RequestInit) => Promise<Response>;
 type Fetch = (request:Request) => Promise<Response>;
-const MAX_BYTES = 25 * 1024 * 1024;
+// Single PUT limit, matching comfy_split/media_delivery.py. Storage limits belong to Media.
+const MAX_BYTES = 100_000_000;
 const mimeKinds = {
   "image/png":"image", "image/jpeg":"image", "image/webp":"image", "image/gif":"image",
   "audio/wav":"audio", "audio/mpeg":"audio", "audio/mp4":"audio", "audio/ogg":"audio",
