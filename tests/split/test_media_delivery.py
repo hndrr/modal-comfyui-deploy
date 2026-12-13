@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import uuid
 
 from aiohttp import web
@@ -119,20 +119,29 @@ class MediaDeliveryTests(unittest.IsolatedAsyncioTestCase):
         videos = []
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for size in (100_000_001, 100_000_000):
+            (root / "clips").mkdir()
+            for size in (100_000_001, 100_000_000, 75_000_000, 10_000_000):
                 name = f"{size}.mp4"
-                with (root / name).open("wb") as file:
+                with (root / "clips" / name).open("wb") as file:
                     file.truncate(size)
-                videos.append({"type": "output", "filename": name})
+                videos.append({"type": "output", "subfolder": "clips", "filename": name})
             job = {"id": str(uuid.uuid4()), "status": "completed",
                    "history": {"outputs": {"1": {"videos": videos}}}}
-            with patch.object(media_delivery, "_register", return_value=(200, {"status": "ready"}, None)) as register, \
-                 self.assertLogs("comfy_split.media_delivery", level="WARNING"):
-                count = await media_delivery.deliver_job(config, root, job, asyncio.Lock(), client=Mock())
-        self.assertEqual(count, 1)
-        register.assert_awaited_once()
-        self.assertEqual(register.await_args.args[2]["size_bytes"], 100_000_000)
-        self.assertEqual(register.await_args.args[3], {"prompt_id": job["id"], "index": 1})
+            reservation = {"status": "upload_required", "media_id": str(uuid.uuid4()), "upload_id": str(uuid.uuid4())}
+            client = MagicMock()
+            response = client.put.return_value.__aenter__.return_value
+            response.status = 200
+            response.content.read = AsyncMock(side_effect=[b'{"status":"ready"}', b""] * 3)
+            with patch.object(media_delivery, "_register", return_value=(200, reservation, None)) as register, \
+                 self.assertLogs("comfy_split.media_delivery", level="WARNING") as logs:
+                count = await media_delivery.deliver_job(config, root, job, asyncio.Lock(), client=client)
+        self.assertEqual(count, 3)
+        self.assertIn(f"{job['id']} (clips/100000001.mp4)", logs.output[0])
+        self.assertEqual([call.args[2]["size_bytes"] for call in register.await_args_list],
+                         [100_000_000, 75_000_000, 10_000_000])
+        self.assertEqual([call.args[3] for call in register.await_args_list],
+                         [{"prompt_id": job["id"], "index": i} for i in (1, 2, 3)])
+        self.assertEqual([call.kwargs["timeout"].total for call in client.put.call_args_list], [120, 90, 60])
 
     async def test_deliver_job_stops_cleanly_on_service_failure(self):
         calls = 0

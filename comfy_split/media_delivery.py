@@ -209,7 +209,8 @@ async def deliver_job(config, output_root, job, lock, *, client=None):
             log.warning("Auto media delivery skipped unreadable output %s: %s", output_path, exc)
             continue
         if not 0 < size <= MAX_BYTES:
-            log.warning("Auto media delivery skipped for %s: %d bytes outside 1..%d", prompt_id, size, MAX_BYTES)
+            log.warning("Auto media delivery skipped for %s (%s): %d bytes outside 1..%d",
+                        prompt_id, output_path, size, MAX_BYTES)
             continue
         entry = {
             "source_id": config.source_id,
@@ -251,7 +252,8 @@ async def deliver_job(config, output_root, job, lock, *, client=None):
                 },
                 data=_stream_output(output_root, output_path, file_version, size, lock, source_errors),
                 allow_redirects=False,
-                timeout=ClientTimeout(total=60),
+                # Keep the 60 s floor and scale up to Media's 120 s upload deadline.
+                timeout=ClientTimeout(total=max(60, 120 * size / MAX_BYTES)),
             ) as put_response:
                 put_data = await _read_json(put_response)
                 put_code = _error_code(put_data)
