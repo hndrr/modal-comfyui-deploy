@@ -231,7 +231,7 @@ function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:b
 const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","cuda_graph","window_overlap","window_rope",
   "crf","spark","dwd_adapter","diff_diffusion"] as const;
 type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
-type Reference={filename:string;size?:string};
+type Reference={filename:string;size?:string;prompt_only?:boolean};
 type RefMod={name:string;strength?:number;copies?:number};
 type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
 export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
@@ -279,6 +279,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const hasKeyframes=remake||!!first||!!last||referenceImages.some(ref=>ref.pin!=="");
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   function changePreset(next:string){
+    if(next.startsWith("viggle_remake_"))setRefs(rows=>rows.map(r=>({...r,prompt_only:false})));
     setExtra({});setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
   useEffect(()=>{
@@ -309,8 +310,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
     let pin=0;
     setRefs(s.refs?.length?s.refs.map(ref=>{
-      const {filename,size}=typeof ref==="string"?{filename:ref}:ref;
-      return {filename,size,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""};
+      const {filename,size,prompt_only}=typeof ref==="string"?{filename:ref}:ref;
+      return {filename,size,prompt_only,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""};
     }):[{filename:"",pin:""}]);
     setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
     setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
@@ -368,7 +369,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     }
     if(refmods.length)args.refmods=refmods;
     if(mode!=="image"){
-      const files=refs.filter(r=>r.filename).map(({filename,size})=>size?{filename,size}:filename);
+      const files=refs.filter(r=>r.filename).map(({filename,size,prompt_only})=>
+        size||prompt_only?{filename,size,prompt_only:prompt_only||undefined}:filename);
       if(files.length)args.refs=files;
       const pins=referenceImages.map(ref=>ref.pin===""?null:Number(ref.pin));
       if(pins.some(pin=>pin!==null))args.pins=pins;
@@ -390,6 +392,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(!inRange(gpuLimit,10,100,true))return "GPU 稼働率は 10〜100 の整数で指定してください。";
     if(shift==="custom"&&![shiftVideo,shiftAudio].every(v=>/^\d+(?:\.\d+)?$/.test(v)))return "シフトには 0 以上の数値を指定してください。";
     if(mode!=="image"){
+      if((audio==="forced"||audio==="window")&&referenceVideos.some(r=>r.prompt_only)&&!refs.some(r=>/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename)))
+        return "プロンプトの解釈だけに使う動画からは音声を固定できません。参照素材に音声ファイルを追加してください。";
       if(audio==="window"){
         if(![audioStart,audioEnd].every(v=>/^(?:\d+|\d*\.\d{1,3})$/.test(v)))return "音声の開始と終了を秒単位で、小数第3位まで指定してください。";
         if(Number(audioStart)>=Number(audioEnd)||Number(audioEnd)>frames/FPS)return "音声の終了は開始より後、動画の長さ以内にしてください。";
@@ -510,21 +514,30 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               <small className="c-muted c-note">参照音声または参照動画の音を指定区間だけ残し、前後の音を生成します。</small>
             </>}
             <Field label="ネガティブプロンプト（任意）" rows={2} maxLength={8192} value={negative} onChange={setNegative}/>
-            {mode!=="image"&&<div className="c-grid">
-              {refs.map((ref,i)=>referenceImages.includes(ref)&&<label key={i} className="c-field">
-                <span>参照画像 {i+1} の固定位置（{ref.filename}）</span>
-                <select className="c-select" value={ref.pin} onChange={e=>{
-                  const pin=e.target.value;
-                  setRefs(rows=>rows.map((r,j)=>i===j?{...r,pin}:r));
-                }}>
-                  <option value="">固定しない</option>
-                  {Array.from({length:frames},(_,f)=><option key={f} value={f}
-                    disabled={first!==""&&f===0||last!==""&&f===frames-1||referenceImages.some(r=>r!==ref&&r.pin===String(f))}>{secondsLabel(f)}</option>)}
-                </select>
-              </label>)}
-              {hasKeyframes&&<Field label="キーフレームの固定を解除するノイズレベル"
-                hint="0 は最後まで固定。値が大きいほど早く解除します。" type="number" min={0} max={1} step="any" placeholder={remake?"0.9":"0"} value={until} onChange={setUntil}/>}
-            </div>}
+            {mode!=="image"&&refs.map((ref,i)=>{
+              const image=referenceImages.includes(ref);
+              if(!image&&(remake||!referenceVideos.includes(ref)))return null;
+              return <div className="c-grid" key={i}>
+                <label className="c-field">
+                  <span>参照{image?"画像":"動画"} {i+1} の使い方（{ref.filename}）</span>
+                  <select className="c-select" value={ref.prompt_only?"prompt":ref.pin} onChange={e=>{
+                    const value=e.target.value;
+                    setRefs(rows=>rows.map((r,j)=>i===j?{...r,prompt_only:value==="prompt",pin:value==="prompt"?"":value}:r));
+                  }}>
+                    <option value="">{image?"固定しない":"通常の参照"}</option>
+                    {!remake&&<option value="prompt">プロンプトの解釈のみ</option>}
+                    {image&&Array.from({length:frames},(_,f)=><option key={f} value={f}
+                      disabled={first!==""&&f===0||last!==""&&f===frames-1||referenceImages.some(r=>r!==ref&&r.pin===String(f))}>{secondsLabel(f)}に固定</option>)}
+                  </select>
+                </label>
+                {image&&<Choice label={`参照画像 ${i+1} のサイズ`} value={ref.size??"match"}
+                  onChange={v=>setRefs(rows=>rows.map((r,j)=>i===j?{...r,size:v==="match"?undefined:v}:r))}
+                  options={[["match","出力に合わせる"],["max","短辺を最大 2048 px にする"],
+                    ...ref.size&&!["match","max"].includes(ref.size)?[ref.size]:[]]}/>}
+              </div>;
+            })}
+            {mode!=="image"&&hasKeyframes&&<Field label="キーフレームの固定を解除するノイズレベル"
+              hint="0 は最後まで固定。値が大きいほど早く解除します。" type="number" min={0} max={1} step="any" placeholder={remake?"0.9":"0"} value={until} onChange={setUntil}/>}
             {canvas&&<div className="c-grid">
               <Field label="編集の強さ" hint="小さいほど元の絵を残します" placeholder="1.0" type="number" min={0} max={1} step="any" value={denoise} onChange={setDenoise} validate={denoiseError}/>
               {mask&&<Checkbox className="c-checkbox" isSelected={facefix} onChange={setFacefix}><span className="c-check" aria-hidden/>FaceFix（マスク領域を拡大して補正）</Checkbox>}

@@ -370,7 +370,9 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if not isinstance(raw_refs, list) or len(raw_refs) > max_refs:
         raise ValueError(f"refs must be an array of at most {max_refs} items")
     refs = []
+    image_refs = []
     video_ref_count = 0
+    has_vae_guide = False
     audio_ref_count = 0
     for idx, entry in enumerate(raw_refs):
         if isinstance(entry, str):
@@ -380,23 +382,35 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         fname = validate_relpath(entry.get("filename"), f"refs[{idx}].filename", exts=REF_EXTS)
         ext = PurePosixPath(fname).suffix.lower()
         ref_item = {"filename": fname}
+        prompt_only = entry.get("prompt_only", False)
+        if type(prompt_only) is not bool:
+            raise ValueError(f"refs[{idx}].prompt_only must be a boolean")
+        ref_size = entry.get("size")
+        image_size_mode = ref_size in ("match", "max")
+        if (prompt_only or image_size_mode) and TELA_VERSION < (0, 5, 20):
+            raise ValueError("prompt_only and reference sizes match/max require Tela v0.5.20 or later")
+        if prompt_only:
+            if is_remake or ext in AUDIO_EXTS or (mode == "image" and ext in VIDEO_EXTS):
+                raise ValueError(f"refs[{idx}].prompt_only requires an image or a video guide outside Viggle Remake")
+            ref_item["prompt_only"] = True
         if ext in VIDEO_EXTS:
             video_ref_count += 1
+            has_vae_guide = has_vae_guide or not prompt_only
             if video_ref_count > 1 and not multi_video:
                 raise ValueError("multiple guide videos require mode='ref2va' without Viggle Remake")
-            if entry.get("size") is not None:
-                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=False)
+            if ref_size is not None:
+                ref_item["size"] = _validate_size(ref_size, f"refs[{idx}].size", allow_wh=False)
         elif ext in AUDIO_EXTS:
             audio_ref_count += 1
             if audio_ref_count > 1:
                 raise ValueError("refs accepts at most 1 reference audio file")
-            if entry.get("size") is not None:
+            if ref_size is not None:
                 raise ValueError(f"refs[{idx}].size is not supported for audio references")
         else:
-            if entry.get("size") is not None:
-                ref_item["size"] = _validate_size(entry["size"], f"refs[{idx}].size", allow_wh=True)
+            if ref_size is not None:
+                ref_item["size"] = ref_size if image_size_mode else _validate_size(ref_size, f"refs[{idx}].size")
+            image_refs.append(ref_item)
         refs.append(ref_item)
-    image_ref_count = len(refs) - video_ref_count - audio_ref_count
 
     canvas = raw.get("canvas")
     if canvas is not None:
@@ -443,7 +457,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if type(copies) is not int or not 1 <= copies <= 10:
             raise ValueError(f"refmods[{idx}].copies must be an integer in 1..10")
         refmods.append({"name": name, "strength": strength, "copies": copies})
-    if is_remake and (not video_ref_count or not (image_ref_count or refmods)):
+    if is_remake and (not video_ref_count or not (image_refs or refmods)):
         raise ValueError("Viggle Remake requires a guide video and at least one reference image or visual RefMod")
 
     size = raw.get("size")
@@ -475,10 +489,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         audio = raw.get("audio", "forced" if is_remake else "generate")
         if audio not in AUDIO_MODES:
             raise ValueError(f"audio must be one of: {', '.join(AUDIO_MODES)}")
-        if audio == "forced" and video_ref_count > 1 and not audio_ref_count:
-            raise ValueError("audio='forced' with multiple guide videos requires a separate audio file in refs")
-        if audio == "forced" and video_ref_count == 0 and audio_ref_count == 0:
-            raise ValueError("audio='forced' requires a guide video or reference audio file in refs")
+        if audio == "forced" and not audio_ref_count:
+            if video_ref_count > 1:
+                raise ValueError("audio='forced' with multiple guide videos requires a separate audio file in refs")
+            if not has_vae_guide:
+                raise ValueError("audio='forced' requires a guide video without prompt_only or a reference audio file in refs")
         output_format = raw.get("output_format") or "mp4"
         if output_format != "mp4":
             raise ValueError("output_format for video must be 'mp4'")
@@ -499,8 +514,10 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     pins = raw.get("pins", [])
     if not isinstance(pins, list) or any(pin is not None and (type(pin) is not int or not 0 <= pin < frames) for pin in pins):
         raise ValueError("pins must contain frame indices in [0, frames) or null for unpinned images")
-    if pins and (mode == "image" or len(pins) != image_ref_count):
+    if pins and (mode == "image" or len(pins) != len(image_refs)):
         raise ValueError("pins requires video generation and one frame index per reference image in refs")
+    if any(pin is not None and ref.get("prompt_only") for pin, ref in zip(pins, image_refs)):
+        raise ValueError("pins must use null for prompt_only images")
     pinned = [pin for pin in pins if pin is not None]
     if pins and not pinned:
         raise ValueError("omit pins to leave all reference images unpinned")
@@ -615,11 +632,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if mode != "image" and _is_multi_window(frames, window_frames):
         if sampler == "res_multistep":
             blend, *options = (window_blend or "auto").split(":")
-            # Auto averages windows with a guide video and pins them otherwise.
+            # Prompt-only videos supply no guide latents, so auto pins their windows.
             # Warmup that covers every sampling step also acts as a pin.
             step_count = len(knots.split(",")) - 1 if knots else steps
             warmup_steps = int(options[0]) if options and options[0].isdigit() else 1
-            if (blend == "average" or (blend == "auto" and video_ref_count)
+            if (blend == "average" or (blend == "auto" and has_vae_guide)
                     or (blend == "warmup" and (step_count is None or warmup_steps < step_count))):
                 raise ValueError("res_multistep cannot mix overlapping windows; use window_blend='pin'")
         if dwd_adapter:
@@ -723,11 +740,12 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(models_root / "loras", spec["dwd_adapter"], "dwd_adapter")
     vae_root = models_root / "vae"
     refs = spec.get("refs") or ()
-    has_image_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in IMAGE_EXTS for ref in refs)
+    vae_refs = [PurePosixPath(ref["filename"]).suffix.lower() for ref in refs if not ref.get("prompt_only")]
+    has_image_ref = any(ext in IMAGE_EXTS for ext in vae_refs)
     if PRESETS.get(spec.get("preset"), {}).get("tela_preset") == "viggle-remake" and not has_image_ref:
         if not any(_has_visual_refmod(path) for path in refmods):
             raise ValueError("Viggle Remake requires a reference image or a visual RefMod; audio alone cannot supply it")
-    has_video_ref = any(PurePosixPath(ref["filename"]).suffix.lower() in VIDEO_EXTS for ref in refs)
+    has_video_ref = any(ext in VIDEO_EXTS for ext in vae_refs)
     if (spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
             or has_image_ref or (has_video_ref and spec["mode"] != "image")):
         _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
@@ -940,7 +958,11 @@ def build_render_payload(
         refs = []
         for item in spec["refs"]:
             path = str(input_root / item["filename"])
-            refs.append(f"{path}:{item['size']}" if item.get("size") else path)
+            if item.get("size"):
+                path += f":{item['size']}"
+            if item.get("prompt_only"):
+                path += ":prompt"
+            refs.append(path)
         payload["refs"] = refs
     if spec.get("size"):
         payload["size"] = spec["size"]

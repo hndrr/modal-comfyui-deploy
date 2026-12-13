@@ -134,10 +134,12 @@ class TelaValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "basis LoRA"):
                     tela.normalize_request({**raw, "loras": []})
 
+    @patch.object(tela, "TELA_VERSION", (0, 5, 20))
     def test_res_multistep_accepts_sequential_windows_and_rejects_blending(self):
         raw = {"mode": "ref2va", "prompt": "ok", "sampler": "res_multistep",
                "frames": 124, "window_frames": 39, "steps": 4}
         for options in ({"window_blend": "average", "frames": 39}, {},
+                        {"refs": [{"filename": "guide.mp4", "prompt_only": True}]},
                         {"window_blend": "pin:5", "refs": ["guide.mp4"]}, {"window_blend": "warmup:4"}):
             with self.subTest(options=options):
                 spec, _, _ = tela.normalize_request({**raw, **options})
@@ -290,6 +292,48 @@ class TelaValidationTests(unittest.TestCase):
         self.assertEqual(ref_spec["frames"], 719)
         self.assertEqual(ref_spec["audio"], "forced")
         self.assertEqual(len(ref_spec["refs"]), 4)
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 20))
+    def test_reference_controls_preserve_input_paths_and_pin_order(self):
+        request = {"mode": "ref2va", "prompt": "garden", "refs": [
+            {"filename": "guide.mp4", "prompt_only": True, "size": "0.28mp"},
+            {"filename": "ref.png", "prompt_only": True, "size": "max"},
+            "voice.wav", {"filename": "ref2.jpg", "size": "match"},
+        ], "audio": "forced", "pins": [None, 12]}
+        spec, _, _ = tela.validate_request(request, models_root=self.models, input_root=self.inputs)
+        self.assertEqual(spec["refs"][1]["filename"], "ref.png")
+        payload = tela.build_render_payload(spec, Path("/tmp/out.mp4"), input_root=self.inputs)
+        self.assertEqual(payload["refs"], [str(self.inputs / name) for name in (
+            "guide.mp4:0.28mp:prompt", "ref.png:max:prompt", "voice.wav", "ref2.jpg:match")])
+        self.assertEqual(payload["pins"], "none,12")
+        self.assertEqual(tela.soundtrack_path(spec, self.inputs), (self.inputs / "voice.wav").resolve())
+
+        (self.models / "vae" / tela.VIDEO_VAE_INT8).unlink()
+        image = {"mode": "image", "prompt": "garden", "refs": [request["refs"][1]]}
+        tela.validate_request(image, models_root=self.models, input_root=self.inputs)
+        with self.assertRaisesRegex(ValueError, "video_vae"):
+            tela.validate_request({**image, "refs": ["ref.png"]}, models_root=self.models, input_root=self.inputs)
+
+    def test_unsupported_reference_controls_are_rejected_before_queueing(self):
+        base = {"mode": "ref2va", "prompt": "garden"}
+        image = {"filename": "ref.png", "prompt_only": True}
+        video = {"filename": "guide.mp4", "prompt_only": True}
+        with patch.object(tela, "TELA_VERSION", (0, 5, 19)):
+            for ref in (image, {"filename": "ref.png", "size": "max"}, {"filename": "ref.png", "size": "match"}):
+                with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "v0.5.20"):
+                    tela.normalize_request({**base, "refs": [ref]})
+        with patch.object(tela, "TELA_VERSION", (0, 5, 20)):
+            for params in (
+                {"refs": [{**image, "prompt_only": "false"}]},
+                {"refs": [{"filename": "voice.wav", "prompt_only": True}]},
+                {"refs": [{"filename": "guide.mp4", "size": "max"}]},
+                {"refs": [image], "pins": [0]},
+                {"refs": [video], "audio": "forced"},
+                {"refs": [video], "mode": "image"},
+                {"refs": ["guide.mp4", image], "preset": "viggle_remake_swap"},
+            ):
+                with self.subTest(params=params), self.assertRaises(ValueError):
+                    tela.normalize_request({**base, **params})
 
     def test_ref2va_multivideo_preserves_order_and_audio(self):
         request = {"mode": "ref2va", "prompt": "Move like <Video 1> in the light of <Video 2>.",
