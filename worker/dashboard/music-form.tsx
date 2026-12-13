@@ -2,16 +2,15 @@ import {useEffect,useState,useRef} from "react";
 import {ToggleButton,ToggleButtonGroup} from "react-aria-components";
 import {useRequestIds,type FormApi,type Submitted} from "./forms";
 
-export const models={ace_music:"ACE Music V1 Flash",ace_step:"ACE-Step 1.5 XL Turbo",yue2:"YuE2 3B",stable_audio:"Stable Audio 3 Medium"};
-export type MusicArgs={model:keyof typeof models;prompt:string;duration:number;gpu:string;lyrics?:string;seed?:number;
+const models={ace_music:"ACE Music V1 Flash",ace_step:"ACE-Step 1.5 XL Turbo",yue2:"YuE2 3B",stable_audio:"Stable Audio 3 Medium"};
+type MusicArgs={model:keyof typeof models;prompt:string;duration:number;gpu:string;lyrics?:string;seed?:number;
   bpm?:number;language?:string;keyscale?:string;timesignature?:string};
 const empty:MusicArgs={model:"ace_music",prompt:"",duration:30,gpu:"L4"};
-export function MusicForm({api,onSubmitted,onSending,source}:{api:FormApi;onSubmitted:Submitted;onSending?:(args?:MusicArgs)=>void;source?:MusicArgs}){
+export function MusicForm({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const alert=useRef<HTMLParagraphElement>(null);
   const [form,set]=useState(empty),[instrumental,toggle]=useState(false);
   const [busy,wait]=useState(false),[error,report]=useState(""),requests=useRequestIds();
   useEffect(()=>{if(error)alert.current?.scrollIntoView({block:"center"})},[error]);
-  useEffect(()=>{if(source){set({...source,seed:undefined});toggle(!source.lyrics);report("")}},[source]);
   const {model,prompt,duration,gpu,lyrics,bpm,language,keyscale,timesignature,seed}=form;
   const yue=model==="yue2",ace=model==="ace_step"||model==="ace_music",vocals=yue||ace&&!instrumental;
   const requireLyrics=yue||model==="ace_music"&&vocals;
@@ -22,12 +21,12 @@ export function MusicForm({api,onSubmitted,onSending,source}:{api:FormApi;onSubm
     const args={model,prompt:prompt.trim(),duration,gpu,seed:seed??-1,
       ...(vocals&&lyrics?.trim()?{lyrics:lyrics.trim()}:{}),...(ace&&language&&vocals?{language}:{}),
       ...(model==="ace_step"?{...(bpm?{bpm}:{}),...(keyscale?{keyscale}:{}),...(timesignature?{timesignature}:{})}:{})};
-    wait(true);report("");onSending?.(args);
+    wait(true);report("");
     try{
       const receipt=await api.submit("generate_music",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付を確認できません。もう一度押して確認してください。");
-      requests.done(args);onSubmitted(receipt.prompt_id,args.prompt,args);
-    }catch(e){onSending?.(undefined);report((e as Error).message)}finally{wait(false)}
+      requests.done(args);onSubmitted(receipt.prompt_id);
+    }catch(e){report((e as Error).message)}finally{wait(false)}
   }
   return <form className="composer song" onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2>曲の設定</h2>
@@ -60,8 +59,7 @@ export function MusicForm({api,onSubmitted,onSending,source}:{api:FormApi;onSubm
       </>}
       <label>GPU<select value={gpu} onChange={e=>edit({gpu:e.target.value})}><option>L4</option><option>L40S</option></select></label>
     </div>
-    <details><summary>シード設定</summary><label>シード<input type="number" min="0" max="4294967295" placeholder="ランダム" value={seed??""} onChange={e=>edit({seed:e.target.value===""?undefined:Number(e.target.value)})}/></label>
-      {source?.seed!==undefined&&<button type="button" className="c-button" onClick={()=>edit({seed:source.seed})}>元の値 {source.seed} を使う</button>}</details>
+    <details><summary>シード設定</summary><label>シード<input type="number" min="0" max="4294967295" placeholder="ランダム" value={seed??""} onChange={e=>edit({seed:e.target.value===""?undefined:Number(e.target.value)})}/></label></details>
     {error&&<p ref={alert} role="alert" className="c-result" data-tone="error">{error}</p>}
     <div className="song-submit"><button className="c-submit" disabled={disabled}>{busy?"送信中…":"曲を生成"} <span aria-hidden>↑</span></button></div>
   </form>

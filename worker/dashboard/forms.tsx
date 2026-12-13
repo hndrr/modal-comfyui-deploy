@@ -5,7 +5,7 @@ import {H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_V
 import "./forms.css";
 
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers, laid out as a prompt composer.
-// Studio passes a REST adapter, the MCP dashboard passes its tool-call adapter.
+
 export type Input={filename:string;kind?:string};
 export type InputPage={items?:Input[];next_offset?:number|null};
 export type ModelPage={models:string[];next_offset?:number|null};
@@ -17,12 +17,9 @@ export type FormApi={
   listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
   submit(tool:"generate_h3"|"generate_music"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
-  /** Rewrites a draft prompt (Studio only); the button is hidden without it. */
-  enhance?(prompt:string,mode:string):Promise<string>;
 };
-export type UpscaleSource={source_prompt_id:string;output_index:number};
-/** Called with the new prompt_id and a short description of the request (the prompt). */
-export type Submitted=(promptId:string,summary:string,args?:H3Draft|import("./music-form").MusicArgs)=>void;
+export type Submitted=(promptId:string)=>void;
+
 type Mode="fl2va"|"ref2va"|"image";
 const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8","anyflow2_t2va"],ref2va:["ref2va_pika6","anyflow2_ref2va","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
 const PRESET_LABEL:Record<(typeof H3_PRESETS)[number],string>={
@@ -152,7 +149,7 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
 
 const Chevron=()=><svg className="c-chevron" viewBox="0 0 16 16" aria-hidden><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 const Plus=()=><svg viewBox="0 0 24 24" aria-hidden><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>;
-const Sparkle=()=><svg viewBox="0 0 24 24" aria-hidden><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" fill="currentColor"/></svg>;
+
 const Arrow=()=><svg viewBox="0 0 24 24" aria-hidden><path d="M12 19V5m-6 6 6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 
 const KIND_LABEL:Record<string,string>={"image/*":"画像","video/*":"動画","audio/*":"音声"};
@@ -162,7 +159,7 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
   const [upload,setUpload]=useState<{name:string;percent:number}|null>(null),[error,setError]=useState(""),[done,setDone]=useState("");
   const [open,setOpen]=useState(false),[preview,setPreview]=useState<{url:string;video:boolean;name:string}>();
   const triggerRef=useRef<HTMLButtonElement>(null),dialogId=useId();
-  // A picker removed by a mode or source switch must not write its finished upload into the form.
+  // A picker removed by a mode switch must not write its finished upload into the form.
   const mounted=useRef(true),inFlight=useRef(false);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview.url)},[preview]);
@@ -233,32 +230,17 @@ function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
   return result?<p className="c-result" data-tone={result.tone} role={result.tone==="error"?"alert":"status"}>{result.text}</p>:null;
 }
 
-function Submit({busy,uploading,enhancing=false,label}:{busy:boolean;uploading:boolean;enhancing?:boolean;label:string}){
-  return <Button type="submit" className="c-submit" isDisabled={busy||uploading||enhancing}>
+function Submit({busy,uploading,label}:{busy:boolean;uploading:boolean;label:string}){
+  return <Button type="submit" className="c-submit" isDisabled={busy||uploading}>
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
 
-// Normalized settings without individual form controls are kept until the preset changes.
-const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","cuda_graph","window_overlap","window_rope",
-  "crf","spark","dwd_adapter","diff_diffusion"] as const;
-type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
 type Reference={filename:string;size?:string;prompt_only?:boolean};
-type Dial={name:string;strength?:number;hold?:boolean};
-type Control={name:string;control:string;strength?:number;start?:number;end?:number};
 type Lift={name:string;size?:string;scale?:number;stage1_steps?:number;stage2_steps?:number;split?:number;denoise?:number};
-type RefMod={name:string;strength?:number;copies?:number};
-type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
-export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
-  frames:number;seed:number;audio?:string;audio_window?:{start_ms:number;end_ms:number};output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
-  refs?:(string|Reference)[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
-  controlnet?:Control;dials?:Dial[];spark_reblock_reuse?:boolean;latent_upscaler?:Lift;
-  stop_after_step?:number;resume_step?:number;resume_from?:string;resume_lifted?:boolean;
-  refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
-  window_frames?:number;window_blend?:string;keyframe_until?:number};
-export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
-  const [attached,showAttachments]=useState(false),[attachmentKey,rekey]=useState(0);
+export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
+  const [attachmentKey,rekey]=useState(0);
   const [expanded,setExpanded]=useState(false);
-  const currentSource=useRef(source);
+
   const {inputs,error,reload}=useInputs(api),requests=useRequestIds(),uploads=useUploads();
   const [mode,setMode]=useState<Mode>("fl2va"),[preset,setPreset]=useState<string>("fl2va_turbo8");
   const [prompt,setPrompt]=useState(""),[negative,setNegative]=useState("");
@@ -274,9 +256,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const [until,setUntil]=useState("0");
   const [warmup,setWarmup]=useState("2"),[carry,setCarry]=useState("5");
   const [shiftVideo,setShiftVideo]=useState("6"),[shiftAudio,setShiftAudio]=useState("3");
-  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState<Mask>(""),[denoise,setDenoise]=useState("1.0");
-  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<RefMod[]>([]);
-  const [extra,setExtra]=useState<ExtraSettings>({});
+  const [canvas,setCanvas]=useState(""),[mask,setMask]=useState(""),[denoise,setDenoise]=useState("1.0");
+  const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<string[]>([]);
   const [controlModel,setControlModel]=useState(""),[control,setControl]=useState("");
   const [strength,setStrength]=useState("1"),[start,setStart]=useState("0"),[end,setEnd]=useState("1");
   const [dials,setDials]=useState<{name:string;strength:string;hold:boolean}[]>([]);
@@ -288,8 +269,6 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState("1.0"),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
-  // The draft before the last enhancement, so it can be restored until the prompt is edited.
-  const [enhancing,setEnhancing]=useState(false),[draft,setDraft]=useState<string>();
   const remake=preset.startsWith("viggle_remake_");
   const turbo=preset==="fl2va_turbo8",anyflow=preset.startsWith("anyflow2");
   const inheritedSteps=turbo?"8":anyflow?"4":"6";
@@ -305,75 +284,9 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   function changePreset(next:string){
     if(next.startsWith("viggle_remake_"))setRefs(rows=>rows.map(r=>({...r,prompt_only:false})));
     setLiftMode("");setReblock("");setControlModel("");setControl("");setDials([]);
-    setExtra({});setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
+    setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
-  useEffect(()=>{
-    if(!source)return;
-    currentSource.current=source;rekey(n=>n+1);setExpanded(false);
-    setResult(undefined);setDraft(undefined);setEnhancing(false);
-    if("sound" in source){
-      if(mode==="image")changeMode("fl2va");
-      const keep=refs.filter(r=>r.filename&&!/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename));
-      if(keep.length>=(mode==="ref2va"&&!remake?H3_MAX_REFS:9)){
-        setResult({tone:"error",text:"音声を追加するには参照素材を1つ外してください。"});showAttachments(true);return;
-      }
-      setAudioStart("0");setAudioEnd("");
-      setRefs([...keep,{filename:source.sound,pin:""}]);setAudio("forced");showAttachments(true);void reload();return;
-    }
-    const s=source;
-    changeMode(s.mode);changePreset(s.preset??"");
-    setExtra(Object.fromEntries(EXTRA_KEYS.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])));
-    setPrompt(s.prompt);setNegative(s.prompt_neg??"");setGpu(s.gpu??"auto");setFormat(s.output_format);
-    setVideoFrames(String(s.mode==="image"?73:s.frames));setSeed("-1");
-    setAudio(s.audio_window?"window":s.audio??"");
-    setAudioStart(s.audio_window?String(s.audio_window.start_ms/1000):"0");
-    setAudioEnd(s.audio_window?String(s.audio_window.end_ms/1000):"");
-    setGpuLimit(String(s.gpu_limit??100));setFirst(s.first_frame??"");setLast(s.last_frame??"");
-    const dims=s.size??(s.width?s.width+"x"+s.height:"832x480");
-    if(dims.endsWith("mp")){setResolution("mp");setMp(dims.slice(0,-2))}
-    else if(RESOLUTIONS.some(([v])=>v===dims))setResolution(dims);
-    else{const [w,h]=dims.split("x");setResolution("pixels");setWidth(w);setHeight(h)}
-    let pin=0;
-    setRefs(s.refs?.length?s.refs.map(ref=>{
-      const {filename,size,prompt_only}=typeof ref==="string"?{filename:ref}:ref;
-      return {filename,size,prompt_only,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""};
-    }):[{filename:"",pin:""}]);
-    setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
-    const cn=s.controlnet,lift=s.latent_upscaler;
-    setControlModel(cn?.name??"");setControl(cn?.control??"");setStrength(String(cn?.strength??1));
-    setStart(String(cn?.start??0));setEnd(String(cn?.end??1));
-    setDials((s.dials??[]).map(d=>({name:d.name,strength:String(d.strength??1),hold:!!d.hold})));
-    setReblock(s.spark_reblock_reuse===undefined?"":s.spark_reblock_reuse?"on":"off");
-    setLiftMode(s.stop_after_step?"stop":s.resume_from?"resume":lift?.stage1_steps?"split":lift?.denoise?"refine":lift?"lift":"");
-    setLiftModel(lift?.name??"");setTarget(lift?.size??String(lift?.scale??2));
-    setStage1(String(lift?.stage1_steps??2));setStage2(String(lift?.stage2_steps??1));
-    setSigma(String(lift?.split??""));setRefine(String(lift?.denoise??0.3));
-    setManualStep(String(s.stop_after_step??s.resume_step??2));setResumeId(s.resume_from??"");setLifted(!!s.resume_lifted);
-    setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
-    setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
-    if(!s.shift||s.shift==="6/3"||s.shift==="12/3")setShift(s.shift??"");
-    else{
-      const [video,audio]=s.shift.split("/");
-      setShift("custom");setShiftVideo(video);setShiftAudio(audio);
-    }
-    setUntil(String(s.keyframe_until??0));setWindowFrames(String(s.window_frames??""));
-    const blend=s.window_blend??"";
-    const [method,n,m]=blend.split(":");
-    const pinCarry=method==="pin"&&n&&/^\d+$/.test(n);
-    setWindowBlend(pinCarry?"pin-carry":method==="warmup"?"warmup":blend);
-    setWarmup(method==="warmup"?n??"":"2");
-    setCarry(pinCarry?n:method==="warmup"?m??"":"5");
-    showAttachments(!!(s.refs?.length||s.first_frame||s.last_frame||s.canvas));
-  },[source]);
-  async function enhance(){
-    if(!api.enhance||enhancing||busy||!prompt.trim())return;
-    setEnhancing(true);setResult(undefined);
-    try{
-      const next=await api.enhance(prompt,mode);
-      if(currentSource.current===source){setDraft(prompt);setPrompt(next)}
-    }catch(e){if(currentSource.current===source)setResult({tone:"error",text:errorText(e)})}
-    finally{if(currentSource.current===source)setEnhancing(false)}
-  }
+
   function changeMode(next:Mode){
     if(next===mode)return;
     setMode(next);changePreset(PRESETS[next][0]);setExpanded(false);
@@ -382,8 +295,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(next==="image"||mode==="image"){setFormat("");setCanvas("");setMask("");setDenoise("1.0");setFacefix(false)}
   }
   function build(){
-    const args:Record<string,unknown>={...extra,mode,prompt};
-    if(!canvas||!mask)delete args.diff_diffusion;
+    const args:Record<string,unknown>={mode,prompt};
     const number=(v:string)=>v.trim()===""?undefined:Number(v);
     const set=(key:string,value:unknown)=>{if(value!==undefined&&value!=="")args[key]=value};
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
@@ -402,7 +314,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       args.canvas=canvas;set("denoise",number(denoise));set("mask",mask);
       if(mask&&facefix)args.facefix=true;
     }
-    if(refmods.length)args.refmods=refmods;
+    if(refmods.length)args.refmods=refmods.map(name=>({name}));
     if(dials.length)args.dials=dials.map(d=>({...d,strength:Number(d.strength)}));
     if(mode!=="image"){
       if(controlModel)args.controlnet={name:controlModel,control,strength:Number(strength),start:Number(start),end:Number(end)};
@@ -429,7 +341,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       if(remake||first||last||pins.some(pin=>pin!==null))set("keyframe_until",number(until));
     }
     set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler||inheritedSampler);set("shift",shift==="custom"?`${shiftVideo}/${shiftAudio}`:shift);set("checkpoint",checkpoint.trim());
-    if(manualLift&&!steps&&!extra.knots&&!turbo)args.steps=Number(inheritedSteps);
+    if(manualLift&&!steps&&!turbo)args.steps=Number(inheritedSteps);
     // The video VAE setting is kept while switching modes, but stills must not send it.
     const quant=Object.fromEntries(Object.entries({dit,vae_video_dec:mode==="image"?"":vae,text}).filter(([,v])=>v));
     if(Object.keys(quant).length)args.quant=quant;
@@ -481,7 +393,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     }
   }
   async function submit(){
-    if(busy||uploads.busy||enhancing)return;
+    if(busy||uploads.busy)return;
     if(resolution==="mp"&&!(Number(mp)>=0.05&&Number(mp)<=20)){
       setResult({tone:"error",text:"画素数は 0.05〜20 MP で指定してください。"});return
     }
@@ -497,7 +409,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     try{
       const receipt=await api.submit("generate_h3",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
-      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id,prompt.trim(),args as H3Draft);
+      requests.done(args);setResult({tone:"ok",text:"受け付けました。"});onSubmitted(receipt.prompt_id);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*",onRemove?:()=>void)=>
@@ -515,10 +427,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     {hasRefs&&refs.length<(mode==="ref2va"&&!remake?H3_MAX_REFS:9)&&<Button className="c-attach-add" onPress={()=>setRefs(r=>[...r,{filename:"",pin:""}])}><Plus/>参照素材を追加</Button>}
   </div>;
   const summary=[size.replace("x"," × "),mode!=="image"&&secondsLabel(frames),seed!=="-1"&&seed&&`seed ${seed}`].filter(Boolean).join(" · ");
-  return <Form className={compact?"composer floating":"composer"} onSubmit={e=>{e.preventDefault();void submit()}}>
+  return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
     <h2 className="c-title">H3 で生成（Tela）</h2>
-    {compact?<Button className="attach-toggle" aria-label="参照素材を選択" aria-expanded={attached} onPress={()=>showAttachments(!attached)}>
-      <Plus/>{((mode!=="image"&&(hasRefs||first||last))||canvas)&&<i/>}</Button>:<>
     <ToggleButtonGroup className="c-segmented" aria-label="作るもの" selectionMode="single" disallowEmptySelection
       selectedKeys={[mode==="image"?"image":"video"]} onSelectionChange={keys=>changeMode(keys.has("image")?"image":mode==="image"?"fl2va":mode)}>
       <ToggleButton className="c-segment" id="video">動画</ToggleButton><ToggleButton className="c-segment" id="image">画像</ToggleButton>
@@ -528,9 +438,9 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
         options={mode==="image"?[["image","H3 Image"]]:[["fl2va","FL2VA（参照動画は1本まで）"],["ref2va","Ref2VA（複数の参照動画に対応）"]]}/>
       <Choice label="プリセット" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p]] as const),["","追加のプリセットなし"]]}/>
     </div>
-    <small className="c-muted c-note">{liftMode==="split"?`${stage1}+${stage2}ステップ`:steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
+    <small className="c-muted c-note">{liftMode==="split"?`${stage1}+${stage2}ステップ`:steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small>
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
-    <div hidden={compact&&!attached}><div className={mode==="image"?"c-attachments":"c-attachments c-video-inputs"} key={mode==="image"?"image"+attachmentKey:attachmentKey}>
+    <div className={mode==="image"?"c-attachments":"c-attachments c-video-inputs"} key={mode==="image"?"image"+attachmentKey:attachmentKey}>
       {mode!=="image"&&<>
         {mode==="fl2va"?frameInputs:referenceInputs}
         {!hasSecondary&&<Button className="c-attach-add" aria-expanded={expanded} isDisabled={uploads.busy} onPress={()=>setExpanded(!expanded)}>
@@ -539,29 +449,22 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
         {(expanded||hasSecondary)&&(mode==="fl2va"?referenceInputs:frameInputs)}
       </>}
       {picker("編集する素材",canvas,setCanvas,mode==="image"?"image/*,video/*":"video/*")}
-      {canvas&&picker("マスク（白い部分を編集）",typeof mask==="string"?mask:mask.filename,setMask,"image/*,video/*")}
+      {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
-    </div>
-    <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={v=>{setPrompt(v);setDraft(undefined)}} maxLength={16384} isDisabled={enhancing}>
-      <TextArea rows={compact?1:3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
+    <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={setPrompt} maxLength={16384}>
+      <TextArea rows={3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
     </TextField>
     <div className="c-bar"><div className="c-pills">
-      {compact?<>
-        <Choice pill label="モデル" value={mode} onChange={v=>changeMode(v as Mode)} options={[["fl2va","H3 · FL2VA"],["ref2va","H3 · Ref2VA"],["image","H3 · 画像"]]}/>
-        <Choice pill label="画質" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p].split(" · ")[0]] as const),["","標準"]]}/>
-        {mode!=="image"&&<Choice pill label="長さ" value={videoFrames} onChange={v=>{setVideoFrames(v);setRefs(rows=>rows.map(r=>Number(r.pin)>=Number(v)?{...r,pin:""}:r))}}
-          options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
-        <Choice pill label="サイズ" value={resolution} onChange={setResolution} options={RESOLUTIONS.map(([v,label])=>[v,v.includes("x")&&v!=="pixels"?v.replace("x","×"):label] as const)}/>
-      </>:<Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>}
+      <Choice pill label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?`自動（${gpuAuto} 優先）`:g] as const)}/>
       <DialogTrigger>
-        <Button className="c-pill">{compact?"詳細":<><span className="c-pill-key">設定</span>{summary}</>}<Chevron/></Button>
+        <Button className="c-pill"><span className="c-pill-key">設定</span>{summary}<Chevron/></Button>
         <Popover className="c-popover c-sheet c-settings" placement="top">
           <Dialog className="c-dialog" aria-label="生成の設定">
             <Heading slot="title" className="c-dialog-title">生成の設定</Heading>
             <div className="c-grid">
-              {compact&&<Choice label="GPU" value={gpu} onChange={setGpu} options={H3_GPUS.map(g=>[g,g==="auto"?"自動（"+gpuAuto+" 優先）":g] as const)}/>}
+
               <Choice label="解像度" value={resolution} onChange={setResolution} options={RESOLUTIONS}/>
               {resolution==="pixels"&&<>
                 <Choice label="幅（px）" value={width} onChange={setWidth} options={DIMENSIONS}/>
@@ -573,8 +476,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               }} options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
               <Choice label="シード" value={seed==="-1"?"random":"fixed"} onChange={v=>setSeed(v==="random"?"-1":"0")}
                 options={[["random","毎回ランダム"],["fixed","数値を固定"]]}/>
-              {source&&"seed" in source&&source.seed>=0&&
-                <Button className="c-button" onPress={()=>setSeed(String(source.seed))}>元のシード {source.seed} を使う</Button>}
+
               {seed!=="-1"&&<Field label="シード値" type="number" min={0} max={4294967295} value={seed} onChange={setSeed}/>}
               {mode!=="image"&&<Choice label="音声" value={audio||(remake?"forced":"generate")} onChange={setAudio}
                 options={[["generate","音声を生成"],["forced","参照素材の音声を使う"],["window","指定区間だけ音声を固定"],["none","音声なし"]]}/>}
@@ -617,14 +519,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               <Field label="編集の強さ" hint="小さいほど元の絵を残します" placeholder="1.0" type="number" min={0} max={1} step="any" value={denoise} onChange={setDenoise} validate={denoiseError}/>
               {mask&&<Checkbox className="c-checkbox" isSelected={facefix} onChange={setFacefix}><span className="c-check" aria-hidden/>FaceFix（マスク領域を拡大して補正）</Checkbox>}
             </div>}
-            <ModelFiles api={api} category="refmods" values={refmods.map(r=>r.name)}
-              onChange={names=>setRefmods(names.map((name,i)=>refmods[i]?.name===name?refmods[i]:refmods.find(r=>r.name===name)??{name}))} initial=""/>
-            {!!Object.keys(extra).length&&<details className="c-inherited">
-              <summary>元の作品から引き継ぐ追加設定</summary>
-              <p>モデルやプリセットを変更すると、以下の設定は解除されます。</p>
-              <pre>{JSON.stringify(extra,null,2)}</pre>
-              <Button className="c-button" onPress={()=>setExtra({})}>追加設定を外す</Button>
-            </details>}
+            <ModelFiles api={api} category="refmods" values={refmods} onChange={setRefmods} initial=""/>
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>{mode==="image"?"Steering Vectors":"生成制御 · ControlNet / Steering Vectors"}</Button></Heading>
               <DisclosurePanel><div className="c-field">
@@ -639,8 +534,8 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
                       <Field label="適用終了（0〜1）" type="number" min={0} max={1} step="any" value={end} onChange={setEnd}/>
                     </div>
                   </>}
-                  {extra.spark!==false&&<Choice label="Spark のブロック順" value={reblock} onChange={setReblock}
-                    options={[["","既定（再利用）"],["on","前のステップを再利用"],["off","毎ステップ計算"]]}/>}
+                  <Choice label="Spark のブロック順" value={reblock} onChange={setReblock}
+                    options={[["","既定（再利用）"],["on","前のステップを再利用"],["off","毎ステップ計算"]]}/>
                 </>}
                 <ModelFiles api={api} category="dials" initial="" values={dials.map(d=>d.name)}
                   onChange={names=>setDials(names.map(name=>dials.find(d=>d.name===name)??{name,strength:"1",hold:false}))}/>
@@ -669,7 +564,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
                 </>}
                 {manualLift&&<>
                   <Field label="途中保存のステップ" type="number" min={1} max={99} value={manualStep} onChange={setManualStep}/>
-                  {liftMode==="stop"?<small className="c-muted">映像と音声の途中データを非公開で保存します。完了後にジョブの詳細から再開できます。</small>:<>
+                  {liftMode==="stop"?<small className="c-muted">映像と音声の途中データを非公開で保存します。再開にはジョブの prompt_id と停止位置を使います。</small>:<>
                     <Field label="途中保存したジョブの prompt_id" spellCheck={false} value={resumeId} onChange={setResumeId}/>
                     <Checkbox className="c-checkbox" isSelected={lifted} onChange={setLifted}><span className="c-check" aria-hidden/>外部で拡大して戻したデータを使う</Checkbox>
                     <small className="c-muted">出力サイズは再開するデータに合わせます。モデルと生成ステップの設定は保存時と同じにしてください。</small>
@@ -680,7 +575,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">
-                <Choice label="生成ステップ数" value={steps} onChange={v=>{setSteps(v);setExtra(({knots:_,...rest})=>rest)}}
+                <Choice label="生成ステップ数" value={steps} onChange={setSteps}
                   options={[["",modelSchedule?stepLabel:`${inheritedSteps}（ステップ配分を維持）`],...Array.from({length:100},(_,i)=>String(i+1))]}/>
                 <Field label="プロンプトの強さ（CFG）" type="number" min={1} max={20} step="any" placeholder="1.0" value={cfg} onChange={setCfg}/>
                 <div>
@@ -719,22 +614,19 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
           </Dialog>
         </Popover>
       </DialogTrigger></div>
-      {draft!==undefined&&<Button className="c-pill" isDisabled={busy||enhancing} onPress={()=>{setPrompt(draft);setDraft(undefined)}}>元に戻す</Button>}
-      {api.enhance&&<Button className="c-pill c-enhance" isDisabled={busy||enhancing||!prompt.trim()} onPress={()=>void enhance()}>
-        <Sparkle/>{enhancing?"強化中…":"強化"}</Button>}
-      <Submit busy={busy} uploading={uploads.busy} enhancing={enhancing} label="生成"/>
+      <Submit busy={busy} uploading={uploads.busy} label="生成"/>
     </div>
     <Result result={result}/>
   </Form>;
 }
 
-export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:UpscaleSource;onSubmitted:Submitted}){
+export function UpscaleForm({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const {inputs,error,reload}=useInputs(api,"video"),requests=useRequestIds(),uploads=useUploads();
-  const [from,setFrom]=useState<"job"|"input">(source?"job":"input");
-  const [promptId,setPromptId]=useState(source?.source_prompt_id??""),[index,setIndex]=useState(String(source?.output_index??0));
+  const [from,setFrom]=useState<"job"|"input">("input");
+  const [promptId,setPromptId]=useState(""),[index,setIndex]=useState("0");
   const [filename,setFilename]=useState(""),[model,setModel]=useState<string>(UPSCALE_MODELS[0]);
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
-  useEffect(()=>{if(source){setFrom("job");setPromptId(source.source_prompt_id);setIndex(String(source.output_index))}},[source]);
+
   async function submit(){
     if(busy||uploads.busy)return;
     const args={...(from==="job"?{source_prompt_id:promptId.trim(),output_index:Number(index)}:{filename}),...upscaleArgs(model)};
@@ -744,7 +636,7 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       const receipt=await api.submit("upscale_video",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
       requests.done(args);setResult({tone:"ok",text:"受け付けました。"});
-      onSubmitted(receipt.prompt_id,from==="job"?`${promptId.trim().slice(0,8)} の出力 #${index} を${args.scale??2}倍に拡大`:`${filename} を${args.scale??2}倍に拡大`);
+      onSubmitted(receipt.prompt_id);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
@@ -767,4 +659,3 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
     <Result result={result}/>
   </Form>;
 }
-

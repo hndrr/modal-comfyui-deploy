@@ -1,4 +1,4 @@
-// generate_h3 choices shared by the MCP schema and the Studio/dashboard forms.
+// generate_h3 choices shared by the MCP schema and the dashboard forms.
 export const H3_MAX_REFS = 16;
 export const H3_MODES = ["fl2va", "ref2va", "image"] as const;
 export const H3_PRESETS = ["fl2va_turbo8", "ref2va_pika6", "image_pdd6", "viggle_remake_swap", "viggle_remake_edit", "anyflow2_t2va", "anyflow2_ref2va"] as const;
