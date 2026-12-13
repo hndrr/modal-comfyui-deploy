@@ -323,6 +323,20 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
         size:z.string().max(32).optional().describe("Megapixels for images or videos, e.g. 0.28mp. Images also accept WxH, or on Tela v0.5.20+ 'match' (default) or 'max' (short edge up to 2048px without enlargement)."),
         prompt_only:z.boolean().optional().describe("Tela v0.5.20+. Use an unpinned image or video guide only in the prompt encoder. Unavailable for audio files and Viggle Remake. To force audio with a prompt-only video, add a separate audio file."),
       })])).max(H3_MAX_REFS).optional().describe("Split input filenames. Both video modes can combine refs with opening and closing keyframes. In ref2va, refer to videos in order as <Video 1>, <Video 2>, etc. Multiple videos require no window_frames; forced audio requires a separate audio file. Viggle Remake takes one video."),
+      controlnet:z.object({name:relative,control:relative,strength:z.number().nonnegative().optional(),
+        start:z.number().min(0).max(1).optional(),end:z.number().min(0).max(1).optional()}).strict().optional()
+        .describe("Tela v0.5.20+ video. ControlNet weight in model_patches/ or controlnet/ and an input image/video. Defaults 1,0,1. Requires int8/bf16 DiT, no canvas, window_frames, caches or ref LoRA."),
+      dials:z.array(z.object({name:relative,strength:z.number().optional(),hold:z.boolean().optional()}).strict()).max(16).optional()
+        .describe("H3 steering vectors under dials/ or loras/dials/. Signed strengths default to 1. Hold protects a direction from other dials."),
+      spark_reblock_reuse:z.boolean().optional().describe("With video Spark, reuse sparse block ordering between steps (default true)."),
+      latent_upscaler:z.object({name:relative,scale:z.number().gt(0).max(4).optional(),size:z.string().max(32).optional(),
+        stage1_steps:z.number().int().positive().optional(),stage2_steps:z.number().int().positive().optional(),
+        split:z.number().gt(0).lt(1).optional(),denoise:z.number().gt(0).lte(1).optional()}).strict().optional()
+        .describe("H3 video 3D-Conv in latent_upscale_models/. Set scale (default 2) or size WxH. For automatic SelfLift use stage1_steps + stage2_steps (e.g. 2+1) and optional split sigma. For refinement use denoise alone. No remake, audio_window or manual steps."),
+      stop_after_step:z.number().int().positive().optional().describe("Manual SelfLift. Stop before the last step and save a private AV latent instead of an MP4. Keep the prompt_id and sampling schedule."),
+      resume_from:z.uuid().optional().describe("Manual SelfLift source prompt_id. Repeat the original settings and specify resume_step. Size must match the latent, or omit size."),
+      resume_step:z.number().int().positive().optional().describe("Original stop_after_step. Requires resume_from."),
+      resume_lifted:z.boolean().optional().describe("Use the separately uploaded lifted AV latent for resume_from (default false)."),
       canvas:relative.optional().describe("Split input to edit. For video output, supply a video with at least the requested number of frames."),
       mask:z.union([relative,z.object({
         filename:relative, invert:z.boolean().optional(), grow:z.number().int().min(0).max(256).optional(),

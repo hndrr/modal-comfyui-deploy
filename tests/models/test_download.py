@@ -31,6 +31,24 @@ class DownloadPersistenceTests(unittest.TestCase):
             volume.commit.assert_not_called()
             self.assertEqual([(root / path).read_bytes() for path in paths], [b"previous"] * 2)
 
+    def test_missing_only_reuses_a_verified_model_without_contacting_hub(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / "controlnet/pose.safetensors"
+            existing.parent.mkdir()
+            existing.write_bytes(b"existing")
+            hub = SimpleNamespace(hf_hub_download=Mock())
+            with (patch.dict("sys.modules", {"huggingface_hub": hub}),
+                  patch.object(preserve_model, "MODEL_DIR", root), patch.object(preserve_model, "_prune_progress"),
+                  patch.object(preserve_model, "_publish_progress")):
+                args = dict(repo_id="test/model", filename=existing.name, destination_subdir="model_patches", missing_only=True)
+                result = preserve_model.preserve_model.local(**args, expected_sha256=hashlib.sha256(b"existing").hexdigest())
+                self.assertTrue(result["reused"])
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    preserve_model.preserve_model.local(**args, expected_sha256="0" * 64)
+                hub.hf_hub_download.assert_not_called()
+                self.assertEqual(existing.read_bytes(), b"existing")
+
     def test_success_is_reported_only_after_the_volume_commit(self):
         self.run_download(commit_error=None)
 

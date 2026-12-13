@@ -75,6 +75,61 @@ class TelaValidationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @patch.object(tela, "TELA_VERSION", (0, 5, 20))
+    def test_video_controls_and_model_lookup(self):
+        for file in ("controlnet/pose.safetensors", "loras/dials/eye.safetensors", "dials/light.safetensors"):
+            path = self.models / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        body = {"mode": "ref2va", "prompt": "walk", "spark_reblock_reuse": False,
+                "controlnet": {"name": "pose.safetensors", "control": "guide.mp4", "strength": 1.5, "end": 0.8},
+                "dials": [{"name": "eye.safetensors", "strength": -1, "hold": True}, {"name": "light.safetensors"}]}
+        spec, _, _ = tela.validate_request(body, models_root=self.models, input_root=self.inputs)
+        with patch.dict(tela.MOUNTS, models=str(self.models), input=str(self.inputs)):
+            command = tela.build_serve_command(spec)
+        self.assertIn(f"{self.models}/controlnet/pose.safetensors:1.5:0:0.8", command)
+        self.assertIn(str(self.inputs / "guide.mp4"), command)
+        self.assertIn(f"{self.models}/loras/dials/eye.safetensors:-1:hold", command)
+        self.assertIn(f"{self.models}/dials/light.safetensors:1", command)
+        self.assertIn("spark-reblock-reuse=off", tela.build_render_payload(spec, Path("out.mp4"))["options"])
+        for invalid in ({"mode": "image"}, {"controlnet": {**body["controlnet"], "start": .9}},
+                        {"controlnet": {**body["controlnet"], "control": "../guide.mp4"}},
+                        {"quant": {"dit": "w4a8"}}, {"ref_cache": "auto"}, {"window_frames": 39},
+                        {"step_cache": "reuse"}, {"canvas": "guide.mp4"}, {"spark": False},
+                        {"loras": [{"name": "pose.safetensors", "mode": "ref"}]},
+                        {"dials": [{"name": "eye.safetensors:hold"}]}, {"dials": [{"name": "eye.safetensors", "hold": 1}]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                tela.normalize_request({**body, **invalid})
+        (self.inputs / "guide.mp4").unlink()
+        with self.assertRaisesRegex(ValueError, "controlnet.control"):
+            tela.validate_request(body, models_root=self.models, input_root=self.inputs)
+        with patch.object(tela, "TELA_VERSION", (0, 5, 19)), self.assertRaisesRegex(ValueError, "v0.5.20"):
+            tela.normalize_request(body)
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 20))
+    def test_native_lift_overrides_preset_schedule_and_checks_explicit_steps(self):
+        body = {"preset": "fl2va_turbo8", "prompt": "rain"}
+        model = {"name": "lift.safetensors"}
+        split = {**model, "stage1_steps": 2, "stage2_steps": 1, "split": 0.4}
+        with self.assertRaisesRegex(ValueError, "latent_upscaler"):
+            tela.validate_request({**body, "latent_upscaler": split}, models_root=self.models, input_root=self.inputs)
+        (self.models / "latent_upscale_models").mkdir()
+        (self.models / "latent_upscale_models/lift.safetensors").touch()
+        for lift, suffix in ((split, "x2:2+1:split=0.4"), ({**split, "size": "1664x960", "stage1_steps": 3}, "size=1664x960:3+1:split=0.4"),
+                             ({**model, "denoise": 0.3}, "x2:denoise=0.3"), ({"scale": 1.5, **model}, "x1.5")):
+            spec, _, _ = tela.validate_request({**body, "latent_upscaler": lift}, models_root=self.models, input_root=self.inputs)
+            if "stage1_steps" in lift:
+                self.assertNotIn("knots", spec)
+                self.assertEqual(spec["steps"], lift["stage1_steps"] + 1)
+            command = tela.build_serve_command(spec)
+            self.assertTrue(command[command.index("--latent-upscaler") + 1].endswith("/lift.safetensors:" + suffix))
+        for invalid in ({"steps": 4}, {"knots": [1, .2, .1, 0]}, {"stop_after_step": 1},
+                        {"latent_upscaler": {**model, "split": .5}}, {"latent_upscaler": {**split, "denoise": .2}},
+                        {"latent_upscaler": {**split, "size": "2mp"}}, {"latent_upscaler": {**split, "scale": True}},
+                        {"latent_upscaler": {**split, "stage1_steps": 0}}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                tela.normalize_request({**body, "latent_upscaler": split, **invalid})
+
     def test_presets_and_command_generation(self):
         spec, device, _ = tela.validate_request(
             {
@@ -681,6 +736,60 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         await api.start_server()
         self.addAsyncCleanup(api.close)
         return tela.TelaServer(port=api.port), requests, content
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 20))
+    @patch.object(tela, "RESTRICTED_HTTP", True)
+    async def test_selflift_cli_stop_and_private_resume(self):
+        from comfy_split import selflift
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(tela.MOUNTS, data=str(root), models=str(root / "models")))
+        self.enterContext(patch.multiple(tela, JOBS=root/"jobs", STATE=root/"state", OUTPUT=root/"output"))
+        job_id = "77777777-7777-4777-8777-777777777777"
+        args = {"mode": "fl2va", "prompt": "@private.txt", "steps": 4, "frames": 5, "seed": 123,
+                "size": "256x256", "audio": "none", "refs": ["ref.png"]}
+        spec, _, _ = tela.normalize_request({**args, "stop_after_step": 3})
+        cmd = tela.build_serve_command(spec, listen=None)
+        self.assertEqual(cmd[:2], ["tela", "render"])
+        self.assertNotIn("--allow-local-paths", cmd)
+        stub = root / "render.py"
+        stub.write_text("""
+import json, sys
+from pathlib import Path
+def value(key):
+    return sys.argv[sys.argv.index(key) + 1]
+assert value("--stop-after-step") == "3"
+assert Path(value("--prompt")[1:]).read_text() == "@private.txt"
+assert value("--ref").endswith("/ref.png")
+header = json.dumps({"video":{"shape":[24,2,16,16],"dtype":"F32","data_offsets":[0,49152]}}).encode()
+Path(value("--output")).write_bytes(len(header).to_bytes(8, "little") + header + bytes(49152))
+""")
+        vols = volume_mocks("input", "output", "data", "models")
+        with patch.object(tela, "build_serve_command", return_value=[sys.executable, str(stub)]):
+            result = await tela.run_tela_worker({"id": job_id, "tela": spec}, SimpleNamespace(put=remote_mock()),
+                                                SimpleNamespace(get_many=remote_mock([])), vols)
+        self.assertEqual(result["status"], "completed", result)
+        self.assertFalse(result["history"]["outputs"])
+        vols["output"].commit.aio.assert_not_awaited()
+        resume = {**args, "resume_from": job_id, "resume_step": 3, "seed": -1}
+        _seed_models(root / "models", root / "input")
+        def validate(body):
+            return tela.validate_request(body, models_root=root/"models", input_root=root/"input")[0]
+        for change in ({"resume_from": "../x"}, {"resume_step": 2}, {"size": "512x512"},
+                       {"steps": 5}, {"resume_lifted": True}, {"stop_after_step": 3}, {"size": "1mp"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate({**resume, **change})
+        original = selflift.latent_path(job_id)
+        lifted = selflift.latent_path(job_id, True)
+        header = json.dumps({"video": {"shape": [24, 2, 32, 32], "dtype": "F32", "data_offsets": [0, 196608]}}).encode()
+        lifted.write_bytes(len(header).to_bytes(8, "little") + header + bytes(196608))
+        del resume["size"]
+        for file, flag in ((original, False), (lifted, True)):
+            saved = validate({**resume, "resume_lifted": flag})
+            payload = tela.build_render_payload(saved, root/"video.mp4")
+            self.assertEqual(payload["seed"], 123)
+            self.assertEqual(payload["size"], "512x512" if flag else "256x256")
+            self.assertEqual(payload["options"], [f"canvas={file}", "resume-step=3", "denoise=1"])
 
     async def test_run_tela_worker_publishes_output_and_records_local_models_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
