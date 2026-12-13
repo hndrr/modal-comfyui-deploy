@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from "react";
+import {PHASE_LABEL,STATUS_LABEL,determinate,duration as elapsed,type Job} from "../dashboard/jobs";
 import type {Source} from "../src/studio-project";
-import {Credit,models,type MusicArgs} from "./music-form";
+import {models,type MusicArgs} from "./music-form";
 import {clock,mediaUrl} from "./api";
 import {bytes,decode} from "./media";
 import {wav,peaks} from "./mix";
@@ -9,8 +10,40 @@ import type {EditRequest} from "./editor";
 
 export type Take={source:Source;args?:MusicArgs;created:number;waveform?:{peaks:number[];duration:number}|null};
 
+export type TakeJob={id?:string;job?:Job;prompt:string;args?:MusicArgs;created:number;state:"sending"|"tracking"|"paused"|"copying"|"history"};
+const phases:Record<string,string>={...PHASE_LABEL,dispatching:"割り当て中",initializing:"モデル準備中",executing:"生成中",saving:"保存中"};
+
+function TakeStatus({entry,details}:{entry:TakeJob;details:(id:string)=>void}){
+  const {id,job,prompt,args,state}=entry;
+  const live=state==="tracking",history=state==="history";
+  const progress=live&&job&&determinate(job);
+  let label;
+  if(state==="sending")label="送信中";
+  else if(state==="paused")label="確認を一時停止";
+  else if(state==="copying")label="音源を転送中";
+  else if(history)label=job?STATUS_LABEL[job.status]:"端末の履歴";
+  else if(!job)label="受付済み";
+  else if(job.cancel_requested)label="中止を依頼中";
+  else label=job.phase==="unknown"?STATUS_LABEL[job.status]:phases[job.phase];
+  const running=live&&job?.status==="running"&&!job.cancel_requested&&job.phase!=="waiting_for_gpu";
+  return <button className="take-status" data-stage={history?job?.status??"history":running?"running":state}
+    disabled={!id} onClick={()=>id&&details(id)} title={id?"詳細を表示":undefined}>
+    <span className="take-symbol" aria-hidden="true"><Icon name="Music"/></span>
+    <span className="take-title"><strong>{prompt}</strong>
+      <small>{args?[models[args.model],clock(args.duration),args.gpu].join(" · "):"Music"}
+        {history&&job?.status==="completed"&&" · Modal に保存済み"}</small>
+    </span>
+    <span className="take-stage"><span role="status">{label}</span>
+      {progress?<small>{Math.floor(progress.value/progress.max*100)}%</small>:
+        job?.elapsed_seconds!=null&&!history&&state!=="copying"&&<small>経過 {elapsed(job.elapsed_seconds)}</small>}
+    </span>
+    {id&&<span className="take-detail" aria-hidden="true">›</span>}
+  </button>
+}
+
 const title=(t:Take)=>t.args?.prompt??t.source.name;
-export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}:{emptyTitle?:string;reload:()=>void;active:boolean;items:Take[];edit:(a:EditRequest)=>void;
+export function Takes({active,items,jobs,details,edit,reuse,sendSound,more,reload,emptyTitle}:{
+  jobs:TakeJob[];details:(id:string)=>void;emptyTitle?:string;reload:()=>void;active:boolean;items:Take[];edit:(a:EditRequest)=>void;
   reuse:(args:MusicArgs)=>void;sendSound:(b:Blob)=>Promise<void>;more:React.ReactNode}){
   const [current,select]=useState<Take>(),[ab,compare]=useState<(Take|undefined)[]>([]);
   const [pos,time]=useState(0),[duration,length]=useState(0),[volume,level]=useState(.8);
@@ -29,7 +62,15 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
     }).catch(()=>{/* The browser may still support playback without decoding a waveform. */});
     return ()=>{active=false};
   },[current]);
-  const rows=items.filter(t=>(!favs||stars.includes(t.source.id))&&(title(t)+" "+(t.args?models[t.args.model]:"")).toLowerCase().includes(query.toLowerCase()));
+  const matches=(text:string,args?:MusicArgs)=>(text+" "+(args?models[args.model]:"")).toLowerCase().includes(query.toLowerCase());
+  const rows=items.filter(t=>(!favs||stars.includes(t.source.id))&&matches(title(t),t.args));
+  const queue=jobs.filter(j=>j.state!=="history");
+  const history=jobs.filter(j=>j.state==="history"&&!favs&&matches(j.prompt,j.args));
+  const listing=history.length?[...rows,...history].sort((a,b)=>b.created-a.created):rows;
+  const queueRef=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(queueRef.current)queueRef.current.scrollTop=0;
+  },[queue[0]?.id]);
   function seek(p:number){if(player.current){player.current.currentTime=p;time(p)}}
   function listen(t:Take,match=false){
     const p=player.current!;report("");
@@ -62,13 +103,17 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
   const at=rows.findIndex(t=>t.source.id===current?.source.id);
   const shape=current?.waveform??(current&&shapes.get(current.source.id));
   return <div className="takes">
-    <div className="takes-head"><h2>Takes</h2><small>{rows.length}</small><Tool name="reuse" label="最新の曲を取得" act={reload}/>
+    <div className="takes-head"><h2>Takes</h2><small>{listing.length+queue.length}</small><Tool name="reuse" label="最新の曲を取得" act={reload}/>
       <label className="finder"><Icon name="search" size={15}/><input type="search" value={query} onChange={e=>search(e.target.value)} placeholder="曲を検索" aria-label="曲を検索"/></label>
       <Tool name="star" active={favs} act={()=>only(!favs)} label="お気に入りのみ"/></div>
     {error&&<p role="alert" className="alert">{error}</p>}
+    {!!queue.length&&<div className="take-queue" ref={queueRef} role="region" aria-label="曲の生成状況">
+      {queue.map(entry=><TakeStatus key={entry.id??"sending"} entry={entry} details={details}/>)}
+    </div>}
     <div className="take-list">
-      {!rows.length&&<Empty page="Music" title={items.length?"該当する曲がありません":emptyTitle??"最初の曲を作りましょう"} hint={items.length?"検索条件を変更してください":"完成した曲をここで試聴・比較できます。"}/>}
-      {rows.map(t=>{
+      {!queue.length&&!listing.length&&<Empty page="Music" title={items.length||jobs.length?"該当する曲がありません":emptyTitle??"最初の曲を作りましょう"} hint={items.length||jobs.length?"検索条件を変更してください":"完成した曲をここで試聴・比較できます。"}/>}
+      {listing.map(t=>{
+        if(!("source" in t))return <TakeStatus key={t.id} entry={t} details={details}/>;
         const {source:s,args}=t,wave=t.waveform??shapes.get(s.id),isCurrent=s.id===current?.source.id,fav=stars.includes(s.id);
         return <div key={s.id} className="take" data-active={isCurrent}>
           <Tool name={isCurrent&&playing?"pause":"play"} label={(isCurrent&&playing?"停止 ":"試聴 ")+title(t)+(s.media?"":"（Modal CPU）")} act={()=>listen(t)}/>
@@ -113,7 +158,6 @@ export function Takes({active,items,edit,reuse,sendSound,more,reload,emptyTitle}
       <div className="player-row">
         <Region from={from} to={to} limit={duration} change={(a,b)=>{start(a);end(b);if(a>=b)repeat(false)}}/>
         <Tool name="loop" label="区間ループ" active={loop} disabled={!valid} act={()=>{if(!loop)seek(from);repeat(!loop)}}/>
-        <span className="mobile-credit"><Credit/></span>
         <button className="soft" disabled={!current||busy} onClick={()=>void send()}>{busy?"転送中…":"H3に送る"}</button>
         <button className="primary" disabled={!current} onClick={()=>edit({source:current!.source,...(valid?{from,to}:{})})}>Editorで開く</button>
       </div>

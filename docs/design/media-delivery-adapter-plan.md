@@ -34,7 +34,7 @@
 - `pending`: `media_id`, `retry_after_seconds`。まだ利用可能なURLを返さない。
 - `upload_required`: `media_id`, `upload_id`。この時だけ本体を転送する。
 
-エラーはHTTP非2xxと `error.code`、任意の `error.retry_after_seconds`。本文や上流の例外をMCPへそのまま転記しない。現在の契約は1ファイル25 MiBまで。GLBは `kind: "3d"` / `model/gltf-binary`、SPZは `kind: "3d"` / `application/octet-stream`。MOV/MKVなど提供側非対応形式や上限超過は既存の原本取得へ戻す。
+エラーはHTTP非2xxと `error.code`、任意の `error.retry_after_seconds`。本文や上流の例外をMCPへそのまま転記しない。Split は[Cloudflare のリクエスト本文の上限](https://developers.cloudflare.com/workers/platform/limits/#request-and-response-limits)に合わせ、単一の PUT で100 MB（100,000,000 バイト）まで転送する。KV の25 MiB制限は配信先が判定する。GLBは `kind: "3d"` / `model/gltf-binary`、SPZは `kind: "3d"` / `application/octet-stream`。MOV/MKVなど提供側非対応形式や上限超過は既存の原本取得へ戻す。
 
 原本の識別は `source_id + output_path + source_etag` に統一する。ジョブID・種類別番号からファイルへの解決は本体で行い、提供側にはジョブ別名を登録しない。同じ参照の再登録は既存コピー・転送予約を再利用する。
 
