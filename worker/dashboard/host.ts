@@ -68,8 +68,18 @@ export function payload(result:Result):unknown {
   if (typeof text!=="string") return undefined;
   try{return JSON.parse(text)}catch{return text}
 }
+export function startingComfy(result?:Result) {
+  return !result?.isError && result?.structuredContent?.service==="comfyui" && result.structuredContent.status==="starting";
+}
 export async function call(name:string,args:Args={}):Promise<unknown> {
-  const result=await callRaw(name,args), data=payload(result);
+  let result=await callRaw(name,args);
+  // Only the readiness probe ran. A lost receipt or a tool error must never trigger a resend.
+  if(startingComfy(result)){
+    await new Promise(resolve=>setTimeout(resolve,2000));
+    result=await callRaw(name,args);
+    if(startingComfy(result))throw Error("ComfyUI の起動中です。操作はまだ実行されていません。少し待ってから再試行してください。");
+  }
+  const data=payload(result);
   if(result.isError) throw Error(typeof data==="string"?data:JSON.stringify(data));
   return data;
 }

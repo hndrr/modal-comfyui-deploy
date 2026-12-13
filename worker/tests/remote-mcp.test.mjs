@@ -180,6 +180,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const r=await (await request(jwt,'tools/call',{name:'create_workflow',arguments:{action:'node_info',node_type:'EmptyImage'}})).json();
   assert.equal(r.result.content[0].text,'node definition');
   assert.deepEqual(hits.map(r=>new URL(r.url).pathname),['/split/startup','/_remote_mcp/call']);
+  assert.equal(new URL(hits[0].url).search,'?comfy=1');
   for(const r of hits) {
     assert.equal(r.redirect,'manual');
     assert.equal(new URL(r.url).origin,origin);
@@ -292,7 +293,7 @@ test('a lost receipt uses exactly the same queue request on retry',async()=>{
  for (const device of ['auto-speed', 'CPU']) {
   const receipts=new Map();let commits=0,calls=0;
   const send=async(path,init)=>{
-    if(path==='/split/startup')return Response.json({ready:true});
+    if(path==='/split/startup?comfy=1')return Response.json({ready:true});
     assert.equal(path,'/_remote_mcp/submit');assert.equal(init.headers['X-Split-Remote-Tool'],'1'); const key=init.headers['Idempotency-Key'];
     assert.equal(key,'remote-mcp:job-1');calls++;
     if(!receipts.has(key)){commits++;receipts.set(key,init.body);throw new Error('connection lost after commit');}
@@ -318,29 +319,56 @@ test('409 reports a bounded gateway reason or a neutral rejection', async()=>{
     [JSON.stringify({error:["invalid"]}), ""], ["upstream error page", ""],
     [JSON.stringify({error:"x".repeat(9000)}), ""],
   ]) {
-    const r=await callSplit(async path => path==="/split/startup" ? Response.json({ready:true}) :
+    const r=await callSplit(async path => path==="/split/startup?comfy=1" ? Response.json({ready:true}) :
       new Response(body,{status:409}),"enqueue_workflow",{request_id:"key",workflow:{}});
     assert.equal(r.isError,true);
     assert.equal(r.content[0].text,"Request rejected with HTTP 409."+expected);
   }
 });
 
-test('initializing, timed-out and failed CPU never receive a prompt',async t=>{
-  let attempts=0;
-  const slow=async path=>{
-    assert.equal(path,'/split/startup');
-    if(attempts++===0) return Response.json({ready:false,failed:false});
-    throw new DOMException('timeout','TimeoutError');
-  };
-  const pending=await callSplit(slow,'enqueue_workflow',{});
-  assert.equal(attempts,2);assert.match(pending.content[0].text,/starting/);
-  const failed=await callSplit(async path=>{assert.equal(path,'/split/startup');return Response.json({ready:false,failed:true});},'enqueue_workflow',{});
+test('cold ComfyUI gates node reads and prompts across calls without replaying the operation',async t=>{
+  let now=0;
+  t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{now+=ms;queueMicrotask(fn)});
+  for(const [tool,args,route] of [
+    ['create_workflow',{action:'node_info',node_type:'EmptyImage'},'/_remote_mcp/call'],
+    ['enqueue_workflow',{request_id:'cold',workflow:{}},'/_remote_mcp/submit'],
+  ]) {
+    now=0;
+    const sent=[];
+    const send=async(path,init)=>{
+      if(path==='/split/startup?comfy=1')return Response.json({ready:now>=62_000});
+      sent.push([path,now,init.headers?.['Idempotency-Key']]);
+      return Response.json({prompt_id:'original',content:[]});
+    };
+    const pending=await callSplit(send,tool,args);
+    assert.deepEqual(sent,[]);
+    assert.ok(!pending.isError);
+    assert.equal(pending.structuredContent.status,'starting');
+    assert.equal(pending.structuredContent.service,'comfyui');
+    assert.deepEqual(JSON.parse(pending.content[0].text),pending.structuredContent);
+    assert.ok(now<60_000);
+    now+=pending.structuredContent.retry_after_seconds*1000;
+    const done=await callSplit(send,tool,args);
+    assert.ok(!done.isError);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0][0],route);
+    assert.ok(sent[0][1]>=62_000);
+    if(tool==='enqueue_workflow')assert.equal(sent[0][2],'remote-mcp:cold');
+  }
+});
+
+test('a timed-out probe is retryable but failed initialization is an error',async()=>{
+  const pending=await callSplit(async()=>{throw new DOMException('timeout','TimeoutError')},'enqueue_workflow',{});
+  assert.equal(pending.structuredContent.status,'starting');
+  const failed=await callSplit(async()=>Response.json({ready:false,failed:true}),'enqueue_workflow',{});
+  assert.equal(failed.isError,true);
   assert.match(failed.content[0].text,/initialization failed/);
 });
 
 test('model inventory scopes reads to one category, filters and paginates filenames',async()=>{
   const paths=[];
-  const send=async p=>{paths.push(p);return Response.json(p==='/split/startup'?{ready:true}:
+  const send=async p=>{paths.push(p);return Response.json(p==='/split/startup?comfy=1'?{ready:true}:
     p==='/models'?['loras','checkpoints']:['sub/B.safetensors','a.safetensors','skip.pt']);};
   const call=async args=>JSON.parse((await callSplit(send,'list_models',args)).content[0].text);
   assert.deepEqual((await call({})).categories,['checkpoints','loras']);
@@ -349,7 +377,7 @@ test('model inventory scopes reads to one category, filters and paginates filena
   assert.deepEqual((await call({category:'loras',query:'.SAFE',offset:1})).models,['sub/B.safetensors']);
   const bad=await callSplit(send,'list_models',{category:'../queue'});
   assert.ok(bad.isError);
-  assert.ok(paths.every(p=>['/split/startup','/models','/models/loras'].includes(p)));
+  assert.ok(paths.every(p=>['/split/startup?comfy=1','/models','/models/loras'].includes(p)));
 });
 
 test('management and production perform only the named operation after readiness',async()=>{
@@ -372,7 +400,7 @@ test('an external submission advertises only its trusted browser link, never a p
   const path='/mcp-approvals/'+Array(4).fill('a'.repeat(8)).join('.');
   for(const approval_path of [path,'//different.example/steal',path+'/media/0']){
     const send=async p=>{
-      if(p==='/split/startup')return Response.json({ready:true});
+      if(p==='/split/startup?comfy=1')return Response.json({ready:true});
       assert.equal(p,'/_remote_mcp/submit');
       return Response.json({status:'approval_required',approval_path,expires_at:1500,gpu:'L4',gpu_reason:'external'},{status:202});
     };

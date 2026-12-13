@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import {createRoot} from "react-dom/client";
 import {Tabs,TabsList,TabsTab} from "@ui-sdk/react/tabs";
-import {call,connect,getLaunch,openLink,payload,subscribe,type Section,type Args} from "./host";
+import {call,connect,getLaunch,openLink,payload,startingComfy,subscribe,type Section,type Args} from "./host";
 import {Jobs,type JobsData,type Job} from "./jobs";
 import {Assets,isDirectMedia,upload} from "./assets";
 import {MusicForm} from "./music-form";
@@ -43,7 +43,8 @@ function Receipt({tool,value}:{tool:string;value:unknown}){
 const terminal=new Set(["completed","failed","cancelled","canceled","not_found"]);
 function Workspace(){
   const launch=useSyncExternalStore(subscribe,getLaunch);
-  const initial=useMemo(()=>launch.result?payload(launch.result):undefined,[launch.result]), receipt=initial as Args|undefined;
+  const starting=startingComfy(launch.result);
+  const initial=useMemo(()=>launch.result&&!starting?payload(launch.result):undefined,[launch.result,starting]), receipt=initial as Args|undefined;
   const first=entry(launch.args),[override,navigate]=useState<Section>(),section=override??first;
   const initialId=String(launch.args.prompt_id??receipt?.prompt_id??"").toLowerCase()||undefined;
   const [visited,visit]=useState<Section[]>([]);
@@ -99,6 +100,7 @@ function Workspace(){
   return <main className="app"><header className="app-header"><strong>ComfyUI Split</strong></header>
     <Tabs value={section} onValueChange={v=>{if(v)navigate(v)}}><TabsList aria-label="制作・管理"><>{(Object.keys(labels) as Section[]).map(s=><TabsTab key={s} value={s}>{labels[s]}</TabsTab>)}</></TabsList></Tabs>
     {launch.error&&<p className="msg" data-tone="error" role="alert">{launch.error}</p>}
+    {starting&&<p className="msg" data-tone="info" role="status">ComfyUI の起動中です。操作はまだ実行されていません。少し待ってからチャットで同じ操作を再試行してください。</p>}
     {launch.result?.isError&&<p className="msg" data-tone="error" role="alert">{typeof initial==="string"?initial:initial!=null?JSON.stringify(initial):"ツールの呼び出しが失敗しました。"}</p>}
     {ownerUrl&&<div className="msg" data-tone="warn">外部サービスへの送信には本人の承認が必要です。 <button onClick={()=>void openLink(ownerUrl)}>承認内容を確認</button></div>}
     {directReceipt&&initial!=null&&<Receipt tool={tool} value={initial}/>}
@@ -110,7 +112,7 @@ function Workspace(){
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined} onJob={id=>{choose(id);navigate("jobs")}}/>}
       {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows request={editRequest} promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}
-      {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} result={first==="admin"?launch.result:undefined}/></div>}
+      {(section==="admin"||visited.includes("admin"))&&<div hidden={section!=="admin"}><Admin tool={first==="admin"?tool:""} args={first==="admin"?launch.args:{}} result={first==="admin"&&!starting?launch.result:undefined}/></div>}
     </>}
   </main>
 }
