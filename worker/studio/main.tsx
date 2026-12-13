@@ -8,8 +8,8 @@ import "./studio.css";
 
 import {API,api,request,mediaUrl} from "./api";
 import type {Source} from "../src/studio-project";
-import {MusicForm,Credit,type MusicArgs} from "./music-form";
-import {Takes,type Take} from "./takes";
+import {MusicForm,type MusicArgs} from "./music-form";
+import {Takes,type Take,type TakeJob} from "./takes";
 import {Editor,type EditRequest} from "./editor";
 import {Icon,Tool,Empty} from "./ui";
 const pages=["Create","Music","Editor","Library","Tools"] as const;
@@ -100,8 +100,8 @@ function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onRe
       <div className="s-detail-head"><Heading slot="title">{toolLabel(t.tool)}</Heading>
         <Button className="s-close" aria-label="閉じる" onPress={onClose}>×</Button></div>
       <span className="status-chip" data-tone={j?tone(j):"queue"}>{j?STATUS_LABEL[j.status]??j.status:"端末の履歴"}</span>
-      {progress&&<ProgressBar className="s-progress" value={progress.value} maxValue={progress.max} aria-label="動画生成の進捗">
-        {({valueText,percentage})=><><span>{progress.percent?`動画生成 ${valueText}`:`${progress.value} / ${progress.max}`}</span><span className="s-bar"><span style={{width:`${percentage}%`}}/></span></>}
+      {progress&&<ProgressBar className="s-progress" value={progress.value} maxValue={progress.max} aria-label="生成の進捗">
+        {({valueText,percentage})=><><span>{progress.percent?`生成 ${valueText}`:`${progress.value} / ${progress.max}`}</span><span className="s-bar"><span style={{width:`${percentage}%`}}/></span></>}
       </ProgressBar>}
       {t.prompt&&<p className="s-detail-prompt">{t.prompt}</p>}
       {j?.error&&<p className="msg" data-tone="error">{[j.error.exception_type,j.error.exception_message].filter(Boolean).join(": ")}</p>}
@@ -115,7 +115,6 @@ function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onRe
           {cancelRequested?"中止を依頼しました":cancelState==="sending"?"中止を依頼中…":"中止"}</Button>}
         {stop&&j?.status==="completed"&&<Button className="s-button" onPress={()=>onReuse(true)}>途中から再開</Button>}
         {t.args&&t.tool!=="upscale_video"&&<Button className="s-button" onPress={()=>onReuse()}>設定を再利用</Button>}
-        {t.tool==="generate_music"&&<Credit/>}
         {!t.row&&<Button className="s-button" onPress={onRemove}>一覧から外す</Button>}
       </div>
       {cancelError&&<p className="msg" data-tone="error" role="alert">{cancelError}</p>}
@@ -135,6 +134,7 @@ function Studio(){
   const copyUntil=useRef(new Map<string,number>());
   const [projects,setProjects]=useState<Project[]>([]),[problem,report]=useState(""),[loading,wait]=useState(false);
   const [h3,draft]=useState<H3Draft|{sound:string}>(),[song,compose]=useState<MusicArgs>(),[edits,setEdits]=useState<EditRequest[]>([]);
+  const [sending,setSending]=useState<MusicArgs>();
   const [mobileForm,write]=useState(true),finder=useRef<HTMLInputElement>(null);
   const [tracked,setTracked]=useState<Tracked[]>(load),[jobs,setJobs]=useState(new Map<string,Job>()),[status,setStatus]=useState("");
   const [open,setOpen]=useState<string>(),timer=useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -289,11 +289,24 @@ function Studio(){
   const match=(text:string)=>text.toLowerCase().includes(query.toLowerCase());
   const rows=[...map.values()].filter(t=>{
     if(pageTool&&t.tool!==pageTool)return false;
-    if(page==="Music"&&t.row)return false;
+    if(page==="Music"){
+      if(t.row)return false;
+      if(pending.includes(t.prompt_id))return true;
+    }
     if(kind&&t.row?.outputs[0]?.kind!==kind)return false;
     if(!t.row&&!snapshots.has(t.prompt_id)&&page!=="Library"&&enabled!==false)return false;
     return match([t.prompt,t.prompt_id,t.tool,t.row?.outputs[0]?.filename].join(" "));
   }).sort((a,b)=>b.created-a.created);
+  const takeJobs:TakeJob[]=[];
+  if(page==="Music"){
+    if(sending)takeJobs.push({prompt:sending.prompt,args:sending,state:"sending",created:Date.now()});
+    for(const t of rows){
+      const id=t.prompt_id,job=snapshots.get(id);
+      const state=pending.includes(id)?(pollPaused?"paused":"tracking"):
+        enabled&&job?.status==="completed"&&copyUntil.current.has(id)&&!problem?"copying":"history";
+      takeJobs.push({id,job,state,created:t.created,prompt:t.prompt??id,args:t.args as MusicArgs|undefined});
+    }
+  }
   if(page==="Create")rows.splice(12);
   const moreButton=page!=="Create"&&offset!=null&&!loading?<button className="soft load-more" onClick={()=>offset===more?setRefresh(n=>n+1):append(offset)}>さらに読み込む</button>:null;
   const gallery=<ul className="s-grid" data-small={compact}>
@@ -369,10 +382,11 @@ function Studio(){
       <div className="s-dock" hidden={page!=="Tools"}><div className="s-composer tools-form"><UpscaleForm api={api} source={upscale} onSubmitted={submitted("upscale_video")}/></div></div>
       <div className="music" hidden={page!=="Music"} data-form={mobileForm}>
         <div className="mobile-tabs"><button aria-pressed={mobileForm} onClick={()=>write(true)}>曲の設定</button><button aria-pressed={!mobileForm} onClick={()=>write(false)}>Takes</button></div>
-        <section className="write"><MusicForm api={api} source={song} onSubmitted={(id,prompt,args)=>{submitted("generate_music")(id,prompt,args);write(false)}}/></section>
+        <section className="write"><MusicForm api={api} source={song}
+          onSending={args=>{setSending(args);write(!args)}}
+          onSubmitted={(id,prompt,args)=>{setSending(undefined);submitted("generate_music")(id,prompt,args)}}/></section>
         <section className="listen">
-          {!!rows.length&&page==="Music"&&<div className="pending-takes">{rows.map(t=><button className="soft" key={t.prompt_id} onClick={()=>setOpen(t.prompt_id)}>{stateLabel(snapshots.get(t.prompt_id))} · {t.prompt}</button>)}</div>}
-          <Takes emptyTitle={loading?"読み込み中…":rows.some(t=>pending.includes(t.prompt_id))?"曲を生成しています":rows.length?"上の履歴から詳細を確認できます":undefined}
+          <Takes jobs={takeJobs} details={setOpen} emptyTitle={loading?"読み込み中…":undefined}
             reload={()=>{append(0);setRefresh(n=>n+1)}} active={page==="Music"} items={takes} edit={edit} sendSound={sendSound} reuse={args=>{compose({...args});write(true)}} more={moreButton}/>
         </section>
       </div>
