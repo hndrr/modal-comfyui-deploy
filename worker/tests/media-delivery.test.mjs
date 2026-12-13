@@ -373,6 +373,20 @@ test('pending transfer does not start another PUT or return a premature URL',asy
   assert.equal(f.original.filter(x=>x.method==='GET').length,0);
 });
 
+test('large R2 videos support lookup and range playback without fetching the original body',async()=>{
+  const f=fixture(),size=100_000_000;
+  const bytes={length:size,subarray:(start,end)=>mediaBytes('video/mp4',end-start)};
+  Object.assign(f.files[0],{kind:'video',filename:'large.mp4',mime:'video/mp4',bytes});
+  f.records.set(JSON.stringify({output_path:'large.mp4',source_etag:f.files[0].etag}),
+    {id:randomUUID(),state:'ready',etag:'"large"',mime:'video/mp4',bytes});
+  const result=await callSplit(noGeneration,'get_video',{prompt_id:job},browser,undefined,f.send,f.adapter());
+  assert.equal(result.structuredContent.delivery_ref.size_bytes,size);
+  const part=await callSplit(noGeneration,'read_video_part',{prompt_id:job,byte_offset:size-32,
+    delivery_ref:result.structuredContent.delivery_ref},browser,undefined,noGeneration,f.adapter());
+  assert.equal(part.structuredContent.byte_length,32);
+  assert.equal(f.original.some(r=>r.path.startsWith('/view')&&r.method==='GET'),false);
+});
+
 test('size limits, service errors and redirects retain the authenticated original without leaking response secrets',async()=>{
   for(const response of [()=>new Response('TOP_SECRET',{status:503}),()=>new Response(null,{status:302,headers:{Location:'https://attacker.example'}}),()=>Response.json({results:[{status:'ready',media_id:job,url:'https://attacker.example',mime_type:'image/png',size_bytes:16,etag:'"copy"',expires_at:null,cleansed:false}]})]){
     const f=fixture(),adapter=new MediaDelivery(config,async()=>response());
@@ -380,7 +394,7 @@ test('size limits, service errors and redirects retain the authenticated origina
     assert.equal(result.isError,undefined);assert.equal(result.structuredContent.delivery_status,'unavailable');
     assert.equal(new URL(result.structuredContent.url).origin,browser);assert.ok(!JSON.stringify(result).includes('TOP_SECRET'));
   }
-  const f=fixture();const send=(path,init)=>init.method==='HEAD'?Promise.resolve(new Response(null,{headers:{'Content-Length':String(26*1024*1024)}})):f.send(path,init);
+  const f=fixture();const send=(path,init)=>init.method==='HEAD'?Promise.resolve(new Response(null,{headers:{'Content-Length':String(100_000_001)}})):f.send(path,init);
   const result=await callSplit(noGeneration,'get_image',{filename:f.files[0].filename},browser,undefined,send,f.adapter());
   assert.equal(result.structuredContent.delivery_reason,'file_too_large');assert.equal(f.calls.length,0);
 });

@@ -168,10 +168,10 @@
 - 24時間共有を使う場合は、同じ設定に `https://<SHARE_HOST>/s/` を指定します。取得時に共有用のコピーだけから埋め込みメタデータを除去します。応答の `url` と `share_expires_at` が共有先と有効期限です。期限内の再取得では同じリンクを返します。共有の準備に失敗した場合は理由を返します。
 - ローカルではgit管理外の `.dev.vars`、本番反映時は `worker/` で `npx wrangler secret put MEDIA_DELIVERY` の標準入力に登録します。トークンをコマンド引数に含めません。
 - 原本の配信用CPU `SPLIT_MEDIA_ORIGIN` を併用すると、保存済み作品の取得でComfyUIを起動せずに済みます。
-- 設定後はMCPツール一覧を読み直します。画像・音声・動画・GLB/SPZの取得と、生成completed時の最大4出力に配信用コピーを準備します。現在の契約は1ファイル25 MiBまでで、本人用リンクの設定では超過・非対応形式は原本経路を使います。
+- 設定後はMCPツール一覧を読み直します。画像・音声・動画・GLB/SPZの取得と、生成completed時の最大4出力に配信用コピーを準備します。R2 を使う配信先には1ファイル100 MB（100,000,000 バイト）まで転送します。KV のみの配信先は25 MiBまでです。本人用リンクの設定ではサイズ超過・非対応形式は原本経路を使います。
 - 本人用URLは配信側へのログインが必要です。MCP内の表示データは本体Workerがサービス認証で取得します。利用者のCookieやModal認証は配信側へ渡しません。
 - 切り戻しは `MEDIA_DELIVERY` の削除です。新しい応答は既存経路に戻り、外部への通信も止まります。配信側のコピー・リンクは残ります。
-- **ブラウザ UI からの分離モード生成も自動転送する場合**: Worker の `MEDIA_DELIVERY` と同じ JSON を `MEDIA_DELIVERY` キー（API オリジンを分ける場合は任意の `MEDIA_DELIVERY_API_ORIGIN` キーも同居）に入れた Modal Secret を作成し、`.env` に `SPLIT_MEDIA_DELIVERY_SECRET=<Secret名>` を設定して `splitapp.py` を再デプロイします。Worker の `SPLIT_MEDIA_ORIGIN`（配信用CPU）と併用してください。未設定では MCP の取得が ComfyUI 経由の別 ETag で照合するため、自動転送とは別のコピーを登録します。この Secret は CPU コントローラーだけに割り当て、GPU ワーカーには渡さず、ComfyUI サブプロセスの環境変数からも除きます。ただし同じ CPU コンテナで動くカスタムノード（CPU 実行・候補環境）からは隔離されません。分離モードのジョブ完了時に対応形式・25 MiB 以下の全出力をバックグラウンドで登録・転送し、転送失敗時も ComfyUI の生成結果は維持します。切り戻しは `SPLIT_MEDIA_DELIVERY_SECRET` を空にして再デプロイします。
+- **ブラウザ UI からの分離モード生成も自動転送する場合**: Worker の `MEDIA_DELIVERY` と同じ JSON を `MEDIA_DELIVERY` キー（API オリジンを分ける場合は任意の `MEDIA_DELIVERY_API_ORIGIN` キーも同居）に入れた Modal Secret を作成し、`.env` に `SPLIT_MEDIA_DELIVERY_SECRET=<Secret名>` を設定して `splitapp.py` を再デプロイします。Worker の `SPLIT_MEDIA_ORIGIN`（配信用CPU）と併用してください。未設定では MCP の取得が ComfyUI 経由の別 ETag で照合するため、自動転送とは別のコピーを登録します。この Secret は CPU コントローラーだけに割り当て、GPU ワーカーには渡さず、ComfyUI サブプロセスの環境変数からも除きます。ただし同じ CPU コンテナで動くカスタムノード（CPU 実行・候補環境）からは隔離されません。分離モードのジョブ完了時に対応形式で100 MB 以下の全出力をバックグラウンドで登録・転送し、転送失敗時も ComfyUI の生成結果は維持します。切り戻しは `SPLIT_MEDIA_DELIVERY_SECRET` を空にして再デプロイします。
 
 [API契約と失敗時の動作](../design/media-delivery-adapter-plan.md)、[独立したローカル検証](../../tests/README.md#外部配信アダプタのローカル連携確認)を参照してください。
 
