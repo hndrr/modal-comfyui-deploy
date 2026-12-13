@@ -1155,6 +1155,8 @@ class Controller:
                     else:
                         if backend == "tela":
                             await self.volumes["models"].reload.aio()
+                            if "resume_from" in arguments:
+                                await self.volumes["data"].reload.aio()
                         async with input_media._lock:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])

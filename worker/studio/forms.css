@@ -68,6 +68,9 @@
 .composer .c-submit[data-disabled]{opacity:.4;cursor:default}
 .c-result{margin:0 4px;font-size:13px}
 .c-inherited{font-size:12px;color:var(--muted)}
+.c-inherited summary{cursor:pointer}
+.c-field .c-button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-field .react-aria-Label{overflow-wrap:anywhere}
 .c-inherited pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:10rem;overflow:auto}
 .c-result[data-tone=ok]{color:light-dark(#2f7d4f,#6cc58f)}
 .c-result[data-tone=warn]{color:light-dark(#8a5a00,#e0b24f)}

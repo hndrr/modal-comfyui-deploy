@@ -40,7 +40,9 @@ const stateLabel=(j:Job|undefined)=>j?TERMINAL.has(j.status)?STATUS_LABEL[j.stat
 function Thumb({t,j}:{t:Tracked;j?:Job}){
   const media=t.row?.outputs[0],progress=j&&determinate(j);
   let content;
-  if(media?.kind==="audio")content=<span className="audio-tile"><Icon name="Music" size={48}/></span>;
+  if(j?.status==="completed"&&t.args&&"stop_after_step" in t.args)
+    content=<div className="s-thumb-note">ステップ {t.args.stop_after_step} で途中保存</div>;
+  else if(media?.kind==="audio")content=<span className="audio-tile"><Icon name="Music" size={48}/></span>;
   else if(media?.media&&(media.thumbnail||media.kind==="image"))
     content=<img loading="lazy" alt="" src={media.thumbnail?API+"media/"+media.media+"/thumbnail":media.url}/>;
   else if(media?.media)content=<video src={media.url} muted loop playsInline preload="metadata"/>;
@@ -51,7 +53,7 @@ function Thumb({t,j}:{t:Tracked;j?:Job}){
   return <span className="s-thumb">{content}</span>;
 }
 
-function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onEdit:(s:Source)=>void;onReuse:()=>void;t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancelled:()=>void;onRemove:()=>void}){
+function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onReuse}:{onEdit:(s:Source)=>void;onReuse:(resume?:boolean)=>void;t:Tracked;j?:Job;onClose:()=>void;onUpscale:(s:UpscaleSource)=>void;onCancelled:()=>void;onRemove:()=>void}){
   const [checked,check]=useState<Job&{outputs?:Output[]}>(),[reading,read]=useState(false),[error,failed]=useState("");
   const j=checked??snapshot,progress=j&&determinate(j);
   const items=t.row?.outputs??checked?.outputs;
@@ -78,9 +80,11 @@ function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onRe
       setCancelState("accepted");onCancelled();
     }catch(e){setCancelState("idle");setCancelError((e as Error).message)}
   }
+  const stop=t.args&&"stop_after_step" in t.args?t.args.stop_after_step:undefined;
   return <div className="s-detail">
     <div className="s-detail-media">
-      {(!j||j.status==="completed"&&!items?.[0]?.media&&!allowOriginal)?
+      {stop&&j?.status==="completed"?<p className="s-detail-note">ステップ {stop} で途中保存しました。再開すると動画を生成します。</p>
+        :(!j||j.status==="completed"&&!items?.[0]?.media&&!allowOriginal)?
         <div className="s-detail-note"><Button className="s-button" isDisabled={reading} onPress={()=>void loadOriginal()}>
           {reading?"読み込み中…":"Modalから読み込む（CPU起動）"}</Button>{error&&<p role="alert">{error}</p>}</div>
         :j.status!=="completed"?<div className="s-thumb-note"><span>{stateLabel(j)}</span></div>
@@ -109,7 +113,8 @@ function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onRe
       <div className="s-actions">
         {j&&!TERMINAL.has(j.status)&&<Button className="s-button s-danger" isDisabled={cancelState==="sending"||cancelRequested} onPress={()=>void cancel()}>
           {cancelRequested?"中止を依頼しました":cancelState==="sending"?"中止を依頼中…":"中止"}</Button>}
-        {t.args&&t.tool!=="upscale_video"&&<Button className="s-button" onPress={onReuse}>設定を再利用</Button>}
+        {stop&&j?.status==="completed"&&<Button className="s-button" onPress={()=>onReuse(true)}>途中から再開</Button>}
+        {t.args&&t.tool!=="upscale_video"&&<Button className="s-button" onPress={()=>onReuse()}>設定を再利用</Button>}
         {t.tool==="generate_music"&&<Credit/>}
         {!t.row&&<Button className="s-button" onPress={onRemove}>一覧から外す</Button>}
       </div>
@@ -160,7 +165,10 @@ function Studio(){
           watch(prev=>prev.filter(id=>!done.some(j=>j.prompt_id===id)));
           const completed=done.filter(j=>j.status==="completed");
           if(completed.length){
-            for(const j of completed)copyUntil.current.set(j.prompt_id,Date.now()+20_000);
+            for(const j of completed){
+              const args=tracked.find(t=>t.prompt_id===j.prompt_id)?.args;
+              if(!args||!("stop_after_step" in args))copyUntil.current.set(j.prompt_id,Date.now()+20_000);
+            }
             append(0);setRefresh(n=>n+1);
           }
         }else timer.current=setTimeout(poll,5000);
@@ -188,10 +196,17 @@ function Studio(){
     toggle(false);setOpen(undefined);search("");filter("");append(0);show(p);
   }
   function edit(a:EditRequest){setEdits(q=>[...q,a]);go("Editor")}
-  function reuse(t:Tracked){
+  function reuse(t:Tracked,resume=false){
     if(!t.args)return;
     if(t.tool==="generate_music"){compose({...t.args as MusicArgs});write(true);go("Music")}
-    else{draft({...t.args as H3Draft});go("Create")}
+    else{
+      const settings={...t.args as H3Draft};
+      if(resume&&settings.stop_after_step){
+        settings.resume_step=settings.stop_after_step;settings.resume_from=t.prompt_id;
+        delete settings.stop_after_step;
+      }
+      draft(settings);go("Create");
+    }
   }
   async function sendSound(blob:Blob){
     const sound=await api.upload(new File([blob],"studio-mix.wav",{type:"audio/wav"}),()=>{});
@@ -368,7 +383,7 @@ function Studio(){
       <Modal className="s-modal"><Dialog className="s-dialog">
         {current&&<Detail key={current.prompt_id} t={current} j={snapshots.get(current.prompt_id)} onClose={()=>setOpen(undefined)} onCancelled={()=>setRefresh(n=>n+1)}
           onRemove={()=>{setTracked(x=>x.filter(y=>y.prompt_id!==current.prompt_id));setOpen(undefined)}}
-          onEdit={s=>edit({source:s})} onReuse={()=>reuse(current)}
+          onEdit={s=>edit({source:s})} onReuse={resume=>reuse(current,resume)}
           onUpscale={s=>{setSource(s);go("Tools")}}/>}
       </Dialog></Modal>
     </ModalOverlay>

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "repo_id": "Comfy-Org/MiniMax-H3",
+      "revision": "4b53a35191437de05370da548e59aeabe2a5a09a",
+      "filename": "model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors",
+      "destination_subdir": "model_patches",
+      "expected_sha256": "890af58bb350f0c2f6c409b1c67ea8f4196654297d037769b72de1e6f504c612"
+    },
+    {
+      "repo_id": "LBH-123-AI/Minimax_h3_latent_Upscaler",
+      "revision": "85a0187096046badc0a71ab6bd6be182ab06c0f4",
+      "filename": "minimax_h3_latent_upscaler_3d_conv_v1/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+      "destination_subdir": "latent_upscale_models",
+      "expected_sha256": "4f57821f5837f32f7142b67d815606dbd7550f194e5c769f7d6c3f83b146a5e6"
+    }
+  ]
+}

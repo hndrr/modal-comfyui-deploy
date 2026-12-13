@@ -46,6 +46,30 @@ Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配�
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
+#### H3 の追加モデルを用意する
+
+ControlNet、Steering Vectors、Spark のブロック順、3D-Conv と SelfLift は Tela v0.5.20 以降で使えます。`list_models` の `source=storage` で保存済みのモデルを調べ、対応する重みがあればその名前を指定します。生成時にモデルをダウンロードする処理はありません。
+
+ControlNet-Union v2 と 3D-Conv を追加する場合は、リビジョンと SHA-256 を固定した [準備用マニフェスト](../../scripts/h3-models.json) を使います。片方だけ必要な場合は、手元のコピーに必要な項目だけを残してパスを変更します。
+
+```sh
+./scripts/modal.sh run scripts/prepare_models.py --manifest scripts/h3-models.json --missing-only
+```
+
+`--missing-only` では同名ファイルの SHA-256 を照合し、一致すれば再利用します。異なる場合は既存ファイルを維持したまま停止します。ControlNet は `model_patches/`、次に `controlnet/` を確認します。3D-Conv は `latent_upscale_models/` に配置します。Steering Vector は作りたい効果に合った H3 用の BF16 形式を `dials/` または `loras/dials/` に用意します。
+
+#### 手動 SelfLift で外部の拡大処理を使う
+
+[途中保存と再開](../mcp/usage.md#selflift-を手動で再開する)では、AV 潜在データを Split のデータ Volume の `selflift/` に保存します。公開メディアや共有リンクには含めません。途中保存ジョブが完了してから、Volume の操作権限がある環境で次のように受け渡します。`DATA_VOLUME` は Split のデータ Volume 名、`JOB_ID` は途中保存時の `prompt_id` です。
+
+```sh
+./scripts/modal.sh volume get "$DATA_VOLUME" "selflift/$JOB_ID.safetensors" ./source.safetensors
+# 外部の拡大処理で映像の空間サイズだけを変更し、音声を維持して lifted.safetensors に保存する
+./scripts/modal.sh volume put "$DATA_VOLUME" ./lifted.safetensors "selflift/$JOB_ID.lifted.safetensors"
+```
+
+`video` は H3 の `[24,T,H/16,W/16]` 形式で、時間方向の長さを保ち、出力の縦横をそれぞれ 256〜4096 の32の倍数にします。元の `audio` テンソルをそのまま残します。再開時に `resume_lifted=true` を指定します。途中データと再開用の JSON は履歴の有効期限とは別に残るので、不要になったら対象 ID のファイルを Volume から削除してください。
+
 動画のアップスケール用 GPU worker も同じ Split デプロイに含まれます。初回の Modal イメージビルドでモデルごとに固定リビジョンのエンジンと重みを取得し、生成中は外向き通信を遮断します。Split を先に、次に Cloudflare Worker を反映して MCP のツール一覧を更新すると `upscale_video` を使えます。FlashVSR+ Turbo と RelayVSR X2/X4 はどちらも L40S で実行します。RelayVSR X2/X4 は Tela v0.5.20 の Linux 配布物を SHA-256 で検証し、C API で2倍または4倍に拡大します。H3 用の `SPLIT_TELA_VERSION` はこのワーカーには影響しません。長い動画では、拡大後の RGB データが1区間あたり 1 GiB 以内に収まるように分割します。完成した MP4 は出力 Volume に保存します。[動画のアップスケール手順](../mcp/usage.md#動画をアップスケールする)
 
 

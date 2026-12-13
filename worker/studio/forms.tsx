@@ -9,7 +9,8 @@ import "./forms.css";
 export type Input={filename:string;kind?:string};
 export type InputPage={items?:Input[];next_offset?:number|null};
 export type ModelPage={models:string[];next_offset?:number|null};
-type ModelCategory="diffusion_models"|"refmods";
+const modelLabels={diffusion_models:"チェックポイント",refmods:"保存済みの参照素材（RefMod）",model_patches:"ControlNet",controlnet:"ControlNet",dials:"Steering Vector",latent_upscale_models:"3D-Conv モデル"};
+type ModelCategory=keyof typeof modelLabels;
 export type FormApi={
   listModels(category:ModelCategory,offset:number):Promise<ModelPage>;
   /** One list_inputs page of up to 100 files, optionally of one kind. */
@@ -111,31 +112,41 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
   useEffect(()=>{
     if(!requested)return;
     let active=true;setStatus("ファイルを読み込み中…");
-    async function load(){
+    async function load(folder:ModelCategory){
       const names:string[]=[];
       for(let offset:number|null|undefined=0;offset!=null;){
-        const page=await api.listModels(category,offset);
+        const page=await api.listModels(folder,offset);
         names.push(...page.models.filter(name=>name.toLowerCase().endsWith(".safetensors")));
         offset=page.next_offset;
       }
-      if(active){setFiles(names);setStatus(names.length?"":"保存済みファイルはありません。")}
+      return names;
     }
-    void load().catch(()=>{if(active){setUnavailable(true);setStatus("ファイル一覧を取得できません。保存名でも指定できます。")}});
+    // Either ControlNet directory may be absent on an existing Volume.
+    const folders:ModelCategory[]=category==="model_patches"?["model_patches","controlnet"]:[category];
+    void Promise.allSettled(folders.map(load)).then(results=>{
+      if(!active)return;
+      const names=[...new Set(results.flatMap(r=>r.status==="fulfilled"?r.value:[]))];
+      const failed=results.every(r=>r.status==="rejected");
+      setFiles(names);setUnavailable(failed);
+      setStatus(failed?"ファイル一覧を取得できません。保存名でも指定できます。":names.length?"":"保存済みファイルはありません。");
+    });
     return ()=>{active=false};
   },[api,category,requested]);
-  const multi=category==="refmods", label=multi?"保存済みの参照素材（RefMod）":"チェックポイント";
+  const multi=category==="refmods"||category==="dials", label=modelLabels[category];
+  const canAdd=!multi||values.length<(category==="dials"?16:9);
   return <div className="c-field">
     {!requested&&<Button className="c-button" onPress={()=>requestFiles(true)}>{label}一覧を取得（Modal CPU）</Button>}
-    {(!multi||values.length<9)&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
-      options={[["",multi?(values.length?"参照素材を追加":"使用しない"):initial],...(multi?files.filter(f=>!values.includes(f)):[...new Set([...values,...files])].filter(f=>f!==initial))]}
+    {canAdd&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
+      options={[["",multi?(values.length?"追加する":"使用しない"):initial],...(multi?files.filter(f=>!values.includes(f)):[...new Set([...values,...files])].filter(f=>f!==initial))]}
       onChange={name=>onChange(multi?(name?[...values,name]:values):(name?[name]:[]))}/>}
     {multi&&values.map(name=><Button key={name} className="c-button" onPress={()=>onChange(values.filter(f=>f!==name))}>{name} を外す</Button>)}
     {status&&<small className="c-muted">{status}</small>}
-    {unavailable&&(!multi||values.length<9)&&<>
-      <Field label={multi?"RefMod のファイル名":"チェックポイントのファイル名"} value={manual} onChange={setManual}/>
+    {(unavailable||category==="dials"||category==="model_patches"||category==="latent_upscale_models")&&canAdd&&<details className="c-inherited" open={unavailable}>
+      <summary>ファイル名で指定</summary>
+      <Field label={label+"のファイル名"} value={manual} onChange={setManual}/>
       <Button className="c-button" isDisabled={!manual.trim()||values.includes(manual.trim())}
         onPress={()=>{onChange(multi?[...values,manual.trim()]:[manual.trim()]);setManual("")}}>このファイルを使う</Button>
-    </>}
+    </details>}
   </div>;
 }
 
@@ -232,11 +243,16 @@ const EXTRA_KEYS=["loras","knots","ref_cache","step_cache","step_cache_thresh","
   "crf","spark","dwd_adapter","diff_diffusion"] as const;
 type ExtraSettings=Partial<Record<typeof EXTRA_KEYS[number],unknown>>;
 type Reference={filename:string;size?:string;prompt_only?:boolean};
+type Dial={name:string;strength?:number;hold?:boolean};
+type Control={name:string;control:string;strength?:number;start?:number;end?:number};
+type Lift={name:string;size?:string;scale?:number;stage1_steps?:number;stage2_steps?:number;split?:number;denoise?:number};
 type RefMod={name:string;strength?:number;copies?:number};
 type Mask=string|{filename:string;invert?:boolean;grow?:number;feather?:number};
 export type H3Draft=ExtraSettings & {mode:Mode;preset?:string;prompt:string;prompt_neg?:string;size?:string;width?:number;height?:number;
   frames:number;seed:number;audio?:string;audio_window?:{start_ms:number;end_ms:number};output_format:string;gpu?:string;gpu_limit?:number;first_frame?:string;last_frame?:string;
   refs?:(string|Reference)[];pins?:(number|null)[];canvas?:string;mask?:Mask;denoise?:number;facefix?:boolean;
+  controlnet?:Control;dials?:Dial[];spark_reblock_reuse?:boolean;latent_upscaler?:Lift;
+  stop_after_step?:number;resume_step?:number;resume_from?:string;resume_lifted?:boolean;
   refmods?:RefMod[];steps?:number;cfg?:number;sampler?:string;shift?:string;quant?:Record<string,string>;checkpoint?:string;
   window_frames?:number;window_blend?:string;keyframe_until?:number};
 export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSubmitted:Submitted;compact?:boolean;source?:H3Draft|{sound:string}}){
@@ -261,6 +277,14 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const [canvas,setCanvas]=useState(""),[mask,setMask]=useState<Mask>(""),[denoise,setDenoise]=useState("1.0");
   const [facefix,setFacefix]=useState(false),[refmods,setRefmods]=useState<RefMod[]>([]);
   const [extra,setExtra]=useState<ExtraSettings>({});
+  const [controlModel,setControlModel]=useState(""),[control,setControl]=useState("");
+  const [strength,setStrength]=useState("1"),[start,setStart]=useState("0"),[end,setEnd]=useState("1");
+  const [dials,setDials]=useState<{name:string;strength:string;hold:boolean}[]>([]);
+  const [reblock,setReblock]=useState("");
+  const [liftMode,setLiftMode]=useState(""),[liftModel,setLiftModel]=useState(""),[target,setTarget]=useState("2");
+  const [stage1,setStage1]=useState("2"),[stage2,setStage2]=useState("1"),[sigma,setSigma]=useState(""),[refine,setRefine]=useState("0.3");
+  const [resumeId,setResumeId]=useState(""),[manualStep,setManualStep]=useState("2"),[lifted,setLifted]=useState(false);
+  const nativeLift=["lift","split","refine"].includes(liftMode),manualLift=liftMode==="stop"||liftMode==="resume";
   const [steps,setSteps]=useState(""),[cfg,setCfg]=useState("1.0"),[sampler,setSampler]=useState(""),[shift,setShift]=useState("");
   const [dit,setDit]=useState(""),[vae,setVae]=useState(""),[text,setText]=useState(""),[checkpoint,setCheckpoint]=useState("");
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
@@ -280,6 +304,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   function changePreset(next:string){
     if(next.startsWith("viggle_remake_"))setRefs(rows=>rows.map(r=>({...r,prompt_only:false})));
+    setLiftMode("");setReblock("");setControlModel("");setControl("");setDials([]);
     setExtra({});setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
   useEffect(()=>{
@@ -314,6 +339,16 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       return {filename,size,prompt_only,pin:/\.(png|jpe?g|webp|bmp)$/i.test(filename)?String(s.pins?.[pin++]??""):""};
     }):[{filename:"",pin:""}]);
     setCanvas(s.canvas??"");setMask(s.mask??"");setDenoise(String(s.denoise??1));setFacefix(!!s.facefix);
+    const cn=s.controlnet,lift=s.latent_upscaler;
+    setControlModel(cn?.name??"");setControl(cn?.control??"");setStrength(String(cn?.strength??1));
+    setStart(String(cn?.start??0));setEnd(String(cn?.end??1));
+    setDials((s.dials??[]).map(d=>({name:d.name,strength:String(d.strength??1),hold:!!d.hold})));
+    setReblock(s.spark_reblock_reuse===undefined?"":s.spark_reblock_reuse?"on":"off");
+    setLiftMode(s.stop_after_step?"stop":s.resume_from?"resume":lift?.stage1_steps?"split":lift?.denoise?"refine":lift?"lift":"");
+    setLiftModel(lift?.name??"");setTarget(lift?.size??String(lift?.scale??2));
+    setStage1(String(lift?.stage1_steps??2));setStage2(String(lift?.stage2_steps??1));
+    setSigma(String(lift?.split??""));setRefine(String(lift?.denoise??0.3));
+    setManualStep(String(s.stop_after_step??s.resume_step??2));setResumeId(s.resume_from??"");setLifted(!!s.resume_lifted);
     setRefmods(s.refmods??[]);setSteps(String(s.steps??""));setCfg(String(s.cfg??1));setSampler(s.sampler??"");
     setDit(s.quant?.dit??"");setVae(s.quant?.vae_video_dec??"");setText(s.quant?.text??"");setCheckpoint(s.checkpoint??"");
     if(!s.shift||s.shift==="6/3"||s.shift==="12/3")setShift(s.shift??"");
@@ -368,7 +403,24 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       if(mask&&facefix)args.facefix=true;
     }
     if(refmods.length)args.refmods=refmods;
+    if(dials.length)args.dials=dials.map(d=>({...d,strength:Number(d.strength)}));
     if(mode!=="image"){
+      if(controlModel)args.controlnet={name:controlModel,control,strength:Number(strength),start:Number(start),end:Number(end)};
+      if(reblock)args.spark_reblock_reuse=reblock==="on";
+      if(nativeLift){
+        const lift:Lift={name:liftModel,...(/x/i.test(target)?{size:target.trim()}:{scale:Number(target)})};
+        if(liftMode==="split"){
+          lift.stage1_steps=Number(stage1);lift.stage2_steps=Number(stage2);
+          if(sigma)lift.split=Number(sigma);
+        }
+        if(liftMode==="refine")lift.denoise=Number(refine);
+        args.latent_upscaler=lift;
+      }else if(liftMode==="stop")args.stop_after_step=Number(manualStep);
+      else if(liftMode==="resume"){
+        args.resume_from=resumeId.trim();args.resume_step=Number(manualStep);args.resume_lifted=lifted;
+        // Tela reads the exact output dimensions from the latent, including external lifts.
+        delete args.size;
+      }
       const files=refs.filter(r=>r.filename).map(({filename,size,prompt_only})=>
         size||prompt_only?{filename,size,prompt_only:prompt_only||undefined}:filename);
       if(files.length)args.refs=files;
@@ -377,6 +429,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
       if(remake||first||last||pins.some(pin=>pin!==null))set("keyframe_until",number(until));
     }
     set("steps",number(steps));set("cfg",number(cfg));set("sampler",sampler||inheritedSampler);set("shift",shift==="custom"?`${shiftVideo}/${shiftAudio}`:shift);set("checkpoint",checkpoint.trim());
+    if(manualLift&&!steps&&!extra.knots&&!turbo)args.steps=Number(inheritedSteps);
     // The video VAE setting is kept while switching modes, but stills must not send it.
     const quant=Object.fromEntries(Object.entries({dit,vae_video_dec:mode==="image"?"":vae,text}).filter(([,v])=>v));
     if(Object.keys(quant).length)args.quant=quant;
@@ -391,7 +444,29 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
     if(!inRange(cfg,1,20))return "プロンプトの強さは 1〜20 で指定してください。";
     if(!inRange(gpuLimit,10,100,true))return "GPU 稼働率は 10〜100 の整数で指定してください。";
     if(shift==="custom"&&![shiftVideo,shiftAudio].every(v=>/^\d+(?:\.\d+)?$/.test(v)))return "シフトには 0 以上の数値を指定してください。";
+    if(dials.some(d=>!d.strength.trim()||!Number.isFinite(Number(d.strength))))return "Steering Vector の強さを入力してください。";
     if(mode!=="image"){
+      if(controlModel){
+        if(!control)return "ControlNet に使う画像か動画を選んでください。";
+        if(canvas||windowFrames||dit&&dit!=="int8"&&dit!=="bf16")return "ControlNet は編集元と区間分割を外し、DiT は INT8 か BF16 にしてください。";
+        if(!inRange(strength,0,Number.MAX_VALUE)||!inRange(start,0,1)||!inRange(end,Number(start),1))return "ControlNet の強さは 0 以上、適用範囲は 0 ≦ 開始 ≦ 終了 ≦ 1 で指定してください。";
+      }
+      if(nativeLift){
+        if(!liftModel)return "3D-Conv モデルを選んでください。";
+        if(remake||audio==="window")return "潜在拡大は Viggle Remake や音声の区間指定とは併用できません。";
+        if(!/^\d+[xX]\d+$/.test(target.trim())&&!(Number(target)>0&&Number(target)<=4))return "拡大倍率か出力サイズ（例 1664x960）を指定してください。";
+        if(liftMode==="split"){
+          const total=Number(stage1)+Number(stage2);
+          if(![stage1,stage2].every(v=>inRange(v,1,99,true))||total>100||steps&&Number(steps)!==total)return "前半と後半の合計を生成ステップ数に合わせてください。";
+          if(sigma&&!(Number(sigma)>0&&Number(sigma)<1))return "分割時の σ は 0 より大きく 1 未満で指定してください。";
+        }
+        if(liftMode==="refine"&&!(Number(refine)>0&&Number(refine)<=1))return "再生成の強さは 0 より大きく 1 以下で指定してください。";
+      }
+      if(manualLift){
+        if(controlModel||canvas)return "途中保存と再開には、ControlNet と編集元を外してください。";
+        if(!inRange(manualStep,1,Number(steps||inheritedSteps)-1,true))return "途中保存のステップは最終ステップより前にしてください。";
+        if(liftMode==="resume"&&!resumeId.trim())return "途中保存したジョブの prompt_id を入力してください。";
+      }
       if((audio==="forced"||audio==="window")&&referenceVideos.some(r=>r.prompt_only)&&!refs.some(r=>/\.(wav|mp3|ogg|m4a|flac)$/i.test(r.filename)))
         return "プロンプトの解釈だけに使う動画からは音声を固定できません。参照素材に音声ファイルを追加してください。";
       if(audio==="window"){
@@ -453,7 +528,7 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
         options={mode==="image"?[["image","H3 Image"]]:[["fl2va","FL2VA（参照動画は1本まで）"],["ref2va","Ref2VA（複数の参照動画に対応）"]]}/>
       <Choice label="プリセット" value={preset} onChange={changePreset} options={[...PRESETS[mode].map(p=>[p,PRESET_LABEL[p]] as const),["","追加のプリセットなし"]]}/>
     </div>
-    <small className="c-muted c-note">{steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
+    <small className="c-muted c-note">{liftMode==="split"?`${stage1}+${stage2}ステップ`:steps?`${steps}ステップ`:stepLabel} · {sampler||inheritedSampler} · CFG {cfg}</small></>}
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
     <div hidden={compact&&!attached}><div className={mode==="image"?"c-attachments":"c-attachments c-video-inputs"} key={mode==="image"?"image"+attachmentKey:attachmentKey}>
       {mode!=="image"&&<>
@@ -550,6 +625,58 @@ export function H3Form({api,onSubmitted,compact=false,source}:{api:FormApi;onSub
               <pre>{JSON.stringify(extra,null,2)}</pre>
               <Button className="c-button" onPress={()=>setExtra({})}>追加設定を外す</Button>
             </details>}
+            <Disclosure className="c-disclosure">
+              <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>{mode==="image"?"Steering Vectors":"生成制御 · ControlNet / Steering Vectors"}</Button></Heading>
+              <DisclosurePanel><div className="c-field">
+                {mode!=="image"&&<>
+                  <ModelFiles api={api} category="model_patches" initial="使用しない" values={controlModel?[controlModel]:[]} onChange={v=>setControlModel(v[0]??"")}/>
+                  {controlModel&&<>
+                    <div className="c-attachments"><InputPicker label="制御画像・動画" api={api} value={control} onChange={setControl} onUploaded={reload} onBusy={uploads.track}
+                      inputs={inputs.filter(i=>i.kind!=="audio")} accept="image/*,video/*"/></div>
+                    <div className="c-grid">
+                      <Field label="ControlNet の強さ" type="number" min={0} step="any" value={strength} onChange={setStrength}/>
+                      <Field label="適用開始（0〜1）" type="number" min={0} max={1} step="any" value={start} onChange={setStart}/>
+                      <Field label="適用終了（0〜1）" type="number" min={0} max={1} step="any" value={end} onChange={setEnd}/>
+                    </div>
+                  </>}
+                  {extra.spark!==false&&<Choice label="Spark のブロック順" value={reblock} onChange={setReblock}
+                    options={[["","既定（再利用）"],["on","前のステップを再利用"],["off","毎ステップ計算"]]}/>}
+                </>}
+                <ModelFiles api={api} category="dials" initial="" values={dials.map(d=>d.name)}
+                  onChange={names=>setDials(names.map(name=>dials.find(d=>d.name===name)??{name,strength:"1",hold:false}))}/>
+                {dials.map((dial,i)=><div className="c-grid" key={dial.name}>
+                  <Field label={dial.name+" の強さ"} type="number" step="any" value={dial.strength}
+                    onChange={strength=>setDials(dials.map((d,n)=>i===n?{...d,strength}:d))}/>
+                  <Checkbox className="c-checkbox" isSelected={dial.hold} onChange={hold=>setDials(dials.map((d,n)=>i===n?{...d,hold}:d))}>
+                    <span className="c-check" aria-hidden/>この方向を固定</Checkbox>
+                </div>)}
+              </div></DisclosurePanel>
+            </Disclosure>
+            {mode!=="image"&&<Disclosure className="c-disclosure">
+              <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>高解像度生成 · 3D-Conv / SelfLift</Button></Heading>
+              <DisclosurePanel><div className="c-field">
+                <Choice label="潜在拡大と途中保存" value={liftMode} onChange={setLiftMode}
+                  options={[["","使用しない"],["lift","3D-Conv で拡大"],["split","SelfLift · 自動で2段階生成"],["refine","拡大して再生成"],["stop","途中で保存"],["resume","途中から再開"]]}/>
+                {nativeLift&&<>
+                  <ModelFiles api={api} category="latent_upscale_models" initial="モデルを選択" values={liftModel?[liftModel]:[]} onChange={v=>setLiftModel(v[0]??"")}/>
+                  <Field label="拡大倍率または出力サイズ" hint="例 2 または 1664x960（縦横とも32の倍数）" value={target} onChange={setTarget}/>
+                  {liftMode==="split"&&<div className="c-grid">
+                    <Field label="拡大前のステップ数" type="number" min={1} max={99} value={stage1} onChange={setStage1}/>
+                    <Field label="拡大後のステップ数" type="number" min={1} max={99} value={stage2} onChange={setStage2}/>
+                    <Field label="分割時の σ（任意）" type="number" step="any" placeholder="自動" value={sigma} onChange={setSigma}/>
+                  </div>}
+                  {liftMode==="refine"&&<Field label="再生成の強さ" type="number" min={0} max={1} step="any" value={refine} onChange={setRefine}/>}
+                </>}
+                {manualLift&&<>
+                  <Field label="途中保存のステップ" type="number" min={1} max={99} value={manualStep} onChange={setManualStep}/>
+                  {liftMode==="stop"?<small className="c-muted">映像と音声の途中データを非公開で保存します。完了後にジョブの詳細から再開できます。</small>:<>
+                    <Field label="途中保存したジョブの prompt_id" spellCheck={false} value={resumeId} onChange={setResumeId}/>
+                    <Checkbox className="c-checkbox" isSelected={lifted} onChange={setLifted}><span className="c-check" aria-hidden/>外部で拡大して戻したデータを使う</Checkbox>
+                    <small className="c-muted">出力サイズは再開するデータに合わせます。モデルと生成ステップの設定は保存時と同じにしてください。</small>
+                  </>}
+                </>}
+              </div></DisclosurePanel>
+            </Disclosure>}
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">

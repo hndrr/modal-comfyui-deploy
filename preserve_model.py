@@ -64,6 +64,8 @@ COMFY_MODEL_SUBDIRS = {
     "clip",
     "clip_vision",
     "controlnet",
+    "model_patches",
+    "dials",
     "vae",
     "embeddings",
     "latent_upscale_models",
@@ -145,6 +147,7 @@ def preserve_model(
     revision: Optional[str] = None,
     destination_subdir: Optional[str] = None,
     expected_sha256: Optional[str] = None,
+    missing_only: bool = False,
 ):
     from huggingface_hub import hf_hub_download
 
@@ -204,6 +207,20 @@ def preserve_model(
     try:
         destination_path = _resolve_destination(filename, destination_subdir)
         report("preparing", destination=destination_path.as_posix())
+
+        if missing_only:
+            candidates = [destination_path]
+            if destination_subdir == "model_patches":
+                candidates.append(MODEL_DIR / "controlnet" / destination_path.name)
+            for candidate in candidates:
+                if not os.path.lexists(candidate):
+                    continue
+                if not candidate.is_file() or candidate.is_symlink():
+                    raise ValueError("Expected a regular model file")
+                if expected_sha256:
+                    model_provenance.verify_file(candidate, {"size_bytes": None, "etag": expected_sha256})
+                report("done", destination=str(candidate), size_bytes=candidate.stat().st_size)
+                return {"destination": str(candidate), "reused": True}
 
         source = model_provenance.source_metadata(repo_id, filename_path.as_posix(), revision)
         total_bytes = source["size_bytes"]

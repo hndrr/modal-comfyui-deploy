@@ -34,7 +34,9 @@ def read_assets(manifest):
 
 
 @app.local_entrypoint()
-def prepare(manifest: str):
+def prepare(manifest: str, missing_only: bool = False):
     # Validate the entire manifest before starting any download.
     for asset in read_assets(manifest):
+        if missing_only:
+            asset["missing_only"] = True
         print(preserve_model.remote(**asset))

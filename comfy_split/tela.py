@@ -274,6 +274,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     """
     if not isinstance(raw, dict):
         raise ValueError("Request body must be a JSON object")
+    feature_keys = {"controlnet", "dials", "spark_reblock_reuse", "latent_upscaler",
+                    "stop_after_step", "resume_from", "resume_step", "resume_lifted"}
     allowed_fields = {
         "mode", "preset", "prompt", "prompt_neg", "checkpoint", "loras",
         "first_frame", "last_frame", "refs", "pins", "keyframe_until",
@@ -284,6 +286,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
         "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
         "cuda_graph", "gpu", "gpu_limit",
+        *feature_keys,
     }
     unknown = sorted(set(raw) - allowed_fields)
     if unknown:
@@ -564,9 +567,85 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if (sampler == "res_2s" or audio_window is not None) and TELA_VERSION < (0, 5, 19):
         raise ValueError("res_2s and audio_window require Tela v0.5.19 or later")
 
+    spark = raw.get("spark", mode != "image")
+    if type(spark) is not bool:
+        raise ValueError("spark must be a boolean")
+
+    advanced = {}
+    if feature_keys.intersection(raw) and TELA_VERSION < (0, 5, 20):
+        raise ValueError("H3 controls and latent upscaling require Tela v0.5.20 or later")
+    if mode == "image" and (feature_keys - {"dials"}).intersection(raw):
+        raise ValueError("ControlNet, Spark reblock and latent upscaling require video generation")
+    if "spark_reblock_reuse" in raw:
+        if not spark or type(raw["spark_reblock_reuse"]) is not bool:
+            raise ValueError("spark_reblock_reuse requires spark and a boolean")
+        advanced["spark_reblock_reuse"] = raw["spark_reblock_reuse"]
+
+    if "controlnet" in raw:
+        c = raw["controlnet"]
+        if not isinstance(c, dict) or set(c) - {"name", "control", "strength", "start", "end"}:
+            raise ValueError("controlnet requires name, control and optional strength, start, end")
+        name = validate_relpath(c.get("name"), "controlnet.name", exts={".safetensors"})
+        control = validate_relpath(c.get("control"), "controlnet.control", exts=IMAGE_EXTS | VIDEO_EXTS)
+        strength, start, end = c.get("strength", 1), c.get("start", 0), c.get("end", 1)
+        if (any(type(n) not in (int, float) or not math.isfinite(n) for n in (strength, start, end))
+                or strength < 0 or not 0 <= start <= end <= 1):
+            raise ValueError("controlnet requires strength >= 0 and 0 <= start <= end <= 1")
+        if quant.get("dit") not in (None, "int8", "bf16") or (
+                not quant.get("dit") and re.search("nvfp4|w4a[48]|int4", checkpoint, re.I)):
+            raise ValueError("controlnet requires int8 or bf16 DiT")
+        if (canvas or raw.get("window_frames") is not None or raw.get("ref_cache") not in (None, "off")
+                or raw.get("step_cache") not in (None, "off") or any(item.get("mode") == "ref" for item in loras)):
+            raise ValueError("controlnet cannot use canvas, windows, caches or ref LoRAs")
+        advanced["controlnet"] = dict(name=name, control=control, strength=strength, start=start, end=end)
+
+    dials = raw.get("dials", [])
+    if not isinstance(dials, list) or len(dials) > 16:
+        raise ValueError("dials must be an array of at most 16 steering vectors")
+    for dial in dials:
+        if not isinstance(dial, dict) or set(dial) - {"name", "strength", "hold"}:
+            raise ValueError("dials require name and optional strength and hold")
+        name = validate_relpath(dial.get("name"), "dial.name", exts={".safetensors"})
+        strength, hold = dial.get("strength", 1), dial.get("hold", False)
+        if type(strength) not in (int, float) or not math.isfinite(strength) or type(hold) is not bool:
+            raise ValueError("dial strength must be finite and hold must be boolean")
+        advanced.setdefault("dials", []).append(dict(name=name, strength=strength, hold=hold))
+
     steps = raw.get("steps", preset.get("steps"))
     if steps is not None and (type(steps) is not int or not 1 <= steps <= 100):
         raise ValueError("steps must be an integer in 1..100")
+    if "latent_upscaler" in raw:
+        lift = raw["latent_upscaler"]
+        if not isinstance(lift, dict) or set(lift) - {"name", "scale", "size", "stage1_steps", "stage2_steps", "split", "denoise"}:
+            raise ValueError("Invalid latent_upscaler settings")
+        if is_remake or audio_window:
+            raise ValueError("latent_upscaler cannot use Viggle Remake or audio_window")
+        lift = {**lift, "name": validate_relpath(lift.get("name"), "latent_upscaler.name", exts={".safetensors"})}
+        if "size" in lift:
+            if "scale" in lift or not isinstance(lift["size"], str) or not _SIZE_WH_RE.fullmatch(lift["size"]):
+                raise ValueError("latent_upscaler requires either size WxH or scale")
+            lift["size"] = _validate_size(lift["size"], "latent_upscaler.size")
+        else:
+            scale = lift.setdefault("scale", 2)
+            if type(scale) not in (float, int) or not 0 < scale <= 4:
+                raise ValueError("latent_upscaler.scale must be in (0, 4]")
+        if "stage1_steps" in lift or "stage2_steps" in lift or "split" in lift:
+            s1, s2 = lift.get("stage1_steps"), lift.get("stage2_steps")
+            if any(type(n) is not int or n < 1 for n in (s1, s2)) or s1 + s2 > 100:
+                raise ValueError("latent_upscaler needs two positive stage step counts totaling at most 100")
+            if "denoise" in lift or (denoise is not None and denoise < 1):
+                raise ValueError("latent_upscaler split stages cannot use denoise")
+            if "split" in lift and (type(lift["split"]) not in (float, int) or not 0 < lift["split"] < 1):
+                raise ValueError("latent_upscaler.split must be in (0, 1)")
+            if "steps" in raw and steps != s1 + s2:
+                raise ValueError("steps must match latent_upscaler stage1_steps + stage2_steps")
+            steps = s1 + s2
+        elif "denoise" in lift:
+            if type(lift["denoise"]) not in (int, float) or not 0 < lift["denoise"] <= 1:
+                raise ValueError("latent_upscaler.denoise must be in (0, 1]")
+        elif dwd_adapter:
+            raise ValueError("latent_upscaler with dwd_adapter needs split stages or denoise")
+        advanced["latent_upscaler"] = lift
 
     # Explicit steps without explicit knots overrides the preset's knots so tela honors steps.
     if raw.get("knots") is not None:
@@ -576,6 +655,33 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     else:
         knots_raw = preset.get("knots")
     knots = _validate_knots(knots_raw) if knots_raw is not None else None
+
+    lift = advanced.get("latent_upscaler", {})
+    if knots and "stage1_steps" in lift:
+        values = knots.split(",")
+        if len(values) != steps + 1 or lift.get("split", 0) >= float(values[lift["stage1_steps"] - 1]):
+            raise ValueError("latent_upscaler stages or split sigma do not match knots")
+
+    manual = {"stop_after_step", "resume_step", "resume_from", "resume_lifted"}.intersection(raw)
+    if manual:
+        stopping = "stop_after_step" in raw
+        if lift or (stopping and len(manual) > 1):
+            raise ValueError("Use only one of latent_upscaler, stop_after_step and manual resume")
+        if canvas or "controlnet" in advanced:
+            raise ValueError("Manual SelfLift cannot use a separate canvas or ControlNet")
+        step_key = "stop_after_step" if stopping else "resume_step"
+        step = raw.get(step_key)
+        total = len(knots.split(",")) - 1 if knots else steps
+        if not total or type(step) is not int or not 1 <= step < total:
+            raise ValueError(f"{step_key} must be positive and below the total specified by steps or knots")
+        advanced[step_key] = step
+        if not stopping:
+            if size and size.endswith("mp"):
+                raise ValueError("resume_step needs the latent dimensions, not megapixels")
+            if not isinstance(raw.get("resume_from"), str) or type(raw.get("resume_lifted", False)) is not bool:
+                raise ValueError("resume_step requires resume_from (job UUID) and optional boolean resume_lifted")
+            advanced["resume_from"] = str(uuid.UUID(raw["resume_from"]))
+            advanced["resume_lifted"] = raw.get("resume_lifted", False)
 
     cfg = raw.get("cfg", preset.get("cfg"))
     if cfg is not None:
@@ -590,10 +696,6 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if not isinstance(shift, str) or not _SHIFT_RE.fullmatch(shift.strip()):
             raise ValueError("shift must be in '<video>/<audio>' format (e.g. '6/3' or '12/3')")
         shift = shift.strip()
-
-    spark = raw.get("spark", mode != "image")
-    if type(spark) is not bool:
-        raise ValueError("spark must be a boolean")
 
     ref_cache = raw.get("ref_cache")
     if ref_cache is not None and (not isinstance(ref_cache, str) or not _REF_CACHE_RE.fullmatch(ref_cache)):
@@ -647,6 +749,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             raise ValueError("windowed keyframes require keyframe_until=0 or a larger window_frames")
 
     spec = {
+        **advanced,
         "mode": mode,
         "checkpoint": checkpoint,
         "loras": loras,
@@ -732,6 +835,16 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
     elif precision == "w4a8":
         encoders = (W4A8_TEXT_ENCODER,)
     _require_any_existing_file(models_root / "text_encoders", encoders, "text_encoder")
+    if control := spec.get("controlnet"):
+        _require_any_existing_file(models_root, (f"model_patches/{control['name']}", f"controlnet/{control['name']}"), "controlnet")
+        require_existing_file(input_root, control["control"], "controlnet.control")
+    for dial in spec.get("dials", ()):
+        _require_any_existing_file(models_root, (f"dials/{dial['name']}", f"loras/dials/{dial['name']}"), "dial")
+    if lift := spec.get("latent_upscaler"):
+        require_existing_file(models_root / "latent_upscale_models", lift["name"], "latent_upscaler")
+    if "resume_from" in spec:
+        from comfy_split.selflift import verify_resume
+        verify_resume(spec)
     for idx, lora in enumerate(spec.get("loras") or ()):
         require_existing_file(models_root / "loras", lora["name"], f"loras[{idx}].name")
     refmods = [require_existing_file(models_root / "refmods", item["name"], f"refmods[{idx}].name")
@@ -746,7 +859,7 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         if not any(_has_visual_refmod(path) for path in refmods):
             raise ValueError("Viggle Remake requires a reference image or a visual RefMod; audio alone cannot supply it")
     has_video_ref = any(ext in VIDEO_EXTS for ext in vae_refs)
-    if (spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
+    if (spec.get("controlnet") or spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
             or has_image_ref or (has_video_ref and spec["mode"] != "image")):
         _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
     if spec["mode"] == "image":
@@ -852,11 +965,11 @@ def _refmods_need_paths(spec):
     return any("/" in item["name"] or ".." in item["name"] for item in spec.get("refmods", ()))
 
 
-def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[str]:
-    """Build deterministic `tela serve` flags for the server-level model configuration."""
+def build_serve_command(spec: dict, *, listen: str | None = "127.0.0.1:8765") -> list[str]:
+    """The full startup command is the warm-server cache key. CLI exports use the same model flags."""
     models = Path(MOUNTS["models"])
-    cmd = ["tela", "serve", "--listen", listen, "--models", str(models),
-           "--checkpoint", str(models / "diffusion_models" / spec["checkpoint"])]
+    cmd = ["tela", "serve", "--listen", listen] if listen else ["tela", "render"]
+    cmd.extend(["--models", str(models), "--checkpoint", str(models / "diffusion_models" / spec["checkpoint"])])
     if native_preset := PRESETS.get(spec.get("preset"), {}).get("tela_preset"):
         cmd.extend(["--preset", native_preset])
     quant = spec.get("quant") or {}
@@ -888,6 +1001,27 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
         cmd.extend(["--shift", spec["shift"]])
     if spec["mode"] != "image":
         cmd.extend(["--spark", "on" if spec.get("spark", True) else "off"])
+    if control := spec.get("controlnet"):
+        path = models / "model_patches" / control["name"]
+        if not path.is_file():
+            path = models / "controlnet" / control["name"]
+        cmd.extend(["--controlnet", f"{path}:{control['strength']}:{control['start']}:{control['end']}",
+                    "--control", str(Path(MOUNTS["input"]) / control["control"]), "--ref-cache", "off"])
+    for item in spec.get("dials", ()):
+        path = models / "dials" / item["name"]
+        if not path.is_file():
+            path = models / "loras/dials" / item["name"]
+        cmd.extend(["--dial", f"{path}:{item['strength']}" + (":hold" if item["hold"] else "")])
+    if lift := spec.get("latent_upscaler"):
+        target = f"size={lift['size']}" if "size" in lift else f"x{lift['scale']}"
+        value = f"{models / 'latent_upscale_models' / lift['name']}:{target}"
+        if "stage1_steps" in lift:
+            value += f":{lift['stage1_steps']}+{lift['stage2_steps']}"
+            if "split" in lift:
+                value += f":split={lift['split']}"
+        elif "denoise" in lift:
+            value += f":denoise={lift['denoise']}"
+        cmd.extend(["--latent-upscaler", value])
     if spec.get("step_cache"):
         cmd.extend(["--step-cache", spec["step_cache"]])
     if spec.get("step_cache_thresh") is not None:
@@ -896,7 +1030,8 @@ def build_serve_command(spec: dict, *, listen: str = "127.0.0.1:8765") -> list[s
         cmd.extend(["--cuda-graph", spec["cuda_graph"]])
     if RESTRICTED_HTTP:
         # Only this worker calls the loopback server, after validating its mounted inputs.
-        cmd.append("--allow-local-paths")
+        if listen:
+            cmd.append("--allow-local-paths")
         if spec.get("gpu_limit") is not None:
             cmd.extend(["--gpu-limit", str(spec["gpu_limit"])])
         if _refmods_need_paths(spec):
@@ -932,6 +1067,12 @@ def build_render_payload(
         payload["keyframe_until"] = spec["keyframe_until"]
     # Both endpoints accept creator settings in the per-render options array.
     options = []
+    if "spark_reblock_reuse" in spec:
+        options.append("spark-reblock-reuse=" + ("on" if spec["spark_reblock_reuse"] else "off"))
+    if "resume_from" in spec:
+        from comfy_split.selflift import latent_path
+        options.extend([f"canvas={latent_path(spec['resume_from'], spec['resume_lifted'])}",
+                        f"resume-step={spec['resume_step']}", "denoise=1"])
     if canvas := spec.get("canvas"):
         options.append(f"canvas={input_root / canvas}")
     if mask := spec.get("mask"):
@@ -1262,7 +1403,13 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
         await volumes["data"].commit.aio()
 
         await report_phase("initializing")
-        ready = await server.ensure_ready(tela_spec, actual_models_revision, is_cancelled=check_interrupt)
+        exporting = "stop_after_step" in tela_spec
+        if exporting:
+            # Only the CLI can emit an AV latent. Release the resident model before loading it.
+            await server.stop()
+            ready = True
+        else:
+            ready = await server.ensure_ready(tela_spec, actual_models_revision, is_cancelled=check_interrupt)
         if not ready or await check_interrupt():
             await server.stop()
             result = _cancelled_result(session_id)
@@ -1270,7 +1417,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
 
             job_tmp.mkdir(parents=True, exist_ok=True)
-            ext = tela_spec["output_format"]
+            ext = "safetensors" if exporting else tela_spec["output_format"]
             output_name = f"h3_{tela_spec['mode']}.{ext}"
             local_out = job_tmp / output_name
             payload = build_render_payload(tela_spec, local_out)
@@ -1280,7 +1427,10 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
             await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
 
-            if ext == "mp4":
+            if exporting:
+                from comfy_split.selflift import export_latent
+                render = export_latent(build_serve_command(tela_spec, listen=None), payload, local_out, tela_spec["stop_after_step"])
+            elif ext == "mp4":
                 async def report_progress(percent):
                     await emit({"type": "event", "event": {"type": "progress", "data": {
                         "prompt_id": session_id, "node": "1", "value": percent, "max": 100, "unit": "percent",
@@ -1311,7 +1461,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                     result = _cancelled_result(session_id, exec_started_at)
                 else:
                     response = await render_task
-                    if ext != "mp4" and RESTRICTED_HTTP:
+                    if not exporting and ext != "mp4" and RESTRICTED_HTTP:
                         content = base64.b64decode(response["data"][0]["b64_json"], validate=True)
                         if not content:
                             raise RuntimeError("tela returned an empty image")
@@ -1322,16 +1472,20 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                         raise RuntimeError(response.get("error") or "tela did not produce an output file")
                     exec_finished_at = time.time()
                     await report_phase("saving")
-                    tag = output_tag(session_id)
-                    target = published_path(tag, Path(output_name))
-                    destination = OUTPUT / target
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    await asyncio.to_thread(shutil.copy2, local_out, destination)
-                    await volumes["output"].commit.aio()
-
-                    entry = {"filename": target.name, "subfolder": target.parent.as_posix(), "type": "output"}
-                    if ext == "mp4":
-                        entry["format"] = "video/mp4"
+                    if exporting:
+                        from comfy_split.selflift import save_latent
+                        await asyncio.to_thread(save_latent, session_id, local_out, tela_spec)
+                        outputs = {}
+                    else:
+                        target = published_path(output_tag(session_id), Path(output_name))
+                        destination = OUTPUT / target
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        await asyncio.to_thread(shutil.copy2, local_out, destination)
+                        await volumes["output"].commit.aio()
+                        entry = {"filename": target.name, "subfolder": target.parent.as_posix(), "type": "output"}
+                        if ext == "mp4":
+                            entry["format"] = "video/mp4"
+                        outputs = {"1": {"images": [entry]}}
                     metrics = {
                         k: response[k]
                         for k in ("wall_ms", "encode_ms", "dit_ms", "decode_ms", "io_ms", "frames", "width", "height", "cache_hit")
@@ -1340,7 +1494,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                     result = {
                         "status": "completed",
                         "history": {
-                            "outputs": {"1": {"images": [entry]}},
+                            "outputs": outputs,
                             "status": {
                                 "status_str": "success",
                                 "completed": True,

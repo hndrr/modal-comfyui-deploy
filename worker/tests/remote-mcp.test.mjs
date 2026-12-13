@@ -416,6 +416,18 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   }
   assert.ok(!(await submit({request_id:"res",mode:"ref2va",prompt:"a rolling ball",sampler:"res_multistep"})).isError);
   assert.equal(sent.body.sampler,"res_multistep");
+  const controlnet={name:"union.safetensors",control:"pose.png",strength:1.5,start:0,end:0.75};
+  for (const settings of [
+    {controlnet,dials:[{name:"angle.safetensors",strength:-0.7,hold:true}],spark_reblock_reuse:false},
+    {latent_upscaler:{name:"lift.safetensors",size:"1664x960",stage1_steps:2,stage2_steps:1,split:0.4}},
+    {steps:4,stop_after_step:3},
+    {steps:4,resume_from:"33333333-3333-4333-8333-333333333333",resume_step:3,resume_lifted:true},
+  ]) {
+    const body={mode:"fl2va",prompt:"rain",...settings};
+    assert.ok(!(await submit({request_id:"h3-controls",...body})).isError);
+    assert.deepEqual(sent.body,body);
+  }
+  assert.ok((await submit({...args,controlnet:{...controlnet,start:-1}})).isError);
   const partial={mode:"ref2va",prompt:"rain",sampler:"res_2s",audio:"forced",refs:["guide.mp4"],
     audio_window:{start_ms:400,end_ms:2800}};
   assert.ok(!(await submit({request_id:"partial",...partial})).isError);

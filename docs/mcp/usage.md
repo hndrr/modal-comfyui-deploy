@@ -207,6 +207,45 @@ Tela v0.5.19 以降の `sampler: "res_2s"` は、複数区間の重なりを平�
 
 テキストエンコーダーの既定は従来どおり `int8` です。`quant.text` に `w4a8` を指定する場合は、モデル Volume の `text_encoders/` に `qwen3vl_32b_minimax_h3_int4.safetensors` を用意します。RTX-PRO-6000 では `nvfp4`・`nvfp4a8` も使えます。対応する重みは `qwen3vl_32b_minimax_h3_nvfp4.safetensors` または `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` です。
 
+### H3 の構図と動きを制御する
+
+Tela v0.5.20 以降で使えます。まず[追加モデルの準備](../guides/comfyui-split.md#h3-の追加モデルを用意する)を確認し、例のファイル名を保存済みの名前に置き換えてください。制御画像や動画は `upload_media` で用意します。
+
+```json
+{
+  "request_id": "pose-01", "mode": "fl2va", "prompt": "A dancer turns slowly.",
+  "controlnet": {"name": "pose.safetensors", "control": "pose.mp4", "strength": 1.5, "start": 0, "end": 0.75},
+  "dials": [{"name": "camera.safetensors", "strength": -0.5, "hold": true}],
+  "spark_reblock_reuse": false
+}
+```
+
+- 動画の `controlnet` にはポーズ、深度、輪郭などを示す画像か動画を指定します。強さは 0 以上で既定は 1 です。開始と終了は 0〜1 の範囲で、例では生成工程の最初の75%に適用します。DiT は INT8 または BF16 を使います。編集元、区間分割、参照・ステップキャッシュ、`ref` LoRA とは併用できません。
+- 画像と動画で `dials` に Steering Vector を複数指定できます。強さには負の値も使えます。`hold` は他のベクトルがこの方向に影響するのを防ぎます。
+- Spark を有効にした動画で `spark_reblock_reuse` を省略すると、直前のブロック順を再利用します。`false` にすると毎ステップ計算します。
+
+### 3D-Conv と自動 SelfLift
+
+次は1件の `generate_h3` で2ステップ生成し、潜在空間で縦横2倍に拡大して残り1ステップを実行する例です。
+
+```json
+{
+  "request_id": "lift-01", "mode": "fl2va", "prompt": "Light moves across a wall.",
+  "size": "832x480",
+  "latent_upscaler": {"name": "lift.safetensors", "scale": 2, "stage1_steps": 2, "stage2_steps": 1}
+}
+```
+
+倍率の代わりに `latent_upscaler.size` で `"1664x960"` のように出力サイズを指定できます。前半・後半は各1ステップ以上で、合計は100以下です。明示した `steps` や `knots` のステップ数と一致させます。分割時の σ は任意の `split` で調整します。両ステップ数を省略すると拡大のみ、代わりに `denoise`（0 より大きく 1 以下）を指定すると拡大後に再生成します。Viggle Remake、音声区間指定、手動での途中保存・再開とは併用できません。
+
+### SelfLift を手動で再開する
+
+1. 動画の `generate_h3` で、例えば `steps=4`、`stop_after_step=3` を指定します。このジョブは映像と音声の中間データを非公開で保存して完了します。MP4 は再開後に取得できます。
+2. 必要に応じて[外部で拡大して戻します](../guides/comfyui-split.md#手動-selflift-で外部の拡大処理を使う)。この操作を省くと保存時の解像度で再開します。
+3. `get_job_workflow` で元の引数を取得し、`stop_after_step` とサイズ指定を外します。新しい `request_id`、元の `prompt_id` を示す `resume_from`、停止位置と同じ `resume_step=3` を付けます。外部の拡大結果を使う場合は `resume_lifted=true` を加えます。シードが `-1` のときは保存時のシードを使います。
+
+手動の途中保存・再開では別の編集元や ControlNet は使えません。モデル、フレーム数、音声モード、サンプラーとステップ配分は保存時に合わせます。
+
 ## 動画をアップスケールする
 
 「さっき H3 で作った動画を、音声を保って2倍にして」と依頼できます。H3 の出力は `upscale_video` に元ジョブの `source_prompt_id` を渡します。出力が複数あれば `list_outputs` の対象行の `index` を `output_index` に指定します（既定は 0）。手元の動画は `upload_media` で保存し、返った入力名を `filename` に渡します。

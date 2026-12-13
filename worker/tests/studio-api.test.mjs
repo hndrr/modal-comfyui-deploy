@@ -30,7 +30,7 @@ async function setup(t, bindings={}) {
     }
     if (path === "/v1/split/media/"+COMFY+"/content")
       return new Response("mp4",{status:206,headers:{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/10","Set-Cookie":"leak=1"}});
-    if (path === "/models/refmods") return Response.json(["example.safetensors"]);
+    if (["/models/refmods","/models/model_patches","/models/latent_upscale_models","/models/controlnet","/models/dials"].includes(path)) return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
     if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
@@ -118,16 +118,18 @@ test("the Studio page and API are limited to the owner, with same-origin writes"
   assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
 });
 
-test("Studio lists only the two model folders used by the owner's form", async t => {
+test("Studio lists only the model folders used by the owner's form", async t => {
   const {sign,hits,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   for(const path of ["models/refmods?offset=bad","models/loras"]){
     assert.ok((await call("/studio/api/v1/"+path,owner)).status>=400);
   }
   assert.equal(hits.length,0);
-  const res=await call("/studio/api/v1/models/refmods?offset=0",owner);
-  assert.equal(res.status,200);
-  assert.deepEqual((await res.json()).models,["example.safetensors"]);
+  for(const category of ["refmods","model_patches","controlnet","dials","latent_upscale_models"]){
+    const res=await call("/studio/api/v1/models/"+category+"?offset=0",owner);
+    assert.equal(res.status,200);
+    assert.deepEqual((await res.json()).models,["example.safetensors"]);
+  }
 });
 
 test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before Modal", async t => {
