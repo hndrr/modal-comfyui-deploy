@@ -1,4 +1,4 @@
-/* Prompt composer shared by Studio and the MCP dashboard. Colors come from the page's
+/* MCP dashboard prompt composer. Colors come from the page's
    --paper/--surface/--ink/--muted/--line/--accent/--wash; popovers render in <body>, outside the form. */
 .composer{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;padding:14px;border:1px solid var(--line);border-radius:22px;background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgb(0 0 0/.06)}
 .composer+.composer{margin-top:16px}
@@ -56,8 +56,6 @@
 .c-pill-choice{display:contents}
 .composer .c-pill{display:inline-flex;gap:6px;align-items:center;height:32px;max-width:100%;padding:0 10px 0 12px;border:1px solid transparent;border-radius:999px;background:var(--wash);color:var(--ink);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:border-color .15s}
 .composer .c-pill[data-hovered],.composer .c-pill[data-pressed]{border-color:var(--line)}
-.composer .c-enhance{flex:none;color:var(--ink)}
-.composer .c-enhance svg{width:15px;height:15px;color:#c4b5fd}
 .composer .c-pill[data-disabled]{opacity:.45;cursor:default}
 .c-pill .react-aria-SelectValue{overflow:hidden;text-overflow:ellipsis}
 .c-pill-key{color:var(--muted)}
@@ -71,7 +69,6 @@
 .c-inherited summary{cursor:pointer}
 .c-field .c-button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c-field .react-aria-Label{overflow-wrap:anywhere}
-.c-inherited pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:10rem;overflow:auto}
 .c-result[data-tone=ok]{color:light-dark(#2f7d4f,#6cc58f)}
 .c-result[data-tone=warn]{color:light-dark(#8a5a00,#e0b24f)}
 .c-result[data-tone=error]{color:light-dark(#b42318,#f07a6e)}

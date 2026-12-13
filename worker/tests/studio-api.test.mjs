@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
-import {existsSync} from "node:fs";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
 import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
-
-const legacySource = existsSync(new URL("../studio/main.tsx", import.meta.url));
-const pageEnabled = (process.env.SPLIT_STUDIO_UI ?? (legacySource ? "on" : "off")) === "on";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
 const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
@@ -105,16 +101,15 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   assert.deepEqual(await submit.json(), edit);
 });
 
-test("the Studio page and API are limited to the owner, with same-origin writes", async t => {
+test("retired Studio pages return 404 and the API still requires authorized same-origin writes", async t => {
   const {sign, hits, call} = await setup(t);
   const owner = await sign({sub:"user", email:"Owner@example.com"}), other = await sign({sub:"user", email:"another@example.com"});
   assert.equal((await call("/studio", other)).status, 403);
   assert.equal((await call("/studio/api/v1/jobs", other)).status, 403);
   for (const path of ["/studio", "/studio/", "/studio/app.js", "/studio/app.css"]) {
-    const page = await call(path, owner);
-    assert.equal(page.status, pageEnabled ? 200 : 404, path);
-    if (pageEnabled) assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
+    assert.equal((await call(path,owner)).status,404,path);
   }
+  assert.equal(hits.length,0);
   const body = JSON.stringify({request_id:"studio-2", mode:"image", prompt:"a cat"});
   for (const headers of [{}, {Origin:"https://evil.example"}, {Origin:"null"}])
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
@@ -309,31 +304,35 @@ test("enhancement reports an unavailable model binding or an incomplete prompt",
   }
 });
 
-test("video splits remain saveable at both the cut and the next clip boundary",{skip:!legacySource},async t=>{
-  const {splitClip}=await import("../studio/mix.ts");
+test("project saves accept adjacent video clips with floating-point rounding at a cut",async t=>{
   const {sign,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   const headers={Origin:"https://"+host,"Content-Type":"application/json"};
   const sources=[{id:"image",kind:"image",name:"Still",file:"still.png"}];
-  // The first cut rounds the left end up, the second rounds the right end up.
-  for(const [start,length,at] of [[22.926,48,56.445],[8.571,46.37,20.739]]){
-    const clip={id:"a",source:"image",track:"video",start,length,offset:0,fadeIn:0,fadeOut:0};
-    const [left,right]=splitClip(clip,at);
-    const clips=[left,right,{...clip,id:"next",start:start+length}];
+  const clip={source:"image",track:"video",offset:0,fadeIn:0,fadeOut:0};
+  // A client can round either the cut or the end of the second clip up by one ULP.
+  for(const [start,length,at,rest,next] of [
+    [22.926,33.519000000000005,56.445,14.480999999999995,70.926],
+    [8.571,12.168000000000001,20.739,34.202,54.940999999999995],
+  ]){
+    const clips=[{...clip,id:"a",start,length},{...clip,id:"b",start:at,length:rest},{...clip,id:"next",start:next,length:1}];
     const body=JSON.stringify({name:"Split",timeline:{sources,clips,tracks:[],master:1,from:0,to:0}});
     assert.equal((await call("/studio/api/v1/projects/"+TELA,owner,{method:"PUT",body,headers})).status,200);
-    assert.equal(left.start+left.length,right.start);
   }
 });
 
-test("saving clips split inside both fades preserves the gain on each side of the cut",{skip:!legacySource},async t=>{
-  const {newTrack,splitClip}=await import("../studio/mix.ts");
+test("project saves preserve the gain on both sides of a cut inside a fade",async t=>{
   const {sign,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   const headers={Origin:"https://"+host,"Content-Type":"application/json"};
-  const track=newTrack(1),sources=[{id:"song",kind:"audio",name:"song.wav",file:"song.wav"}];
-  const [first,rest]=splitClip({id:"take",source:"song",track:track.id,start:0,length:4,offset:0,fadeIn:2,fadeOut:1},1);
-  const clips=[first,...splitClip(rest,3.75)];
+  const track={id:"t",name:"Audio",gain:1,pan:0,mute:false,solo:false,low:0,mid:0,high:0,
+    compress:false,threshold:-24,ratio:4,attack:.003,release:.25,decay:1.5,wet:0};
+  const sources=[{id:"song",kind:"audio",name:"song.wav",file:"song.wav"}];
+  const clips=[
+    {id:"a",source:"song",track:"t",start:0,offset:0,length:1,fadeIn:1,fadeOut:0,peakGain:.5},
+    {id:"b",source:"song",track:"t",start:1,offset:1,length:2.75,fadeIn:1,fadeOut:.75,startGain:.5,endGain:.25},
+    {id:"c",source:"song",track:"t",start:3.75,offset:3.75,length:.25,fadeIn:0,fadeOut:.25,peakGain:.25},
+  ];
   const body=JSON.stringify({name:"Fades",timeline:{sources,clips,tracks:[track],master:1,from:0,to:0}});
   const response=await call("/studio/api/v1/projects/"+TELA,owner,{method:"PUT",body,headers});
   assert.equal(response.status,200);

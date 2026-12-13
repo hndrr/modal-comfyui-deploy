@@ -20,7 +20,6 @@ function entry(args:Args):Section{
   if(["enqueue_workflow","generate_h3","generate_music","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
   return "admin";
 }
-// The generation forms shared with the standalone Studio page, over MCP tool calls.
 const formApi:FormApi={
   listModels:(category,offset)=>call("list_models",{source:"storage",category,query:".safetensors",offset,limit:200}) as Promise<ModelPage>,
   listInputs:(kind,offset)=>call("list_inputs",{limit:100,offset,...(kind?{kind}:{})}) as Promise<InputPage>,

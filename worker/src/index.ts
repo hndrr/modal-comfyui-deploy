@@ -7,7 +7,6 @@ import {mediaSender, savedOutputRequest} from "./saved-media.ts";
 import {MediaDelivery} from "./media-delivery.ts";
 import {STUDIO_API, studioApi, studioMedia} from "./studio-api.ts";
 export {AiBudget} from "./ai-budget.ts";
-import {studioPage} from "./studio.ts";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 
 /**
@@ -621,8 +620,9 @@ export default {
       // Browser cookies ride along on cross-site requests; only same-origin pages may change state.
       if (owner && !["GET","HEAD"].includes(request.method) && request.headers.get("Origin") !== requestUrl.origin)
         return textResponse("Invalid origin.",403);
+      // Reserve the former UI paths so they never fall through to the ComfyUI proxy.
+      if (!studioApiPath) return textResponse("Not found.",404);
       if (!owner && /^(models|projects|library|sources)(\/|$)/.test(requestUrl.pathname.slice(STUDIO_API.length))) return textResponse("Studio is limited to the owner.",403);
-      if (!studioApiPath) return studioPage(request);
       if (requestUrl.pathname.startsWith(STUDIO_API+"media")) {
         if (!owner) return textResponse("Studio is limited to the owner.",403);
         try {
