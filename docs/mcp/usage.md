@@ -83,6 +83,15 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 Split では画像・動画・音声を合わせて16件まで指定できます。動画を複数使う場合は `window_frames` を省きます。音声を固定する場合は `audio: "forced"` を指定し、使いたい音声ファイルを1つ `refs` に加えます。Viggle Remake のガイド動画は従来どおり1本です。
 
+Tela v0.5.20 以降では、画像や動画ごとに `prompt_only: true` を指定すると、プロンプトの解釈にだけ使えます。たとえば次の例では、1枚目の画像を人物の見本として使い、動画からは照明の雰囲気を読み取ります。
+
+```json
+{"request_id":"garden-1","mode":"ref2va","prompt":"The person in the photo walks through a garden in the light of <Video 1>.","refs":[{"filename":"person.png","size":"max"},{"filename":"lighting.mp4","prompt_only":true}]}
+```
+
+- 参照画像の `size` は省略すると `"match"` と同じです。`"max"` は拡大せずに短辺を最大 2048 px に抑えます。出力の解像度は変わりません。
+- `prompt_only` は音声ファイルと Viggle Remake では使えません。`pins` を指定する場合、この設定の画像には `null` を割り当てます。この設定の動画と一緒に音声を固定する場合は、別の音声ファイルを `refs` に加えてください。
+
 Tela v0.5.19 以降では、参照音声の一部を残して前後の音を生成できます。次の例は0.4秒から2.8秒までの音声を固定します。
 
 ```json
@@ -110,7 +119,7 @@ Tela v0.5.8 で確認した構成です。Studio では動画のモードを選�
 
 既定は Euler、4ステップ、CFG 1、shift `12/3` です。`loras` を明示する場合も対応する専用 LoRA を含めます。[AnyFlow 2.0 の配布元](https://huggingface.co/sfumato-ai/AnyFlow2-H3-safetensors)
 
-H3 の詳細設定では `res_multistep` も選べます。長い動画を複数区間に分ける場合は `window_blend: "pin"` を指定すると、ガイド動画がある場合も使用できます。
+H3 の詳細設定では `res_multistep` も選べます。長い動画を複数区間に分ける場合は `window_blend: "pin"` を指定すると、ガイド動画がある場合も使用できます。動画を `prompt_only: true` で参照する場合は、既定の `"auto"` でも区間を順につなぎます。
 
 Tela v0.5.19 以降の `sampler: "res_2s"` は、複数区間の重なりを平均する `window_blend: "average"` や `"warmup"` にも対応します。各ステップで原則2回計算するため、同じステップ数でも生成に時間がかかります。Tela は `step_cache` の `tea` と `taylor` を自動で無効にします。
 
