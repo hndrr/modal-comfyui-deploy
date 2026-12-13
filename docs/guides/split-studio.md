@@ -11,7 +11,18 @@ H3 による動画・画像生成、audio.cpp による作曲、FlashVSR+ Turbo�
 
 ## 旧ブラウザ版からの移行
 
-旧 `/studio`、`/studio/app.js`、`/studio/app.css` は所有者にも 404 を返します。ブラウザ版を使う場合は別途配信した Studio を開いてください。`/studio/api/v1/` のパスは変わりません。生成済みの作品や保存済みプロジェクトはサーバーに残ります。旧ホストのブラウザにだけ保存した履歴やお気に入りは別ホストには引き継がれません。
+Split ホストの旧 `/studio`、`/studio/app.js`、`/studio/app.css` は所有者にも 404 を返します。`/studio/api/v1/` は引き続き使えます。生成済みの作品や保存済みプロジェクトはサーバーに残ります。旧ホストでブラウザにだけ保存した履歴やお気に入りは別ホストには引き継がれません。
+
+ブラウザ版を別ホストで使う場合は、旧画面を停止する前に独立した Studio を配信し、所有者として作品一覧の取得とプロジェクトの保存を確認してください。
+
+### 別ホストの Studio から API を呼ぶ
+
+Studio ホストと Split ホストを同じブラウザ用 [Cloudflare Access アプリ](../operations/cloudflare-access.md) で保護し、Studio Worker に Split Worker への Service Binding を設定します。Studio Worker が検証するアプリの AUD と所有者のメールアドレスは、Split 側の `POLICY_AUD` と `SPLIT_REMOTE_MCP` の `owner_email` にそれぞれ合わせます。
+
+1. ブラウザは Studio の画面と同じオリジンの `/studio/api/v1/` を呼びます。
+2. Studio Worker は Access の JWT を検証し、利用者が所有者であることを確認します。アップロードを含む POST・PUT は、`Origin` が Studio のオリジンと一致する場合だけ受け付けます。
+3. Studio Worker は検証済みの JWT を `Cf-Access-Jwt-Assertion` ヘッダーに入れ、Service Binding 経由で Split ホストの同じパスに中継します。POST・PUT の `Origin` は中継時に Split のオリジンに付け替えます。
+4. Split Worker は JWT と所有者を再検証し、POST・PUT では `Origin` が Split のオリジンと一致することも確認します。
 
 ## MCP の制作画面で使う
 
@@ -81,7 +92,9 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 
 ## REST API
 
-ベースは `https://<SPLIT_PUBLIC_HOST>/studio/api/v1` です。本文と応答は JSON です。ただし、アップロードのパート（`PUT /uploads/...` の本文）と出力ファイル（`GET /jobs/<prompt_id>/outputs/<index>` の応答）はバイナリです。
+機械クライアントのベース URL は `https://<SPLIT_PUBLIC_HOST>/studio/api/v1` です。[別ホストの Studio](#別ホストの-studio-から-api-を呼ぶ) では、Studio ホストの `/studio/api/v1` を起点にします。
+
+本文と応答は JSON です。ただし、アップロードのパート（`PUT /uploads/...` の本文）と出力ファイル（`GET /jobs/<prompt_id>/outputs/<index>` の応答）はバイナリです。
 
 | メソッドとパス | 内容 |
 | --- | --- |
@@ -104,7 +117,9 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /uploads/<upload_id>?total=<バイト数>` | アップロードを完了する。`filename` が `refs` などに渡す入力名 |
 
 - プロンプト強化では、次の呼び出しの予約分を含む推定使用量が1日 10,000 Neurons を超える場合、モデルを呼ぶ前に 429 を返します。同一アカウントの他の用途による消費分はこの推定に含みません。[Workers AI の料金](https://developers.cloudflare.com/workers-ai/platform/pricing/) も確認してください。
-- `upload_id` は、クライアントが決める64桁の小文字の16進数（`0-9a-f`）です。大文字を含むと 404 になります。ファイル内容とファイル名の両方から作ります。Studio は「内容の SHA-256 の後ろにファイル名の UTF-8 を続けたバイト列」の SHA-256 を使います。内容だけから作ると、同じ内容で名前の違うファイルが同じ ID になり、2件目の開始が 409 になります。上限は1ファイル 256 MiB です。
+- `upload_id` は、クライアントが決める64桁の小文字の16進数（`0-9a-f`）です。大文字を含むと 404 になります。上限は1ファイル 256 MiB です。
+  - 内容が同じで名前が異なるファイルに同じ ID を使うと、2件目の開始時に 409 が返ります。ファイルの内容と名前の両方から ID を作ることを推奨します。
+  - 例えば、ファイル内容の SHA-256（32バイト）に UTF-8 で符号化したファイル名を連結し、そのバイト列の SHA-256 を小文字の16進数で表します。
 - 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_music`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
 - `request_id` は英数字・`_`・`-` の1〜96文字で、新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
 - 応答のステータスは次のとおりです。
@@ -130,7 +145,7 @@ curl -sS "${AUTH[@]}" -o out.mp4 "$API/jobs/<prompt_id>/outputs/0"
 
 ## 機械クライアント用のサービストークンを設定する
 
-REST API を機械クライアントから呼ぶには、Cloudflare Access のサービストークンを使います。ブラウザだけで使う場合、この設定は不要です。
+機械クライアントは Cloudflare Access のサービストークンで Split ホストの REST API を直接呼びます。生成、アップロード、ジョブの出力取得などに使えます。所有者専用の `/models`、`/projects`、`/library`、`/sources`、`/media` とその配下へのリクエストは 403 になります。
 
 1. Zero Trust の Access → Service credentials でサービストークンを作成します。期限は運用できる範囲で短くします。Client ID と Client Secret は作成時にしか表示されないので、すぐに保管します。
 2. split ホストの Access アプリケーションに、このトークンを含む Service Auth ポリシーを追加します。
@@ -165,5 +180,3 @@ REST API を機械クライアントから呼ぶには、Cloudflare Access の�
 - トークンは短めの期限で発行し、使う場所ごとに分けます。
 - カスタムノードなどでは、トークンを環境変数か設定ファイルから読みます。ノードの入力欄に書くと、ワークフローの JSON や画像のメタデータに保存されて漏れます。
 - 使わなくなったトークンは、`SPLIT_STUDIO_API` から外して失効させます。
-
-ブラウザからの書き込み（POST・PUT）は、同じオリジンのページからだけ受け付けます。アップロードの開始も POST なので、同じ制限がかかります。ほかのサイトから、ログイン中のブラウザを使ってジョブを投入されることはありません。
