@@ -57,13 +57,18 @@ def normalize_request(body):
         model = body.pop("model", "flashvsr")
         if not isinstance(model, str) or model not in NODE_TYPES:
             raise ValueError("model must be flashvsr or relayvsr.")
+        scale = body.pop("scale", 2)
+        if type(scale) is not int or scale not in (2, 4) or (scale == 4 and model != "relayvsr"):
+            raise ValueError("scale must be 2, or 4 for relayvsr.")
+        # Preserve the original request digest for 2x retries.
+        options = {"scale": scale} if scale != 2 else {}
         if set(body) == {"filename"}:
-            return model, {"filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
+            return model, {**options, "filename": validate_relpath(body["filename"], "filename", exts=FORMATS.keys())}
         if set(body) in ({"source_prompt_id"}, {"source_prompt_id", "output_index"}):
             index = body.get("output_index", 0)
             if type(index) is not int or index < 0 or not isinstance(body["source_prompt_id"], str):
                 raise ValueError("Expected a source job UUID and a nonnegative output index.")
-            return model, {"source_prompt_id": str(UUID(body["source_prompt_id"])), "output_index": index}
+            return model, {**options, "source_prompt_id": str(UUID(body["source_prompt_id"])), "output_index": index}
     raise ValueError("Specify either an uploaded filename or a source_prompt_id with optional output_index.")
 
 
@@ -78,7 +83,10 @@ def resolve_output(arguments, jobs):
     if index >= len(rows) or rows[index]["kind"] != "video":
         raise ValueError("Select a video output_index from list_outputs.")
     row = rows[index]
-    return {"volume": "output", "filename": "/".join(filter(None, (row["subfolder"], row["filename"])))}
+    asset = {"volume": "output", "filename": "/".join(filter(None, (row["subfolder"], row["filename"])))}
+    if "scale" in arguments:
+        asset["scale"] = arguments["scale"]
+    return asset
 
 
 def _positive_ratio(value, fallback):
@@ -89,7 +97,7 @@ def _positive_ratio(value, fallback):
     return ratio if ratio > 0 else fallback
 
 
-def upscale(source, destination, model="flashvsr"):
+def upscale(source, destination, model="flashvsr", scale=2):
     """Run the selected model and restore the original timeline and audio."""
     import av
 
@@ -139,7 +147,7 @@ def upscale(source, destination, model="flashvsr"):
         if model == "relayvsr":
             from comfy_split import relayvsr
 
-            generated = relayvsr.frames(padded, 2 * padded_w, 2 * padded_h)
+            generated = relayvsr.frames(padded, scale * padded_w, scale * padded_h, scale)
             stack.callback(generated.close)
         else:
             subprocess.run([sys.executable, "-m", "inference.run_stream", "--mode", "turbo",
@@ -149,7 +157,7 @@ def upscale(source, destination, model="flashvsr"):
             generated = stack.enter_context(av.open(str(rendered))).decode(video=0)
         target = stack.enter_context(av.open(str(timed), "w"))
         video = target.add_stream("libx264", rate=rate)
-        video.width, video.height = width * 2, height * 2
+        video.width, video.height = width * scale, height * scale
         video.pix_fmt = "yuv420p"
         video.codec_context.time_base = video.time_base = time_base
         video.codec_context.sample_aspect_ratio = sar
@@ -205,13 +213,14 @@ async def run_worker(spec, model):
         asset = spec[model]
         source = require_existing_file(Path(storage.MOUNTS[asset["volume"]]), asset["filename"], "video")
         with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "upscaled_2x.mp4"
+            scale = asset.get("scale", 2)
+            output = Path(tmp) / f"upscaled_{scale}x.mp4"
             await events.put.aio({"type": "event", "event": {"type": "executing",
                                  "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
             with (Path(tmp) / "render.log").open("w+b") as log:
                 timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
                 proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "comfy_split.flashvsr",
-                    model, str(source), str(output), stdout=log, stderr=log, start_new_session=True)
+                    "--scale", str(scale), model, str(source), str(output), stdout=log, stderr=log, start_new_session=True)
                 timeout = asyncio.timeout(timeout_seconds)
                 cancelled = False
                 try:
@@ -256,9 +265,12 @@ async def run_worker(spec, model):
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Double video dimensions and retain the source audio.")
+    parser = argparse.ArgumentParser(description="Upscale video dimensions and retain the source audio.")
     parser.add_argument("model", nargs="?", choices=ACTIVE_MODELS, default="flashvsr")
+    parser.add_argument("--scale", type=int, choices=(2, 4), default=2)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
-    upscale(args.source, args.destination, args.model)
+    if args.scale == 4 and args.model != "relayvsr":
+        parser.error("4x requires relayvsr")
+    upscale(args.source, args.destination, args.model, args.scale)

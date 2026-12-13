@@ -450,9 +450,9 @@ test('upscale_video submits a stored video once and returns the shared job recei
     if (path === '/split/startup') return Response.json({ready:true});
     assert.equal(path, '/_remote_mcp/upscale_video');
     assert.equal(init.headers['Idempotency-Key'], 'remote-mcp:up-1');
-    assert.deepEqual(JSON.parse(init.body), {filename:'reused/h3.mp4',model:'relayvsr'});
+    assert.deepEqual(JSON.parse(init.body), {filename:'reused/h3.mp4',model:'relayvsr',scale:4});
     return Response.json({prompt_id:'33333333-3333-4333-8333-333333333333',number:1,backend:'relayvsr'});
   };
-  const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4',model:'relayvsr'});
+  const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4',model:'relayvsr',scale:4});
   assert.equal(JSON.parse(result.content[0].text).backend,'relayvsr');
 });

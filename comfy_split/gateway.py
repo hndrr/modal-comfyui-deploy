@@ -1117,8 +1117,10 @@ class Controller:
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
                     else:
                         backend, arguments = flashvsr.normalize_request(body)
-                        node_type = flashvsr.NODE_TYPES[backend]
-                        selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{flashvsr.MODEL_NAMES[backend]} 専用 GPU"
+                        x4 = arguments.get("scale") == 4
+                        node_type = "RelayVSRVideo4x" if x4 else flashvsr.NODE_TYPES[backend]
+                        name = "RelayVSR X4" if x4 else flashvsr.MODEL_NAMES[backend]
+                        selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{name} 専用 GPU"
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
                     window = arguments.get("audio_window") if backend == "tela" else None

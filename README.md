@@ -63,7 +63,7 @@ cp .env.example .env
 CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex などから ComfyUI のワークフローを実行できます。MiniMax-H3 の画像・動画は、ワークフローを組まずに専用ツール `generate_h3` で生成できます。[H3 で短い動画を生成する](docs/mcp/usage.md#minimax-h3-で短い動画を生成する)
 
 - 利用者向け: [Split app の MCP 利用ガイド](docs/mcp/usage.md)
-  - [動画を縦横2倍にアップスケールする](docs/mcp/usage.md#動画を縦横2倍にアップスケールする)
+  - [動画をアップスケールする](docs/mcp/usage.md#動画をアップスケールする)
 - ComfyUI もチャットも使わずに H3 とアップスケールを投入する画面と REST API: [Split Studio](docs/guides/split-studio.md)
 - 管理者向け: [MCP 設定・運用ガイド](docs/mcp/setup.md)
 - ツール仕様: [MCP ツールリファレンス](docs/mcp/tools.md) / [上流ツール対応表](docs/mcp/upstream.md)

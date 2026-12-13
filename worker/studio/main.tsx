@@ -89,7 +89,7 @@ function Detail({t,j:snapshot,onClose,onUpscale,onCancelled,onRemove,onEdit,onRe
           {o.kind==="video"?<video src={o.url} controls autoPlay={o===items[0]} loop playsInline preload="metadata"/>:o.kind==="image"?<img src={o.url} alt={o.filename}/>:o.kind==="audio"?<audio src={o.url} controls/>:null}
           <figcaption><a href={o.url} target="_blank" rel="noopener" download={o.filename}>{o.filename}</a>
             {t.row&&<Button className="s-button" onPress={()=>onEdit(source(t,o))}>Editorで開く</Button>}
-            {o.kind==="video"&&!o.unlinked&&<Button className="s-button" onPress={()=>onUpscale({source_prompt_id:t.prompt_id,output_index:o.index})}>2倍に拡大</Button>}</figcaption>
+            {o.kind==="video"&&!o.unlinked&&<Button className="s-button" onPress={()=>onUpscale({source_prompt_id:t.prompt_id,output_index:o.index})}>拡大</Button>}</figcaption>
         </figure>)}
     </div>
     <div className="s-detail-info">
@@ -230,7 +230,7 @@ function Studio(){
         const {filename,media_id,created,kind,prompt_id,output_index}=item;
         const linked=prompt_id!==null&&output_index!==null;
         const id=linked?prompt_id:media_id;
-        const tool=kind==="audio"?"generate_music":filename.endsWith("_upscaled_2x.mp4")?"upscale_video":/^.{6}_.{8}_h3_/.test(filename)?"generate_h3":"other";
+        const tool=kind==="audio"?"generate_music":/_upscaled_[24]x\.mp4$/.test(filename)?"upscale_video":/^.{6}_.{8}_h3_/.test(filename)?"generate_h3":"other";
         const row=items.get(id)??{prompt_id:id,tool,created,outputs:[] as Output[]};
         row.outputs.push({filename,kind,index:output_index??0,media:media_id,unlinked:!linked,thumbnail:!!item.thumbnail,url:""});
         items.set(id,row);
@@ -260,7 +260,7 @@ function Studio(){
   for(const item of [...archive,...listed]){
     const prior=map.get(item.prompt_id),args=item.arguments??prior?.args;
     const t:Tracked={prompt_id:item.prompt_id,args,tool:prior?.tool??item.tool,created:prior?.created??item.created,
-      prompt:args&&"prompt" in args?args.prompt:prior?.prompt??(item.tool==="upscale_video"?"動画を2倍に拡大":item.outputs[0]?.filename)};
+      prompt:args&&"prompt" in args?args.prompt:prior?.prompt??(item.tool==="upscale_video"?"動画を拡大":item.outputs[0]?.filename)};
     t.row={...prior?.row,...item,outputs:item.outputs.map(o=>({...o,url:mediaUrl(source(t,o))}))};
     map.set(t.prompt_id,t);
     snapshots.set(t.prompt_id,{prompt_id:t.prompt_id,status:"completed",phase:"finished",gpu:t.row.gpu,elapsed_seconds:t.row.seconds});
@@ -312,7 +312,7 @@ function Studio(){
           {canReuse&&<Tool name="reuse" label="設定を再利用" act={()=>reuse(t)}/>}
           {o?.media&&<>
             <Tool name="Editor" label="Editorで開く" act={()=>edit({source:source(t,o)})}/>
-            {o.kind==="video"&&!o.unlinked&&<Tool name="Tools" label="2倍に拡大" act={()=>{setSource({source_prompt_id:t.prompt_id,output_index:o.index});go("Tools")}}/>}
+            {o.kind==="video"&&!o.unlinked&&<Tool name="Tools" label="拡大" act={()=>{setSource({source_prompt_id:t.prompt_id,output_index:o.index});go("Tools")}}/>}
             <a href={o.url} download={o.filename} aria-label="保存" className="icon-btn"><Icon name="download"/></a>
           </>}
         </div>}
@@ -356,7 +356,7 @@ function Studio(){
             <Icon name="folder"/><span>{p.name}</span><small>{when(p.updated)}</small></button>)}</div>
           <h2>作品</h2></section>}
         {rows.length?gallery:!problem&&<Empty page={page}
-          title={loading?"読み込み中…":query||kind?"該当する作品がありません":page==="Library"?"作品はまだありません":page==="Tools"?"動画を2倍に拡大":"何を作りますか？"}
+          title={loading?"読み込み中…":query||kind?"該当する作品がありません":page==="Library"?"作品はまだありません":page==="Tools"?"動画を拡大":"何を作りますか？"}
           hint={loading?"":query||kind?"検索や絞り込みを変更してください":page==="Library"?"StudioとMCPで生成した作品がここに並びます。":page==="Tools"?"下の欄に動画を追加するか、Libraryから選んでください。":"プロンプトを入力するか、＋ から参照素材を追加してください。"}/>}
         {moreButton}
         {page==="Library"&&archiveNext!==null&&<button className="soft load-more" disabled={syncing} onClick={()=>void loadArchive(archiveNext)}>Modalからさらに取得（CPU起動）</button>}

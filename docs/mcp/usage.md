@@ -207,13 +207,13 @@ Tela v0.5.19 以降の `sampler: "res_2s"` は、複数区間の重なりを平�
 
 テキストエンコーダーの既定は従来どおり `int8` です。`quant.text` に `w4a8` を指定する場合は、モデル Volume の `text_encoders/` に `qwen3vl_32b_minimax_h3_int4.safetensors` を用意します。RTX-PRO-6000 では `nvfp4`・`nvfp4a8` も使えます。対応する重みは `qwen3vl_32b_minimax_h3_nvfp4.safetensors` または `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` です。
 
-## 動画を縦横2倍にアップスケールする
+## 動画をアップスケールする
 
 「さっき H3 で作った動画を、音声を保って2倍にして」と依頼できます。H3 の出力は `upscale_video` に元ジョブの `source_prompt_id` を渡します。出力が複数あれば `list_outputs` の対象行の `index` を `output_index` に指定します（既定は 0）。手元の動画は `upload_media` で保存し、返った入力名を `filename` に渡します。
 
-チャットでは「RelayVSR X2 で2倍にして」と指定できます。ツールの `model` は `flashvsr`（FlashVSR+ Turbo、既定）または `relayvsr`（RelayVSR X2）です。ダッシュボードでは「素材・出力」で入力動画またはジョブの出力動画を選び、「アップスケールモデル」を選んで「2倍に拡大」を押します。
+4倍にするには「RelayVSR X4 で4倍にして」と指定します。`upscale_video` に `model="relayvsr"` と `scale=4` を渡します。倍率を省略すると2倍です。既定の `flashvsr` は2倍専用です。ダッシュボードでは「素材・出力」で入力動画またはジョブの出力動画を選び、「アップスケールモデル」を選んで「2倍に拡大」または「4倍に拡大」を押します。
 
-FlashVSR+ Turbo と RelayVSR X2 はどちらも L40S で実行し、元の画角と各フレームの表示時刻を保って縦横2倍の MP4 を作成します。音声トラックは原本からコピーし、MP4 に格納できないコーデックは可逆の ALAC に変換します。無音の入力は無音のままです。受付の再試行は同じ `request_id`・入力・モデルを使います。別のモデルで比較するときは新しい `request_id` を指定します。返された `prompt_id` で `get_job_progress`、`cancel_job`、`get_video` を利用できます。
+FlashVSR+ Turbo と RelayVSR X2/X4 はどちらも L40S で実行し、元の画角と各フレームの表示時刻を保って指定倍率の MP4 を作成します。音声トラックは原本からコピーし、MP4 に格納できないコーデックは可逆の ALAC に変換します。無音の入力は無音のままです。受付の再試行は同じ `request_id`・入力・モデル・倍率を使います。別のモデルや倍率で比較するときは新しい `request_id` を指定します。返された `prompt_id` で `get_job_progress`、`cancel_job`、`get_video` を利用できます。
 
 RTX PRO 6000 の時点で受け付けた RelayVSR X2 のジョブも、同じリクエストを再送すると元の受付票が返ります。移行時にキューで待機中だったジョブは L40S で実行されます。
 

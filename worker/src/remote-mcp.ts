@@ -299,10 +299,11 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       gpu:z.enum(["L4","L40S"]).optional()}
   }, a=>call("generate_music",a,browserOrigin));
   server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),
-    description:"Double the width and height of one video with FlashVSR+ Turbo (default) or RelayVSR X2 on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
+    description:"Upscale one video with FlashVSR+ Turbo (default, 2x) or RelayVSR (2x or 4x) on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),filename:relative.optional(),
-      model:z.enum(UPSCALE_MODELS).optional().describe("Upscaler: flashvsr = FlashVSR+ Turbo (default), relayvsr = RelayVSR X2."),
+      model:z.enum(UPSCALE_MODELS).optional().describe("Upscaler: flashvsr = FlashVSR+ Turbo (default), relayvsr = RelayVSR."),
+      scale:z.union([z.literal(2),z.literal(4)]).optional().describe("Width and height multiplier (default 2). 4 requires relayvsr."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
   server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated Tela GPU worker. For Viggle Remake character swaps and video edits, use ref2va with a guide video and reference images or visual RefMods. Returns prompt_id immediately. Inspect progress and outputs with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files must already be stored in split inputs (via upload_media, reuse_output or list_inputs).",

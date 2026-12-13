@@ -1075,7 +1075,7 @@ class TelaGatewayTests(AioHTTPTestCase):
             prior = self.control.journal.enqueue({"prompt": {"1": {"class_type": "TelaMiniMaxH3", "inputs": {}}}}, "h3-source")
             prior.update(status="completed", history={"outputs": {"1": {"images": [
                 {"type": "output", "filename": "h3.mp4", "subfolder": "clips"}]}}})
-            direct = {"source_prompt_id": prior["id"], "output_index": 0, "model": "relayvsr"}
+            direct = {"source_prompt_id": prior["id"], "output_index": 0, "model": "relayvsr", "scale": 4}
             headers["Idempotency-Key"] = "remote-mcp:upscale-h3-relayvsr"
             source = await self.client.post(path, headers=headers, json=direct)
             self.assertEqual(source.status, 200)
@@ -1084,7 +1084,7 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertEqual((upscale_job["backend"], upscale_job["gpu"]), ("relayvsr", "L40S"))
             await self.control.spawn(upscale_job, "generate")
             resolved = relay.spawn.aio.call_args.args[0]["relayvsr"]
-            self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4"})
+            self.assertEqual(resolved, {"volume": "output", "filename": "clips/h3.mp4", "scale": 4})
             saved = saved_catalog.SavedCatalog(self.state.parent, self.models).job_workflow({"prompt_id": source_id})
             self.assertEqual((saved["tool"], saved["arguments"]), ("upscale_video", direct))
             replay = production.production("get_job_workflow", {"prompt_id": source_id}, self.control.journal.data["jobs"])

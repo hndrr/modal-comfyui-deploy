@@ -1,7 +1,7 @@
 import {useEffect,useId,useRef,useState,type InputHTMLAttributes} from "react";
 import {Button,Checkbox,ComboBox,Dialog,DialogTrigger,Disclosure,DisclosurePanel,DropZone,FieldError,FileTrigger,Form,Heading,Input,Label,ListBox,ListBoxItem,
   Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup,type DropZoneProps,type FileDropItem} from "react-aria-components";
-import {H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS} from "../src/h3-options.ts";
+import {H3_GPUS,H3_MAX_REFS,H3_PRESETS,H3_QUANT_DIT,H3_QUANT_TEXT,H3_QUANT_VAE_VIDEO_DEC,H3_SAMPLERS,UPSCALE_MODELS,upscaleArgs} from "../src/h3-options.ts";
 import "./forms.css";
 
 // Forms for the dedicated Tela (generate_h3) and VSR (upscale_video) workers, laid out as a prompt composer.
@@ -610,18 +610,18 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
   useEffect(()=>{if(source){setFrom("job");setPromptId(source.source_prompt_id);setIndex(String(source.output_index))}},[source]);
   async function submit(){
     if(busy||uploads.busy)return;
-    const args=from==="job"?{source_prompt_id:promptId.trim(),output_index:Number(index),model}:{filename,model};
+    const args={...(from==="job"?{source_prompt_id:promptId.trim(),output_index:Number(index)}:{filename}),...upscaleArgs(model)};
     if(from==="job"?!promptId.trim():!filename){setResult({tone:"error",text:"元の動画を指定してください。"});return}
     setBusy(true);setResult(undefined);
     try{
       const receipt=await api.submit("upscale_video",{...args,request_id:requests.id(args)});
       if(!receipt?.prompt_id)throw Error("受付結果を確認できません。もう一度押すと同じ依頼を確認します。");
       requests.done(args);setResult({tone:"ok",text:"受け付けました。"});
-      onSubmitted(receipt.prompt_id,from==="job"?`${promptId.trim().slice(0,8)} の出力 #${index} を2倍に拡大`:`${filename} を2倍に拡大`);
+      onSubmitted(receipt.prompt_id,from==="job"?`${promptId.trim().slice(0,8)} の出力 #${index} を${args.scale??2}倍に拡大`:`${filename} を${args.scale??2}倍に拡大`);
     }catch(e){setResult({tone:"error",text:errorText(e)})}finally{setBusy(false)}
   }
   return <Form className="composer" onSubmit={e=>{e.preventDefault();void submit()}}>
-    <h2 className="c-title">動画を縦横2倍に拡大（VSR）</h2>
+    <h2 className="c-title">動画を拡大（VSR）</h2>
     {error&&<p className="c-result" data-tone="warn">入力素材の一覧を取得できません: {error}</p>}
     <ToggleButtonGroup className="c-segmented" aria-label="元の動画" selectionMode="single" disallowEmptySelection
       selectedKeys={[from]} onSelectionChange={k=>setFrom([...k][0] as "job"|"input")}>
@@ -634,7 +634,7 @@ export function UpscaleForm({api,source,onSubmitted}:{api:FormApi;source?:Upscal
       </div>
       :<div className="c-attachments"><InputPicker label="元の動画" value={filename} onChange={setFilename} inputs={inputs} api={api} onUploaded={reload} onBusy={uploads.track} accept="video/*"/></div>}
     <div className="c-bar"><div className="c-pills">
-      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo"],["relayvsr","RelayVSR X2"]]}/></div>
+      <Choice pill label="モデル" value={model} onChange={setModel} options={[["flashvsr","FlashVSR+ Turbo"],["relayvsr","RelayVSR X2"],["relayvsr4","RelayVSR X4"]]}/></div>
       <Submit busy={busy} uploading={uploads.busy} label="拡大"/>
     </div>
     <Result result={result}/>

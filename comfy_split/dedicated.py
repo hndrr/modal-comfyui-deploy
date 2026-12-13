@@ -71,7 +71,7 @@ def job_workflow_payload(job):
     if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
         return None
     arguments = dict(node["inputs"])
-    for model, node_type in flashvsr.NODE_TYPES.items():
+    for model, node_type in (*flashvsr.NODE_TYPES.items(), ("relayvsr", "RelayVSRVideo4x")):
         if node.get("class_type") == node_type:
             note = ("SeedVR2 3B は受付を終了しました。再実行するには model を relayvsr に変更してください。"
                     if model == "seedvr2" else "同じ動画は upscale_video から再実行できます。")
