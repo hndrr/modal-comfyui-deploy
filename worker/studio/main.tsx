@@ -1,14 +1,14 @@
 import {useEffect,useRef,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {Button,Dialog,Heading,Modal,ModalOverlay,ProgressBar} from "react-aria-components";
-import {H3Form,UpscaleForm,type H3Draft,type UpscaleSource} from "./forms";
+import {H3Form,UpscaleForm,type H3Draft,type UpscaleSource} from "../dashboard/forms";
 import {PHASE_LABEL,STATUS_LABEL,determinate,duration,tone,type Job} from "../dashboard/jobs";
 import "../dashboard/dashboard.css";
 import "./studio.css";
 
 import {API,api,request,mediaUrl} from "./api";
 import type {Source} from "../src/studio-project";
-import {MusicForm,type MusicArgs} from "./music-form";
+import {MusicForm,type MusicArgs} from "../dashboard/music-form";
 import {Takes,type Take,type TakeJob} from "./takes";
 import {Editor,type EditRequest} from "./editor";
 import {Icon,Tool,Empty} from "./ui";

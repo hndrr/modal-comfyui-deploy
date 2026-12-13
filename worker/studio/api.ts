@@ -1,4 +1,4 @@
-import type {FormApi,ModelPage,InputPage} from "./forms";
+import type {FormApi,ModelPage,InputPage} from "../dashboard/forms";
 import type {Source} from "../src/studio-project";
 export const API="/studio/api/v1/";
 const PART=8*1024**2;

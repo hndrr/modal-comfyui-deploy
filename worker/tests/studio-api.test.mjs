@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import worker from "../src/index.ts";
-import {newTrack,splitClip} from "../studio/mix.ts";
 import {AiBudget, DAILY_NEURONS} from "../src/ai-budget.ts";
+
+const legacySource = existsSync(new URL("../studio/main.tsx", import.meta.url));
+const pageEnabled = (process.env.SPLIT_STUDIO_UI ?? (legacySource ? "on" : "off")) === "on";
 
 const team = "https://studio-test.cloudflareaccess.com", host = "split.example.com", origin = "https://split.modal.run";
 const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECRET:"secret",
@@ -107,10 +110,11 @@ test("the Studio page and API are limited to the owner, with same-origin writes"
   const owner = await sign({sub:"user", email:"Owner@example.com"}), other = await sign({sub:"user", email:"another@example.com"});
   assert.equal((await call("/studio", other)).status, 403);
   assert.equal((await call("/studio/api/v1/jobs", other)).status, 403);
-  const page = await call("/studio", owner);
-  assert.equal(page.status, 200);
-  assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
-  assert.equal((await call("/studio/app.js", owner)).status, 200);
+  for (const path of ["/studio", "/studio/", "/studio/app.js", "/studio/app.css"]) {
+    const page = await call(path, owner);
+    assert.equal(page.status, pageEnabled ? 200 : 404, path);
+    if (pageEnabled) assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
+  }
   const body = JSON.stringify({request_id:"studio-2", mode:"image", prompt:"a cat"});
   for (const headers of [{}, {Origin:"https://evil.example"}, {Origin:"null"}])
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
@@ -305,7 +309,8 @@ test("enhancement reports an unavailable model binding or an incomplete prompt",
   }
 });
 
-test("video splits remain saveable at both the cut and the next clip boundary",async t=>{
+test("video splits remain saveable at both the cut and the next clip boundary",{skip:!legacySource},async t=>{
+  const {splitClip}=await import("../studio/mix.ts");
   const {sign,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   const headers={Origin:"https://"+host,"Content-Type":"application/json"};
@@ -321,7 +326,8 @@ test("video splits remain saveable at both the cut and the next clip boundary",a
   }
 });
 
-test("saving clips split inside both fades preserves the gain on each side of the cut",async t=>{
+test("saving clips split inside both fades preserves the gain on each side of the cut",{skip:!legacySource},async t=>{
+  const {newTrack,splitClip}=await import("../studio/mix.ts");
   const {sign,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   const headers={Origin:"https://"+host,"Content-Type":"application/json"};
