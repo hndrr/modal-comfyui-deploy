@@ -488,6 +488,9 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   assert.equal(sent.body.sampler,"res_multistep");
   const controlnet={name:"union.safetensors",control:"pose.png",strength:1.5,start:0,end:0.75};
   for (const settings of [
+    {extend:[{filename:"intro.mp4",frames:39},{filename:"end.mp4",frames:5,at:-5,audio:false,soft:true}]},
+    {dub:"intro.mp4",frames:39},
+    {cfg:4.5,guidance:{mode:"zero-star",zero_init:true,tcfg:true,norm:1},slg:{blocks:[7,8],scale:2,start:.1,end:.5,rescale:.3}},
     {controlnet,dials:[{name:"angle.safetensors",strength:-0.7,hold:true}],spark_reblock_reuse:false},
     {latent_upscaler:{name:"lift.safetensors",size:"1664x960",stage1_steps:2,stage2_steps:1,split:0.4}},
     {steps:4,stop_after_step:3},
@@ -498,6 +501,8 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
     assert.deepEqual(sent.body,body);
   }
   assert.ok((await submit({...args,controlnet:{...controlnet,start:-1}})).isError);
+  assert.ok((await submit({...args,slg:{blocks:[50]}})).isError);
+  assert.ok((await submit({...args,extend:[{filename:"../clip.mp4",frames:39}]})).isError);
   const partial={mode:"ref2va",prompt:"rain",sampler:"res_2s",audio:"forced",refs:["guide.mp4"],
     audio_window:{start_ms:400,end_ms:2800}};
   assert.ok(!(await submit({request_id:"partial",...partial})).isError);

@@ -13,6 +13,7 @@ const modelLabels={diffusion_models:"チェックポイント",refmods:"保存�
 type ModelCategory=keyof typeof modelLabels;
 export type FormApi={
   listModels(category:ModelCategory,offset:number):Promise<ModelPage>;
+  inspectVideo(filename:string):Promise<{video_frames_24?:number;video_duration_seconds?:number}>;
   /** One list_inputs page of up to 100 files, optionally of one kind. */
   listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
@@ -20,6 +21,10 @@ export type FormApi={
 };
 export type Submitted=(promptId:string)=>void;
 
+type Clip={filename:string;frames:number;at?:number;audio?:boolean;soft?:boolean};
+type Guidance={mode?:"linear"|"zero-star"|"apg";zero_init?:boolean;eta?:number;norm_threshold?:number;momentum?:number;
+  tcfg?:boolean;norm?:number;norm_pre?:boolean};
+type Slg={blocks:number[];scale?:number;start?:number;end?:number;rescale?:number};
 type Mode="fl2va"|"ref2va"|"image";
 const PRESETS:Record<Mode,readonly (typeof H3_PRESETS)[number][]>={fl2va:["fl2va_turbo8","anyflow2_t2va"],ref2va:["ref2va_pika6","anyflow2_ref2va","viggle_remake_swap","viggle_remake_edit"],image:["image_pdd6"]};
 const PRESET_LABEL:Record<(typeof H3_PRESETS)[number],string>={
@@ -79,12 +84,19 @@ function useUploads(){
 }
 
 type FieldProps={label:string;hint?:string;value:string;onChange:(v:string)=>void;rows?:number;maxLength?:number;validate?:(v:string)=>string|undefined}
-  &Pick<InputHTMLAttributes<HTMLInputElement>,"type"|"min"|"max"|"step"|"inputMode"|"placeholder"|"spellCheck"|"list">;
+  &Pick<InputHTMLAttributes<HTMLInputElement>,"type"|"min"|"max"|"step"|"inputMode"|"placeholder"|"spellCheck"|"list"|"onBlur">;
 function Field({label,hint,value,onChange,rows,maxLength,validate,...input}:FieldProps){
   return <TextField className="c-field" value={value} onChange={onChange} maxLength={maxLength} validate={validate}>
     <Label>{label}</Label>{rows?<TextArea rows={rows}/>:<Input {...input}/>}
     {hint&&<Text slot="description">{hint}</Text>}<FieldError className="c-error"/>
   </TextField>;
+}
+
+// Keep partial numbers such as "-0." while typing, including in the settings popover.
+function NumericField({value,onChange,...props}:Omit<FieldProps,"value"|"onChange">&{value?:number;onChange:(v?:number)=>void}){
+  const [editing,setEditing]=useState<string>();
+  return <Field {...props} type="number" value={editing??String(value??"")} onBlur={()=>setEditing(undefined)}
+    onChange={v=>{setEditing(v);onChange(v?Number(v):undefined)}}/>;
 }
 
 /** A Select over string values; "" (the worker's default) is a regular option. */
@@ -247,12 +259,41 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [resolution,setResolution]=useState("832x480"),[width,setWidth]=useState("832"),[height,setHeight]=useState("480"),[mp,setMp]=useState("0.92");
   const size=resolution==="pixels"?`${width}x${height}`:resolution==="mp"?`${Number(mp)}mp`:resolution;
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
-  const frames=mode==="image"?1:Number(videoFrames);
+  const [clips,setClips]=useState<Clip[]>([]),[dub,setDub]=useState<string>();
+  const [dubLength,setDubLength]=useState<number>();
+  const [probeAttempt,setProbeAttempt]=useState(0);
+  const [probe,setProbe]=useState<{file:string;max:number;seconds:number;error?:string}>();
+  useEffect(()=>{
+    setProbe(undefined);
+    if(!dub)return;
+    let active=true;
+    api.inspectVideo(dub).then(info=>{
+      if(!active)return;
+      const max=VIDEO_LENGTHS.filter(f=>f<=(info.video_frames_24??0)).at(-1)??0;
+      setProbe({file:dub,max,seconds:info.video_duration_seconds??(info.video_frames_24??0)/FPS,
+        error:info.video_frames_24===undefined?"映像の長さを判定できません。別の動画を選んでください。":
+          max?undefined:"音声を生成するには、24fps 換算で5フレーム以上の動画が必要です。"});
+    },()=>{if(active)setProbe({file:dub,max:0,seconds:0,error:"動画の長さを取得できませんでした。"})});
+    return ()=>{active=false};
+  },[api,dub,probeAttempt]);
+  const dubbing=dub!==undefined;
+  const measured=probe?.file===dub?probe:undefined;
+  const frames=mode==="image"?1:dubbing?dubLength??measured?.max??0:Number(videoFrames);
+  const [guidance,setGuidance]=useState<Guidance>({});
+  const [blocks,setBlocks]=useState(""),[slg,setSlg]=useState<Omit<Slg,"blocks">>({});
+  const guided=!!(guidance.mode&&guidance.mode!=="linear"||guidance.tcfg||guidance.norm);
+  const layerIds=blocks.trim()?blocks.split(",").map(v=>/^\d+$/.test(v.trim())?Number(v):NaN):[];
+  const dubHint=dub&&measured&&!measured.error?
+    `元の映像（${Number(measured.seconds.toFixed(2))} 秒）を全編残し、冒頭から ${secondsLabel(frames)}の音を生成します。`+
+    (measured.seconds-frames/FPS>0.001?"残りの区間は無音になります。":""):undefined;
   const [audioStart,setAudioStart]=useState("0"),[audioEnd,setAudioEnd]=useState("");
   const [audio,setAudio]=useState(""),[format,setFormat]=useState(""),[gpu,setGpu]=useState("auto");
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<(Reference&{pin:string})[]>([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
+  // Tela rounds the requested window to 5 + 17k frames, with a minimum of 39.
+  const windowLimit=5+17*Math.max(2,Math.round((Number(windowFrames)-5)/17));
+  const splitConflict=mode!=="image"&&!!windowFrames&&frames>windowLimit&&(guided||layerIds.length>0);
   const [until,setUntil]=useState("0");
   const [warmup,setWarmup]=useState("2"),[carry,setCarry]=useState("5");
   const [shiftVideo,setShiftVideo]=useState("6"),[shiftAudio,setShiftAudio]=useState("3");
@@ -283,6 +324,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   function changePreset(next:string){
     if(next.startsWith("viggle_remake_"))setRefs(rows=>rows.map(r=>({...r,prompt_only:false})));
+    setClips([]);setDub(undefined);setDubLength(undefined);setGuidance({});setBlocks("");setSlg({});
     setLiftMode("");setReblock("");setControlModel("");setControl("");setDials([]);
     setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
   }
@@ -301,6 +343,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
     set("gpu_limit",number(gpuLimit));
+    if(guided)args.guidance=guidance;
+    if(layerIds.length)args.slg={...slg,blocks:layerIds};
+    if(dub)args.dub=dub;
+    if(clips.length)args.extend=clips;
     if(mode!=="image"){
       set("first_frame",first);set("last_frame",last);
       set("audio",audio==="window"?"forced":audio);
@@ -352,6 +398,31 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   // Numeric controls live in a popover outside the form. Validate them again at submission.
   function validateSettings(){
     const inRange=(s:string,min:number,max:number,integer=false)=>s.trim()!==""&&Number(s)>=min&&Number(s)<=max&&(!integer||Number.isInteger(Number(s)));
+    if(splitConflict)return "Guidance と SLG を使うには、分割生成の区間長を延ばすか、指定を外してください。";
+    if([guidance.norm,guidance.norm_threshold,guidance.eta,guidance.momentum].some(v=>v!==undefined&&(!Number.isFinite(v)||Math.abs(v)>3.4e38)))
+      return "Guidance の各値は ±3.4e38 の範囲内で入力してください。";
+    if((guidance.norm??0)<0||(guidance.norm_threshold??0)<0)return "Norm の強さとノルムのしきい値は 0 以上にしてください。";
+    if(guided&&!(Number(cfg)>1))return "Guidance を使うにはプロンプトの強さ（CFG）を 1 より大きくしてください。";
+    if(layerIds.some(n=>!Number.isInteger(n)||n>49)||new Set(layerIds).size!==layerIds.length)
+      return "SLG の層は 0〜49 の整数をカンマで区切り、重複しないように入力してください。";
+    if(layerIds.length&&controlModel)return "SLG と ControlNet は同時に使えません。";
+    if(layerIds.length&&((slg.scale??3)<=0||(slg.start??0.01)<0||(slg.end??0.15)>1||(slg.start??0.01)>(slg.end??0.15)
+      ||(slg.rescale??0)<0||(slg.rescale??0)>1))return "SLG の強さは正の値、開始・終了・再調整は 0〜1 で、終了を開始以降にしてください。";
+    if(dubbing){
+      if(!dub)return "音声を付ける動画を選択してください。";
+      if(!measured||measured.error)return measured?.error??"動画の長さを確認しています。";
+      if(frames>measured.max)return "生成する音声を元の動画の長さ以内にしてください。";
+      if(controlModel||canvas||liftMode||audio==="none"||audio==="forced")
+        return "元の映像に音声を付けるには、ControlNet・編集元・拡大を外し、音声の生成か区間指定を選んでください。";
+    }
+    for(const clip of clips){
+      const at=clip.at??0,start=at<0?frames+at:at;
+      if(!Number.isInteger(start))return "開始フレームは整数で入力してください。";
+      if(!clip.filename)return "延長する動画を選択してください。";
+      if(start<0||start+clip.frames>frames)return "延長素材が完成動画に収まるように開始位置か長さを変更してください。";
+      if(!clip.soft&&start%(clip.audio?51:17))return "固定する開始位置は音声ありで51、映像だけなら17の倍数にしてください。";
+      if(clip.audio&&audio==="none")return "音声なしで生成するには、延長素材の音声の引き継ぎを外してください。";
+    }
     if(!inRange(seed,-1,4294967295,true))return "シード値は 0〜4294967295 の整数で指定してください。";
     if(!inRange(cfg,1,20))return "プロンプトの強さは 1〜20 で指定してください。";
     if(!inRange(gpuLimit,10,100,true))return "GPU 稼働率は 10〜100 の整数で指定してください。";
@@ -415,6 +486,74 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const picker=(label:string,value:string,onChange:(v:string)=>void,accept="image/*",onRemove?:()=>void)=>
     <InputPicker label={label} value={value} onChange={onChange} inputs={inputs.filter(i=>!i.kind||accept.split(",").includes(i.kind+"/*"))} api={api} onUploaded={reload} onBusy={uploads.track} accept={accept}
       onRemove={onRemove} removeDisabled={uploads.busy}/>;
+  const videoTools=mode!=="image"&&!remake&&<div className="c-field">
+    <Choice label="動画の使い方" value={dubbing?"dub":clips.length?"extend":""}
+      options={[["","通常の生成"],["extend","動画を延長"],["dub","映像を残して音声を生成"]]}
+      onChange={v=>{
+        setClips(v==="extend"?[{filename:"",frames:39,audio:audio!=="none"}]:[]);
+        setDub(v==="dub"?"":undefined);setDubLength(undefined);
+        if(v==="dub")setAudio("generate");
+      }}/>
+    {dubbing&&<>
+      <div className="c-attachments">{picker("音声を付ける動画",dub,v=>{
+        if(v===dub&&measured?.error)setProbeAttempt(n=>n+1);
+        setDub(v);setDubLength(undefined);
+      },"video/*")}</div>
+      {!!measured?.max&&<Choice label="生成する音声の長さ" value={String(frames)} onChange={v=>setDubLength(Number(v))}
+        options={VIDEO_LENGTHS.filter(f=>f<=measured.max).map(f=>[String(f),secondsLabel(f)] as const)}/>}
+      <small className="c-muted" role="status">{dubHint||measured?.error||(dub?"長さを確認しています…":"元の音声を、新しく生成した音声に差し替えます。")}</small>
+      {measured?.error&&<Button className="c-button" onPress={()=>setProbeAttempt(n=>n+1)}>動画の長さを再確認</Button>}
+    </>}
+    {clips.map((clip,i)=>{
+      const update=(patch:Partial<Clip>)=>setClips(rows=>rows.map((c,j)=>j===i?{...c,...patch}:c));
+      const sound=clip.audio??audio!=="none";
+      const lengths=clip.soft?[1,...VIDEO_LENGTHS]:VIDEO_LENGTHS.filter(f=>!sound||f%51===39);
+      return <div key={i} className="c-field">
+        <div className="c-attachments">{picker("延長する動画 "+(i+1),clip.filename,filename=>update({filename}),"video/*",
+          clips.length>1?()=>setClips(rows=>rows.filter((_,j)=>i!==j)):undefined)}</div>
+        <div className="c-grid">
+          <Choice label="引き継ぎ方" value={clip.soft?"soft":"lock"} options={[["lock","固定"],["soft","緩く参照"]]}
+            onChange={v=>update({soft:v==="soft",frames:v==="lock"&&(clip.frames===1||sound&&clip.frames%51!==39)?39:clip.frames})}/>
+          <Choice label="冒頭から使う長さ" value={String(clip.frames)} onChange={v=>update({frames:Number(v)})}
+            options={lengths.map(f=>[String(f),f+" フレーム（"+secondsLabel(f)+"）"] as const)}/>
+          <NumericField label="開始フレーム" min={-frames} max={frames-1} value={clip.at??0}
+            onChange={at=>update({at})} hint="0 は先頭、負の値は末尾からの位置"/>
+        </div>
+        <Checkbox className="c-checkbox" isSelected={sound} onChange={audio=>update({audio,frames:audio&&!clip.soft&&clip.frames%51!==39?39:clip.frames})}>
+          <span className="c-check" aria-hidden/>元の音声も引き継ぐ</Checkbox>
+      </div>
+    })}
+    {clips.length>0&&<>
+      <small className="c-muted">完成動画は全体で {frames} フレームです。固定する位置は映像だけなら17、音声も使う場合は51の倍数です。</small>
+      {clips.length<H3_MAX_REFS&&<Button className="c-button" isDisabled={uploads.busy}
+        onPress={()=>setClips(rows=>[...rows,{filename:"",frames:39,audio:audio!=="none"}])}>動画を追加</Button>}
+    </>}
+  </div>;
+  const guidanceTools=<div className="c-field">
+    <div className="c-grid">
+      <Choice label="Guidance" value={guidance.mode??"linear"} options={[["linear","標準"],["zero-star","Zero-Star"],["apg","APG"]]}
+        onChange={mode=>setGuidance(({tcfg,norm,norm_pre})=>({mode:mode as Guidance["mode"],tcfg,norm,norm_pre}))}/>
+      {guidance.mode==="zero-star"&&<Checkbox className="c-checkbox" isSelected={!!guidance.zero_init} onChange={zero_init=>setGuidance({...guidance,zero_init})}>
+        <span className="c-check" aria-hidden/>ゼロから開始</Checkbox>}
+      {guidance.mode==="apg"&&(["eta","norm_threshold","momentum"] as const).map((k,i)=>
+        <NumericField key={k} label={["APG η","ノルムのしきい値","モメンタム"][i]} step="any" min={i===1?0:undefined}
+          value={guidance[k]} placeholder={["1","5","0"][i]} onChange={v=>setGuidance({...guidance,[k]:v})}/>)}
+      <NumericField label="Norm の強さ" min={0} step="any" value={guidance.norm} placeholder="オフ"
+        onChange={v=>setGuidance({...guidance,norm:v,norm_pre:v!==undefined?guidance.norm_pre:undefined})}/>
+      {guidance.norm!==undefined&&<Checkbox className="c-checkbox" isSelected={!!guidance.norm_pre} onChange={norm_pre=>setGuidance({...guidance,norm_pre})}>
+        <span className="c-check" aria-hidden/>CFG の前に正規化</Checkbox>}
+      <Checkbox className="c-checkbox" isSelected={!!guidance.tcfg} onChange={tcfg=>setGuidance({...guidance,tcfg})}>
+        <span className="c-check" aria-hidden/>TCFG を使う</Checkbox>
+    </div>
+    {guided&&Number(cfg)<=1&&<small className="c-muted">プロンプトの強さ（CFG）を 1 より大きくしてください。</small>}
+    {splitConflict&&<small className="c-error">Guidance と SLG は複数の区間に分割した動画には使えません。</small>}
+    <Field label="SLG でスキップする層" placeholder="例 7,8,9" hint="0〜49 をカンマで区切って指定。空欄でオフ" maxLength={180} value={blocks} onChange={setBlocks}/>
+    {layerIds.length>0&&<div className="c-grid">
+      {(["scale","start","end","rescale"] as const).map((k,i)=>
+        <NumericField key={k} label={["SLG の強さ","開始（0〜1）","終了（0〜1）","再調整（0〜1）"][i]} step="any" min={0} max={i?1:undefined}
+          value={slg[k]} placeholder={["3","0.01","0.15","0"][i]} onChange={v=>setSlg({...slg,[k]:v})}/>)}
+    </div>}
+  </div>;
   const hasRefs=refs.some(ref=>ref.filename);
   const hasSecondary=mode==="fl2va"?hasRefs:!!(first||last);
   const frameInputs=<div key="frames" className="c-attach-slot">
@@ -452,6 +591,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
       {canvas&&picker("マスク（白い部分を編集）",mask,setMask,"image/*,video/*")}
     </div>
     {mode==="ref2va"&&<small className="c-muted c-note">{remake ? "ガイド動画を1本と、参照画像または RefMod を選びます。" : "動画は選んだ順に <Video 1>、<Video 2> としてプロンプトで指定できます。"}</small>}
+    {videoTools}
     <TextField className="c-prompt" aria-label="プロンプト" isRequired value={prompt} onChange={setPrompt} maxLength={16384}>
       <TextArea rows={3} placeholder={mode==="image"?"作りたい画像を説明してください":"作りたい映像を説明してください"}
         onKeyDown={e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){e.preventDefault();e.currentTarget.form?.requestSubmit()}}}/>
@@ -471,7 +611,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                 <Choice label="高さ（px）" value={height} onChange={setHeight} options={DIMENSIONS}/>
               </>}
               {resolution==="mp"&&<Field label="画素数（MP）" type="number" min={0.05} max={20} step="any" value={mp} onChange={setMp}/>}
-              {mode!=="image"&&<Choice label="動画の長さ（約）" value={videoFrames} onChange={v=>{
+              {mode!=="image"&&!dubbing&&<Choice label="動画の長さ（約）" value={videoFrames} onChange={v=>{
                 setVideoFrames(v);setRefs(rows=>rows.map(r=>Number(r.pin)>=Number(v)?{...r,pin:""}:r));
               }} options={VIDEO_LENGTHS.map(f=>[String(f),secondsLabel(f)] as const)}/>}
               <Choice label="シード" value={seed==="-1"?"random":"fixed"} onChange={v=>setSeed(v==="random"?"-1":"0")}
@@ -572,6 +712,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                 </>}
               </div></DisclosurePanel>
             </Disclosure>}
+            <Disclosure className="c-disclosure">
+              <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>Guidance と SLG</Button></Heading>
+              <DisclosurePanel>{guidanceTools}</DisclosurePanel>
+            </Disclosure>
             <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">

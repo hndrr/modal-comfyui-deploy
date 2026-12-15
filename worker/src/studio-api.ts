@@ -249,6 +249,12 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (!/^\d{1,9}$/.test(offset)) return json({error:"Invalid offset."},400);
       return reply(await run("list_models",{source:"storage",category:parts[1],query:".safetensors",offset:Number(offset),limit:200}));
     }
+    if (parts.join("/") === "inputs/inspect" && method === "GET") {
+      const filename = q.get("filename") ?? "";
+      if (!filename || filename.length > 512 || !/\.(mp4|mov|mkv|webm)$/i.test(filename))
+        return json({error:"Expected an input video filename"},400);
+      return reply(await run("inspect_media",{filename}));
+    }
     if (parts[0] === "inputs" && parts.length === 1 && method === "GET") {
       // Empty parameters mean "not set"; the rest is checked here so mistakes return 400.
       const args:Record<string,unknown> = {}, kind = q.get("kind") || undefined, query = q.get("query") || undefined;

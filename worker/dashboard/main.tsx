@@ -22,6 +22,7 @@ function entry(args:Args):Section{
 }
 const formApi:FormApi={
   listModels:(category,offset)=>call("list_models",{source:"storage",category,query:".safetensors",offset,limit:200}) as Promise<ModelPage>,
+  inspectVideo:filename=>call("inspect_media",{filename}) as ReturnType<FormApi["inspectVideo"]>,
   listInputs:(kind,offset)=>call("list_inputs",{limit:100,offset,...(kind?{kind}:{})}) as Promise<InputPage>,
   upload:async(file,progress)=>{const r=await upload(file,progress);if(!r.filename)throw Error("アップロード結果を確認できません。");return r.filename},
   submit:(tool,args)=>call(tool,args) as Promise<{prompt_id?:string}>,

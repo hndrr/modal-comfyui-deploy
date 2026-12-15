@@ -75,6 +75,39 @@ H3 のモデルと Turbo LoRA を用意した Split 環境では、チャット�
 
 アップスケール後の MP4 などで、容量の制限により共有リンクを作れない場合も、動画は再生成せずに取得できます。`get_job_progress` の出力や `get_video` に `delivery_route: "original"` が返ったら、原本を MCP で再生するか、返された URL にログインして「元の動画を保存」を選んでください。この URL は本人用です。
 
+### H3 で動画を延長する
+
+Tela v0.5.21 以降の `generate_h3` では、入力動画の冒頭を使い、続きを生成できます。`upload_media` または `reuse_output` が返した入力名を指定します。次の例では冒頭の39フレームを音声ごと固定し、合計124フレームにします。
+
+```json
+{"request_id":"extend-1","mode":"fl2va","prompt":"The camera slowly moves toward the windmill.","frames":124,"extend":[{"filename":"intro.mp4","frames":39}]}
+```
+
+- `extend` には最大16本を指定できます。`at` は完成動画内の開始フレームで、既定は先頭の `0` です。負の値は末尾から数えます。`size` を省略すると Tela が素材からサイズを決めます。
+- 音声も固定する場合、開始位置は51の倍数、長さは39、90、141…と51刻みです。映像だけを固定する場合は `"audio":false` を素材に付けます。開始位置は17の倍数、長さは5、22、39…と17刻みです。固定区間は重ねず、生成する部分を残してください。
+- `"soft":true` は位置を固定せずに素材を参照します。任意の位置で、長さは1フレームまたは5から17刻みで指定します。動画の延長と次の音声生成は Viggle Remake では使えません。
+
+### H3 で元の映像に音声を付ける
+
+`dub` に入力動画を指定すると、映像を全編残し、冒頭から音声を差し替えます。先に `inspect_media` で `video_frames_24` を調べ、その値以下で5から17刻み、最大719の `frames` を指定します。たとえば24 fps の4秒の動画なら、96フレームのうち90フレーム（3.75秒）まで音声を生成できます。残りの0.25秒は無音です。
+
+```json
+{"request_id":"dub-1","mode":"fl2va","prompt":"Wind blowing through grass, birds singing.","dub":"field.mp4","frames":90,"audio":"generate"}
+```
+
+`audio_window` で参照音声の一部を残すこともできます。`extend`、編集元の `canvas`、ControlNet、拡大、圧縮品質の `crf` は併用できません。
+
+### H3 の Guidance と SLG を調整する
+
+Tela v0.5.21 以降の画像と動画で使えます。どちらも動画を複数区間に分ける場合は指定できません。
+
+```json
+{"request_id":"guidance-1","mode":"image","prompt":"A red windmill in a green field.","cfg":4.5,"guidance":{"mode":"zero-star","zero_init":true,"norm":1},"slg":{"blocks":[7,8,9],"scale":2.5,"start":0.1,"end":0.5}}
+```
+
+- `guidance` は `cfg` が1より大きい場合に有効です。`mode` は `linear`（標準）、`zero-star`（任意で `zero_init`）、`apg`（任意で `eta`、`norm_threshold`、`momentum`）から選びます。`tcfg` と `norm` を組み合わせられます。`norm_pre: true` で CFG の前に正規化します。
+- `slg.blocks` はスキップする層を0〜49の整数で重複なく指定します。既定の強さは `scale: 3`、適用範囲は `start: 0.01` から `end: 0.15`、再調整は `rescale: 0` です。SLG は単独でも使えます。ControlNet とは併用できません。
+
 ### 複数の動画を参照して生成する
 
 `generate_h3` で `mode: "ref2va"` を選ぶと、参照動画を並べた順に `<Video 1>`、`<Video 2>` とプロンプトで指定できます。次の例は1本目からカメラの動き、2本目から照明を参照します。
