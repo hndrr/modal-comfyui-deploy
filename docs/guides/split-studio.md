@@ -75,6 +75,16 @@ Tela v0.5.20 以降では、動画の参照素材を選んで「設定」を開�
 
 参照画像のサイズは既定で「出力に合わせる」です。「短辺を最大 2048 px にする」を選ぶと、元の画像を拡大せず、短辺が 2048 px を超える場合だけ縮小します。
 
+## H3 の動画延長と音声生成
+
+Tela v0.5.21 以降では「動画の使い方」を選べます。画像と Viggle Remake では表示されません。
+
+- 「動画を延長」では素材ごとに冒頭から使う長さ、完成動画内の開始フレーム、音声の引き継ぎを指定します。「固定」はその区間を残し、「緩く参照」は素材を手がかりに生成します。「設定」の長さは完成動画の全長です。
+- 「映像を残して音声を生成」では、元の映像を全編残します。素材の長さを調べて生成可能な最長の音声を選びます。生成区間の後ろは無音になります。
+- 画像や動画の生成を調整するには「設定」の「Guidance と SLG」を開きます。Guidance を使うときは「詳細設定」の CFG を1より大きくします。SLG は層番号をカンマで区切って入力すると強さや適用範囲を選べます。
+
+[フレーム数の条件とリクエスト例](../mcp/usage.md#h3-で動画を延長する)
+
 ## H3 の生成制御と高解像度生成
 
 Tela v0.5.20 以降で、MCP の制作画面の「設定」から使えます。[追加モデルを準備](comfyui-split.md#h3-の追加モデルを用意する)してから、モデル一覧かファイル名で指定します。
@@ -111,6 +121,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
 | `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_music`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
+| `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
 | `POST /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
 | `PUT /uploads/<upload_id>?offset=<n>` | 本文に 8 MiB 以下の1パートを送る |

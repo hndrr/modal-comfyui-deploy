@@ -116,6 +116,8 @@ PRESETS = {
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
 AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".ogg", ".m4a"})
+# Uploaded videos that inspect_media can probe before dispatch.
+CLIP_EXTS = VIDEO_EXTS - {".avi"}
 REF_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
 
 IMAGE_OUTPUT_FORMATS = ("png", "jpg", "webp")
@@ -285,12 +287,15 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "quant", "sampler", "steps", "knots", "cfg", "shift",
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
         "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
+        "extend", "dub", "guidance", "slg",
         "cuda_graph", "gpu", "gpu_limit",
         *feature_keys,
     }
     unknown = sorted(set(raw) - allowed_fields)
     if unknown:
         raise ValueError("Unknown parameters: " + ", ".join(unknown[:5]))
+    if TELA_VERSION < (0, 5, 21) and {"extend", "dub", "guidance", "slg"}.intersection(raw):
+        raise ValueError("extend, dub, guidance and slg require Tela v0.5.21 or later")
 
     mode = raw.get("mode")
     preset_name = raw.get("preset")
@@ -731,7 +736,85 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     window_rope = raw.get("window_rope")
     if window_rope is not None and window_rope not in WINDOW_ROPES:
         raise ValueError(f"window_rope must be one of: {', '.join(WINDOW_ROPES)}")
-    if mode != "image" and _is_multi_window(frames, window_frames):
+    multi_window = mode != "image" and _is_multi_window(frames, window_frames)
+    if "dub" in raw:
+        if mode == "image" or "frames" not in raw or audio == "none" or (audio == "forced" and not audio_window):
+            raise ValueError("dub requires explicit video frames and generated audio or an audio_window")
+        if (is_remake or canvas or dwd_adapter or lift or manual or "controlnet" in advanced
+                or "extend" in raw or crf is not None):
+            raise ValueError("dub copies the source video and cannot use Remake, canvas, DWD, upscaling, ControlNet, extend or crf")
+        advanced["dub"] = validate_relpath(raw["dub"], "dub", exts=CLIP_EXTS)
+    if "extend" in raw:
+        clips = raw["extend"]
+        if mode == "image" or is_remake or not isinstance(clips, list) or not 1 <= len(clips) <= 16:
+            raise ValueError("extend requires 1..16 video clips outside Viggle Remake")
+        locked = set()
+        advanced["extend"] = []
+        for clip in clips:
+            if not isinstance(clip, dict) or set(clip) - {"filename", "frames", "at", "audio", "soft"}:
+                raise ValueError("extend needs filename, frames and optional at, audio, soft")
+            name = validate_relpath(clip.get("filename"), "extend.filename", exts=CLIP_EXTS)
+            length, at = clip.get("frames"), clip.get("at", 0)
+            sound, soft = clip.get("audio", audio != "none"), clip.get("soft", False)
+            if type(sound) is not bool or type(soft) is not bool or type(at) is not int or type(length) is not int:
+                raise ValueError("extend needs integer frames and at, boolean audio and soft")
+            start = at if at >= 0 else frames + at
+            if not (soft and length == 1):
+                _validate_video_frames(length)
+            if start < 0 or start + length > frames:
+                raise ValueError("extend clip falls outside the output frames")
+            if sound and audio == "none":
+                raise ValueError("extend audio requires audio output")
+            if not soft:
+                if canvas or lift or "resume_from" in advanced:
+                    raise ValueError("Locked extend cannot use a canvas, latent upscaling or resume. Use soft instead")
+                if start % 17 or (sound and (start % 51 or length % 51 != 39 or audio == "forced")):
+                    raise ValueError("Locked extend needs at=17k. With audio use at=51k, frames=39+51k and generated audio")
+                span = range(start, start + length)
+                if not locked.isdisjoint(span):
+                    raise ValueError("Locked extend clips cannot overlap")
+                locked.update(span)
+            elif multi_window and keyframe_until:
+                raise ValueError("Soft extend across multiple windows requires keyframe_until=0")
+            advanced["extend"].append({"filename": name, "frames": length, "at": at, "audio": sound, "soft": soft})
+        if len(locked) == frames:
+            raise ValueError("Locked extend clips must leave frames to generate")
+
+    if "guidance" in raw:
+        g = raw["guidance"]
+        if not isinstance(g, dict) or set(g) - {"mode", "zero_init", "eta", "norm_threshold", "momentum", "tcfg", "norm", "norm_pre"}:
+            raise ValueError("Invalid guidance settings")
+        method = g.get("mode", "linear")
+        if method not in ("linear", "zero-star", "apg") or any(
+                type(g[k]) is not bool for k in ("zero_init", "tcfg", "norm_pre") if k in g):
+            raise ValueError("guidance requires linear, zero-star or apg and boolean switches")
+        if ("zero_init" in g and method != "zero-star" or method != "apg" and {"eta", "norm_threshold", "momentum"}.intersection(g)
+                or "norm_pre" in g and "norm" not in g):
+            raise ValueError("guidance modifiers do not match the selected stages")
+        if any(type(g[k]) not in (int, float) or not -3.4e38 <= g[k] <= 3.4e38
+               for k in ("eta", "norm_threshold", "momentum", "norm") if k in g) or min(g.get("norm", 0), g.get("norm_threshold", 0)) < 0:
+            raise ValueError("guidance requires finite values and nonnegative norm and norm_threshold")
+        if not cfg or cfg <= 1 or (method == "linear" and not g.get("tcfg") and not g.get("norm")):
+            raise ValueError("guidance needs cfg > 1 and at least one active stage")
+        advanced["guidance"] = g
+    if "slg" in raw:
+        slg = raw["slg"]
+        if not isinstance(slg, dict) or set(slg) - {"blocks", "scale", "start", "end", "rescale"}:
+            raise ValueError("Invalid slg settings")
+        blocks = slg.get("blocks")
+        if (not isinstance(blocks, list) or not 1 <= len(blocks) <= 50
+                or any(type(b) is not int or not 0 <= b <= 49 for b in blocks) or len(set(blocks)) != len(blocks)):
+            raise ValueError("slg.blocks needs distinct block indices in 0..49")
+        if (any(type(v) not in (int, float) or not 0 <= v <= 3.4e38 for k, v in slg.items() if k != "blocks")
+                or not slg.get("scale", 3) or slg.get("rescale", 0) > 1
+                or not slg.get("start", .01) <= slg.get("end", .15) <= 1):
+            raise ValueError("slg needs positive scale, 0 <= start <= end <= 1 and rescale in [0,1]")
+        if "controlnet" in advanced:
+            raise ValueError("slg cannot be combined with ControlNet")
+        advanced["slg"] = slg
+    if multi_window:
+        if "guidance" in advanced or "slg" in advanced:
+            raise ValueError("guidance and slg cannot be combined with multiple windows")
         if sampler == "res_multistep":
             blend, *options = (window_blend or "auto").split(":")
             # Prompt-only videos supply no guide latents, so auto pins their windows.
@@ -859,8 +942,8 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         if not any(_has_visual_refmod(path) for path in refmods):
             raise ValueError("Viggle Remake requires a reference image or a visual RefMod; audio alone cannot supply it")
     has_video_ref = any(ext in VIDEO_EXTS for ext in vae_refs)
-    if (spec.get("controlnet") or spec.get("canvas") or spec.get("first_frame") or spec.get("last_frame")
-            or has_image_ref or (has_video_ref and spec["mode"] != "image")):
+    if (spec.get("dub") or spec.get("extend") or spec.get("controlnet") or spec.get("canvas")
+            or spec.get("first_frame") or spec.get("last_frame") or has_image_ref or (has_video_ref and spec["mode"] != "image")):
         _require_any_existing_file(vae_root, (VIDEO_VAE_FP16, VIDEO_VAE_INT8), "video_vae")
     if spec["mode"] == "image":
         _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
@@ -875,6 +958,10 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         require_existing_file(input_root, spec["last_frame"], "last_frame")
     if spec.get("canvas"):
         require_existing_file(input_root, spec["canvas"], "canvas")
+    if "dub" in spec:
+        require_existing_file(input_root, spec["dub"], "dub")
+    for clip in spec.get("extend", ()):
+        require_existing_file(input_root, clip["filename"], "extend")
     if mask := spec.get("mask"):
         require_existing_file(input_root, mask["filename"], "mask.filename")
     for idx, ref in enumerate(refs):
@@ -890,18 +977,46 @@ def soundtrack_path(spec: dict, input_root: Path) -> Path:
     return require_existing_file(input_root, name, "audio_window reference")
 
 
-async def check_uploaded_audio(spec, volume):
+def verify_clip(path: Path, frames: int) -> None:
+    from aiohttp import web
+    from comfy_split.production import inspect
+
+    try:
+        with path.open("rb") as file:
+            info = inspect(file, path.name)
+    except web.HTTPBadRequest:
+        raise ValueError("Cannot inspect the input video") from None
+    if info.get("video_frames_24", 0) < frames:
+        raise ValueError(f"{path.name} needs at least {frames} frames at 24 fps")
+
+
+def _media_checks(spec):
+    # Several anchors may use different lengths of the same source.
+    clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
+    for clip in spec.get("extend", ()):
+        name = clip["filename"]
+        clips[name] = max(clip["frames"], clips.get(name, 0))
+    for name, length in clips.items():
+        yield name, verify_clip, length
+    if window := spec.get("audio_window"):
+        yield None, verify_audio_window, window
+
+
+async def check_uploaded_media(spec, volume):
     from comfy_split import input_media
 
     # Modal cannot reload a Volume with open files. Keep only the copy under
     # the input lock so that probing and decoding cannot block other requests.
     with tempfile.TemporaryDirectory() as tmp:
-        async with input_media._lock:
-            await volume.reload.aio()
-            source = soundtrack_path(spec, Path(MOUNTS["input"]))
-            local = Path(tmp) / source.name
-            await asyncio.to_thread(shutil.copyfile, source, local)
-        await asyncio.to_thread(verify_audio_window, local, spec["audio_window"])
+        root = Path(MOUNTS["input"])
+        for filename, check, value in _media_checks(spec):
+            async with input_media._lock:
+                await volume.reload.aio()
+                source = require_existing_file(root, filename, "video") if filename else soundtrack_path(spec, root)
+                local = Path(tmp) / source.name
+                await asyncio.to_thread(shutil.copyfile, source, local)
+            await asyncio.to_thread(check, local, value)
+            local.unlink()
 
 
 def verify_audio_window(path: Path, window: dict) -> None:
@@ -955,8 +1070,8 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     """Normalize a generate_h3 request and verify referenced files exist."""
     spec, selected_gpu, reason = normalize_request(raw)
     verify_request_files(spec, models_root=models_root, input_root=input_root)
-    if window := spec.get("audio_window"):
-        verify_audio_window(soundtrack_path(spec, input_root), window)
+    for filename, check, value in _media_checks(spec):
+        check(input_root / filename if filename else soundtrack_path(spec, input_root), value)
     return spec, selected_gpu, reason
 
 
@@ -1067,6 +1182,26 @@ def build_render_payload(
         payload["keyframe_until"] = spec["keyframe_until"]
     # Both endpoints accept creator settings in the per-render options array.
     options = []
+    if "dub" in spec:
+        options.append(f"dub={input_root / spec['dub']}")
+    for clip in spec.get("extend", ()):
+        value = f"extend={input_root / clip['filename']}:{clip['frames']}:at={clip['at']}"
+        options.append(value + ("" if clip["audio"] else ":no-audio") + (":soft" if clip["soft"] else ""))
+    if g := spec.get("guidance"):
+        method = g.get("mode", "linear")
+        if method == "apg":
+            method += f":{g.get('eta', 1)}:{g.get('norm_threshold', 5)}:{g.get('momentum', 0)}"
+        if g.get("zero_init"):
+            method += ":zero-init"
+        if g.get("tcfg"):
+            method += ",tcfg"
+        if "norm" in g:
+            method += f",norm={g['norm']}" + (":pre" if g.get("norm_pre") else ":post")
+        options.append("guidance=" + method)
+    if slg := spec.get("slg"):
+        blocks = ",".join(map(str, slg["blocks"]))
+        options.append(f"slg={blocks}:scale={slg.get('scale', 3)}:range={slg.get('start', .01)}..{slg.get('end', .15)}"
+                       f":rescale={slg.get('rescale', 0)}")
     if "spark_reblock_reuse" in spec:
         options.append("spark-reblock-reuse=" + ("on" if spec["spark_reblock_reuse"] else "off"))
     if "resume_from" in spec:

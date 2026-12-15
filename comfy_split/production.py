@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 from uuid import UUID
 
@@ -104,7 +106,7 @@ def inspect(file, name):
                 "-f",
                 demux,
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels",
+                "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration,nb_frames",
                 "-of",
                 "json",
                 f"/dev/fd/{fd}",
@@ -124,6 +126,17 @@ def inspect(file, name):
         duration_seconds=float(duration) if duration and duration != "N/A" else None,
         streams=metadata.get("streams", []),
     )
+    if result["kind"] == "video":
+        stream = next((s for s in result["streams"] if s["codec_type"] == "video"), None)
+        if stream:
+            # Tela samples from frame zero through the last source frame at 24 fps.
+            seconds = stream.get("duration", duration)
+            if seconds and seconds != "N/A":
+                result["video_duration_seconds"] = float(seconds)
+                result["video_frames_24"] = int(float(seconds) * 24 + 1e-4)
+            rate, count = stream.get("avg_frame_rate", ""), stream.get("nb_frames", "")
+            if count.isdigit() and re.fullmatch(r"[1-9]\d*/[1-9]\d*", rate):
+                result["video_frames_24"] = 1 + (int(count) - 1) * 24 // Fraction(rate)
     return result
 
 

@@ -1123,16 +1123,16 @@ class Controller:
                         selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{name} 専用 GPU"
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
-                    window = arguments.get("audio_window") if backend == "tela" else None
-                    if window and (receipt := await self.existing_submission(key, submission, digest)) is not None:
+                    probe_media = backend == "tela" and any(k in arguments for k in ("audio_window", "dub", "extend"))
+                    if probe_media and (receipt := await self.existing_submission(key, submission, digest)) is not None:
                         return receipt
 
-                if window:
-                    await tela.check_uploaded_audio(arguments, self.volumes["input"])
+                if probe_media:
+                    await tela.check_uploaded_media(arguments, self.volumes["input"])
 
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
-                    # Another submission can win the same key during the audio check.
+                    # Another submission can win the same key during the media check.
                     if (receipt := await self.existing_submission(key, submission, digest)) is not None:
                         return receipt
                     # Allow an identical retry to return a pre-existing SeedVR2 receipt.

@@ -73,7 +73,7 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 | --- | --- | --- | --- |
 | `upload_media` | ChatGPT は `file`。CLI は `upload_id` と分割データ | 画像・音源・動画を入力に保存し、ローダーに渡す `filename` を返す。最大256 MiB | ComfyUI CPU。全体の検証成功時だけ公開し、既存ファイルは上書きしない |
 | `list_inputs` | 任意で `kind`・`query`・`offset`・`limit` | 入力フォルダ直下の素材名・種類・サイズを返す。未完了の転送は含まない | ComfyUI CPU。読み取りのみ |
-| `inspect_media` | 入力は `filename`、出力は `prompt_id` と `index` | 画像の寸法、音声・動画の再生時間やストリーム情報。GLB/SPZはファイル名・種類・形式・サイズのみ（ffprobe不使用） | ComfyUI CPU。出力の検査は完了済みジョブが対象 |
+| `inspect_media` | 入力は `filename`、出力は `prompt_id` と `index` | 画像の寸法、音声・動画の再生時間やストリーム情報。動画は取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` も返す。GLB/SPZはファイル名・種類・形式・サイズのみ（ffprobe不使用） | ComfyUI CPU。出力の検査は完了済みジョブが対象 |
 | `reuse_output` | `prompt_id`、`index` | 対応する画像・音声・動画の完了済み出力1件を入力へコピーし、ローダー用 `filename` を返す。最大256 MiB。3Dは非対応 | ComfyUI CPU。再生成・クライアントへのダウンロードは不要 |
 
 ChatGPT 添付はクライアントが `file` を渡します。CLI では[ファイル転送ヘルパー](usage.md#手元のファイルを送る)を使います。会話に大きな Base64 やローカルパスを貼る必要はありません。
@@ -96,6 +96,8 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | `get_modal_billing` | なし | Modalワークスペース全体の当月利用額、適用済みクレジット、調整内訳、調整後の請求額、設定した月額枠の推定残額（USD） | ComfyUI CPUから課金APIを照会 |
 | `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。ライブ進捗ではない |
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
+
+Tela v0.5.21 以降では、`generate_h3` で [動画の延長（`extend`）](usage.md#h3-で動画を延長する)、[元の映像への音声生成（`dub`）](usage.md#h3-で元の映像に音声を付ける)、[画像と動画の生成調整（`guidance` と `slg`）](usage.md#h3-の-guidance-と-slg-を調整する)ができます。
 
 Tela v0.5.20 以降では、`generate_h3` に [ControlNet・Steering Vectors・Spark のブロック順](usage.md#h3-の構図と動きを制御する)を指定できます。動画の高解像度生成には [`latent_upscaler`](usage.md#3d-conv-と自動-selflift) を使います。[手動 SelfLift](usage.md#selflift-を手動で再開する) は `stop_after_step` で途中保存し、次のジョブに `resume_from` と `resume_step` を指定します。途中保存ジョブには公開出力がありません。
 

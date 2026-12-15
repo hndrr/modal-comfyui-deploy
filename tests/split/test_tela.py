@@ -75,6 +75,47 @@ class TelaValidationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @patch.object(tela, "TELA_VERSION", (0, 5, 21))
+    def test_continuation_and_guidance_are_per_job(self):
+        raw = {"mode": "fl2va", "prompt": "rain", "frames": 124, "cfg": 4.5,
+               "extend": [{"filename": "guide.mp4", "frames": 39},
+                          {"filename": "guide2.mp4", "frames": 22, "at": -22, "soft": True, "audio": False}],
+               "guidance": {"mode": "zero-star", "zero_init": True, "tcfg": True, "norm": 1},
+               "slg": {"blocks": [7, 8, 9], "scale": 2.5, "start": .1, "end": .5}}
+        spec, _, _ = tela.normalize_request(raw)
+        self.assertEqual(tela.normalize_request(spec)[0], spec)
+        self.assertEqual(tela.build_render_payload(spec, Path("out.mp4"), input_root=self.inputs)["options"], [
+            f"extend={self.inputs}/guide.mp4:39:at=0", f"extend={self.inputs}/guide2.mp4:22:at=-22:no-audio:soft",
+            "guidance=zero-star:zero-init,tcfg,norm=1:post", "slg=7,8,9:scale=2.5:range=0.1..0.5:rescale=0"])
+        image, _, _ = tela.normalize_request({"mode": "image", "prompt": "rain", "cfg": 2,
+                                               "guidance": {"mode": "apg", "momentum": -.1}})
+        self.assertEqual(tela.build_render_payload(image, Path("out.png"))["options"], ["guidance=apg:1:5:-0.1"])
+        plain, _, _ = tela.normalize_request({"mode": "fl2va", "prompt": "rain", "slg": {"blocks": [0, 49]}})
+        self.assertNotIn("guidance", plain)
+        self.assertEqual(tela.allowed_gpus(plain), tela.TELA_GPUS)
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 21))
+    def test_h3_v521_rejects_incompatible_settings(self):
+        base = {"mode": "fl2va", "prompt": "walk", "frames": 73}
+        clip = {"filename": "guide.mp4", "frames": 39}
+        dub = {"dub": "guide.mp4"}
+        slg = {"slg": {"blocks": [1]}}
+        with patch.object(tela, "TELA_VERSION", (0, 5, 20)):
+            for settings in (dub, {"extend": [clip]}, slg, {"guidance": {"tcfg": True}, "cfg": 2}):
+                with self.assertRaisesRegex(ValueError, "v0.5.21"):
+                    tela.normalize_request({**base, **settings})
+        for settings in (
+            {"dub": "../guide.mp4"}, {**dub, "audio": "none"}, {**dub, "extend": [clip]},
+            {**dub, "canvas": "guide.mp4"}, {"extend": [clip, clip]}, {"extend": [{**clip, "at": 17}]},
+            {"extend": [{**clip, "frames": 22}]}, {"extend": [{**clip, "at": -5}]},
+            {"extend": [{**clip, "frames": 73, "audio": False}]}, {"extend": [{**clip, "filename": "/a.mp4"}]},
+            {"guidance": {"mode": "apg"}}, {"guidance": {"eta": 1, "mode": "zero-star"}, "cfg": 2},
+            {"slg": {"blocks": [50]}}, {"slg": {"blocks": [1], "end": .2, "start": .5}},
+            {**slg, "window_frames": 39}, {**slg, "controlnet": {"name": "edge.safetensors", "control": "ref.png"}},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                tela.normalize_request({**base, **settings})
+
     @patch.object(tela, "TELA_VERSION", (0, 5, 20))
     def test_video_controls_and_model_lookup(self):
         for file in ("controlnet/pose.safetensors", "loras/dials/eye.safetensors", "dials/light.safetensors"):
@@ -1386,6 +1427,33 @@ class TelaGatewayTests(AioHTTPTestCase):
                 self.assertEqual(lock_resp.status, 200)
                 self.assertTrue(reload_called.is_set())
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg and ffprobe")
+    async def test_dub_and_extend_check_video_duration_before_enqueue(self):
+        path = self.inputs / "clip.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=4:r=24",
+                        "-f", "lavfi", "-i", "sine=duration=6", "-c:v", "mpeg4", str(path)], check=True)
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "remote-mcp:dub"}
+        body = {"mode": "ref2va", "prompt": "rain", "frames": 107}
+        with (patch.dict(gateway.storage.MOUNTS, models=str(self.models), input=str(self.inputs)),
+              patch.object(tela, "TELA_VERSION", (0, 5, 21))):
+            info = production.production("inspect_media", {"filename": path.name}, {})
+            self.assertEqual((info["video_frames_24"], info["video_duration_seconds"]), (96, 4))
+            for settings in ({"dub": path.name}, {"frames": 124, "extend": [{"filename": path.name, "frames": 107, "audio": False}]}):
+                response = await self.client.post("/_remote_mcp/h3", headers=headers, json={**body, **settings})
+                self.assertEqual(response.status, 409)
+                self.assertIn("107 frames", (await response.json())["error"])
+            self.assertFalse(self.control.journal.data["jobs"])
+            payload = {**body, "frames": 90, "dub": path.name, "slg": {"blocks": [4]}}
+            response = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
+            self.assertEqual(response.status, 200)
+            args = production.production("get_job_workflow", await response.json(), self.control.journal.data["jobs"])["arguments"]
+            replay, _, _ = tela.normalize_request(args)
+            self.assertEqual(replay["slg"], payload["slg"])
+            self.assertIn(f"dub={path}", tela.build_render_payload(replay, Path("out.mp4"), input_root=self.inputs)["options"])
+            path.unlink()
+            retry = await self.client.post("/_remote_mcp/h3", headers=headers, json=payload)
+            self.assertEqual((await retry.json())["prompt_id"], (await response.json())["prompt_id"])
+
     async def test_tela_version_gates_new_options_and_preserves_audio_window_in_history(self):
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "remote-mcp:window"}
         body = {"mode": "ref2va", "prompt": "rain", "refs": ["guide.mp4"], "audio": "forced"}
@@ -1429,7 +1497,7 @@ class TelaGatewayTests(AioHTTPTestCase):
 
         with (patch.dict(gateway.storage.MOUNTS, models=str(self.models), input=str(self.inputs)),
               patch.object(tela, "TELA_VERSION", (0, 5, 19)),
-              patch.object(tela, "check_uploaded_audio", side_effect=check)):
+              patch.object(tela, "check_uploaded_media", side_effect=check)):
             first, retry = await asyncio.gather(*(self.client.post("/_remote_mcp/h3", headers=headers, json=body)
                                                    for _ in range(2)))
             self.assertEqual((first.status, retry.status), (200, 200))

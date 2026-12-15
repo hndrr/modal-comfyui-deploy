@@ -344,6 +344,17 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       loras:z.array(z.union([relative,z.object({name:relative,strength:z.number().min(-4).max(4).optional(),mode:z.enum(["fold","branch","ref"]).optional()})])).max(4).optional(),
       first_frame:relative.optional().describe("Opening keyframe image under split inputs, for either video mode."),
       last_frame:relative.optional().describe("Closing keyframe image under split inputs, for either video mode."),
+      extend:z.array(z.object({filename:relative,frames:z.number().int().min(1).max(719),
+        at:z.number().int().min(-719).max(718).optional(),audio:z.boolean().optional(),soft:z.boolean().optional()
+      }).strict()).min(1).max(H3_MAX_REFS).optional().describe("Tela v0.5.21+. Continue input videos within the total output frames. at defaults to 0, negatives count from end. Locked: frames=5+17k, at=17k. With audio (default): frames=39+51k, at=51k. soft allows arbitrary offsets. No overlapping locks or full coverage."),
+      dub:relative.optional().describe("Tela v0.5.21+. Copy all source video and generate new audio. Inspect the input first. Set frames explicitly to 5+17k <= video_frames_24 (max 719). Remaining video may be silent. No extend, canvas, ControlNet or upscaling."),
+      guidance:z.object({mode:z.enum(["linear","zero-star","apg"]).optional(),zero_init:z.boolean().optional(),
+        eta:z.number().optional(),norm_threshold:z.number().nonnegative().optional(),momentum:z.number().optional(),
+        tcfg:z.boolean().optional(),norm:z.number().nonnegative().optional(),norm_pre:z.boolean().optional()
+      }).strict().optional().describe("Tela v0.5.21+. Requires cfg > 1. Combine zero-star (optional zero_init) or apg (eta, norm_threshold, momentum) with optional tcfg and norm. No multi-window rendering."),
+      slg:z.object({blocks:z.array(z.number().int().min(0).max(49)).min(1).max(50),scale:z.number().positive().optional(),
+        start:z.number().min(0).max(1).optional(),end:z.number().min(0).max(1).optional(),rescale:z.number().min(0).max(1).optional()
+      }).strict().optional().describe("Tela v0.5.21+. Skip-layer guidance. Defaults scale=3, start=0.01, end=0.15, rescale=0. No ControlNet or multi-window rendering."),
       refs:z.array(z.union([relative,z.object({
         filename:relative,
         size:z.string().max(32).optional().describe("Megapixels for images or videos, e.g. 0.28mp. Images also accept WxH, or on Tela v0.5.20+ 'match' (default) or 'max' (short edge up to 2048px without enlargement)."),

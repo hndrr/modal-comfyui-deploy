@@ -44,6 +44,7 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
+      if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
       if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
       if (name === "list_outputs") return args.prompt_id === COMFY
         ? Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503})
@@ -115,6 +116,21 @@ test("retired Studio pages return 404 and the API still requires authorized same
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
   assert.equal(hits.length, 0);
   assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});
+
+test("Studio inspects only the selected input video and passes H3 audio settings unchanged", async t => {
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const route="/studio/api/v1/inputs/inspect?filename=intro.mp4";
+  assert.equal((await call(route,await sign({sub:"other",email:"other@example.com"}))).status,403);
+  assert.equal((await call(route+".json",owner)).status,400);
+  assert.equal(hits.length,0);
+  assert.deepEqual(await (await call(route,owner)).json(),{filename:"intro.mp4",video_frames_24:96,video_duration_seconds:4});
+  const args={mode:"fl2va",prompt:"rain",dub:"intro.mp4",frames:90,slg:{blocks:[8,9]}};
+  const r=await call("/studio/api/v1/jobs/h3",owner,{method:"POST",headers:{Origin:"https://"+host},
+    body:JSON.stringify({request_id:"dub",...args})});
+  assert.equal(r.status,200);
+  assert.deepEqual(await hits.find(r=>r.url===origin+"/_remote_mcp/h3").json(),args);
 });
 
 test("Studio lists only the model folders used by the owner's form", async t => {
