@@ -9,6 +9,8 @@ import {MediaDelivery, DeliveryError, deliveryRefSchema, outputFileSchema, outpu
 export const deliveredTools=new Set(["get_image","get_audio","get_video","get_3d","read_audio_part","read_video_part","read_3d_part"]);
 const problem = (e:unknown) => e instanceof DeliveryError ? e : e instanceof z.ZodError ?
   new DeliveryError("invalid_media_reference") : new DeliveryError("delivery_unavailable",60);
+const sizeLimit = (e:unknown) => e instanceof DeliveryError &&
+  (e.code==="cleansing_required" || e.code==="file_too_large");
 const unavailable = (e:unknown) => {
   const p=problem(e);
   return {delivery_status:"unavailable",delivery_reason:p.code,...(p.retry ? {retry_after_seconds:p.retry} : {})};
@@ -36,7 +38,9 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
     const result=await fallback();
     return {...result,...(result.structuredContent ? {structuredContent:{...result.structuredContent,
       delivery_route:"original",...(error ? unavailable(error) : {})}} : {}),
-      content:[...result.content,...(error ? [{type:"text" as const,text:`External delivery unavailable (${problem(error).code}); using the existing authenticated output route.`}] : [])]};
+      content:[...result.content,...(error ? [{type:"text" as const,text:adapter.sharing ?
+        `No share link (${problem(error).code}). The original URL requires login. For private downloads use get_video with delivery_route "original" and byte_offset 0, then follow next_offset.` :
+        `External delivery unavailable (${problem(error).code}); using the existing authenticated output route.`}] : [])]};
   };
   // A stateless read cannot infer the previous route from the current copy state.
   if(args.delivery_route!==undefined) {
@@ -84,8 +88,9 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
     }
     if (!part || !adapter.sharing) link ??= await adapter.link(ref.media_id,ref.etag,!part);
   } catch(e) {
-    if(args.delivery_ref!==undefined || adapter.sharing) return failure(e);
-    return original(e);
+    // A share size limit does not prevent private playback. Never switch a pinned copy.
+    if(args.delivery_ref===undefined && (!adapter.sharing || (name==="get_video" && sizeLimit(e)))) return original(e);
+    return failure(e);
   }
   const metadata={...file,...(prompt_id ? {prompt_id,index} : {}),
     ...(count ? {[kind+"_count"]:count} : {}),mimeType:ref.mime_type,size:ref.size_bytes,
@@ -137,12 +142,20 @@ export async function deliveryOutputs(adapter:MediaDelivery,send:MediaSend,value
     return item;
   });
   const inspected:Array<{source:SourceMedia;position:number}>=[];
+  const failed=(position:number,e:unknown)=>{
+    const item=items[position],file=page.items[position];
+    Object.assign(item,unavailable(e));
+    if(prepare && adapter.sharing && file.kind==="video" && /\.mp4$/i.test(file.filename) && sizeLimit(e)) {
+      item.delivery_route="original";
+      item.url=new URL(outputPath(file),origin).href;
+    }
+  };
   // Bound open connections while avoiding up to 32 sequential HEAD round trips.
   for(let offset=0;offset<items.length;offset+=6) {
     const batch=await Promise.all(page.items.slice(offset,offset+6).map(async(file,j)=>{
       const position=offset+j;
       try {return {source:await adapter.inspect(send,outputFileSchema.parse(file)),position};}
-      catch(e) {Object.assign(items[position],unavailable(e));return undefined;}
+      catch(e) {failed(position,e);return undefined;}
     }));
     for(const entry of batch) if(entry) inspected.push(entry);
   }
@@ -159,7 +172,7 @@ export async function deliveryOutputs(adapter:MediaDelivery,send:MediaSend,value
             else Object.assign(items[position],{delivery_status:"unavailable",delivery_reason:"share_not_prepared"});
           } else Object.assign(items[position],summary(state));
         }
-        catch(e) {Object.assign(items[position],unavailable(e));}
+        catch(e) {failed(position,e);}
       }
     } catch(e) {for(const {position} of inspected) Object.assign(items[position],unavailable(e));}
   }
