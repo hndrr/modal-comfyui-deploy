@@ -69,24 +69,45 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     if (!browserOrigin) return failure("Missing split browser origin.");
     return callSavedMedia(mediaSend || send,name,args,browserOrigin);
   }
+  const startedAt = Date.now();
   if (mediaSend && savedCatalogRequest(name,args)) {
     const result=await callSavedCatalog(mediaSend,name,args);
     if(result!==null)return result;
   }
   if (mediaSend && savedMediaTools.has(name))
     return callSavedMedia(mediaSend,name,args,browserOrigin || "https://split.invalid",delivery);
-  const deadline = Date.now() + 12_000;
+  if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
+  // The gateway can be ready a minute before ComfyUI. Only probe the lazy runtime
+  // after saved reads have had a chance to return without starting it.
+  const workflow = args.workflow as z.infer<typeof graph> | undefined;
+  const needsComfy = name === "enqueue_workflow" || name === "list_nodes" || name === "list_models" ||
+    name === "get_workflow" || name === "save_workflow" ||
+    name === "read_split_node_choices" || name === "convert_split_workflow" ||
+    (name === "visualize_workflow" && (args.action === "render_hierarchical" || args.action === "mermaid" ||
+      args.action === "from_dsl" || (args.action === "render" && Array.isArray(workflow?.nodes) && Array.isArray(workflow.links)))) ||
+    (name === "create_workflow" && (args.action === "node_info" || args.action === "validate"));
+  const startup = needsComfy ? "/split/startup?comfy=1" : "/split/startup";
+  const deadline = startedAt + (needsComfy ? 40_000 : 12_000);
   try {
     for (;;) {
       const left = deadline - Date.now();
       if (left <= 0) break;
-      let res:Response;
-      try { res = await send("/split/startup",{signal:AbortSignal.timeout(left)}); }
-      catch (e) { if (Date.now() >= deadline || (e as Error).name === "TimeoutError") break; throw e; }
-      if (!res.ok) return failure("CPU readiness check failed ("+res.status+"). No tool was executed.");
-      const state = await res.json<{ready:boolean;failed:boolean}>();
-      if (state.failed) return failure("Split CPU initialization failed. No tool was executed.");
+      const signal = AbortSignal.timeout(left);
+      let state:{ready:boolean;failed:boolean};
+      try {
+        const res = await send(startup,{signal});
+        if (!res.ok) return failure("CPU readiness check failed ("+res.status+"). No tool was executed.");
+        state = await res.json();
+      } catch (e) {
+        if (signal.aborted || Date.now() >= deadline || (e as Error).name === "TimeoutError") break;
+        throw e;
+      }
+      if (state.failed) return failure((needsComfy ? "Split CPU or ComfyUI" : "Split CPU")+" initialization failed. No tool was executed.");
       if (state.ready) {
+        const now = Date.now();
+        if (now >= deadline) break;
+        // Leave time for the response within the MCP client's 60-second timeout.
+        const operationMs = needsComfy ? startedAt + 55_000 - now : 55_000;
         if (name==="open_split_video_review" || name==="read_split_review_part")
           return callSavedMedia(send,name,args,browserOrigin!);
         if(delivery && browserOrigin && deliveredTools.has(name))
@@ -96,7 +117,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           return callSavedMedia(send,name,args,browserOrigin);
         }
         if (name === "upload_media") return uploadMedia(send,args,fetch,blobHosts);
-        if (name === "list_models") return await listModels(send,args);
+        if (name === "list_models") return await listModels(send,args,operationMs);
         if (name === "cancel_job" || name === "get_job_progress") {
           const r = await send(name === "cancel_job" ? "/_remote_mcp/cancel" : "/_remote_mcp/progress",{method:"POST",headers:{"X-Split-Remote-Tool":"1"},
             body:JSON.stringify({prompt_id:args.prompt_id}),signal:AbortSignal.timeout(30_000)});
@@ -120,10 +141,9 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           return {isError:!r.ok,...(delivery && name==="get_job_progress" && r.ok ? {structuredContent:progress} : {}),
             ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(progress)}]};
         }
-        if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
         if (name === "read_split_dashboard_jobs" || Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
           const r=await send("/_remote_mcp/operations",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
-            body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(55_000)});
+            body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(operationMs)});
           const bytes=await readAtMost(r,8*1024*1024);
           if(!bytes) return failure("Response too large; narrow the request.");
           let result=JSON.parse(new TextDecoder().decode(bytes));
@@ -146,7 +166,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         const dedicated = name === "generate_h3" || name === "generate_music" || name === "upscale_video";
         const { request_id: _, ...payload } = args;
         const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : name === "generate_music" ? "/_remote_mcp/music" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
-          method:"POST",signal:AbortSignal.timeout(50_000),
+          method:"POST",signal:AbortSignal.timeout(Math.min(50_000,operationMs)),
           headers: (submit || dedicated)
             ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
             : {"X-Split-Remote-Tool":"1"},
@@ -170,6 +190,11 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
       }
       if (name==="read_split_dashboard_jobs" || (name==="get_audio" || name==="get_video") && args.byte_offset===undefined && args.chunk_bytes===undefined) break;
       await new Promise(resolve=>setTimeout(resolve,Math.min(1500,Math.max(0,deadline-Date.now()))));
+    }
+    if (needsComfy) {
+      const result = {status:"starting", service:"comfyui", retry_after_seconds:2,
+        instructions:"No operation was submitted. Retry this tool after 2 seconds with unchanged arguments, including the same request_id if supplied."};
+      return {structuredContent:result,content:[{type:"text",text:JSON.stringify(result)}]};
     }
     if (name==="read_split_dashboard_jobs") {
       const result = {status:"starting"};
@@ -285,7 +310,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:read,inputSchema:{action:z.enum(["node_info","create","modify","validate"]),node_type:z.string().optional(),
       template:z.string().optional(),params:graph.optional(),workflow:graph.optional(),operations:z.array(graph).optional(),
       health:z.boolean().optional(),verbose:z.boolean().optional(),refresh:z.boolean().optional(),raw:z.boolean().optional()}}, a=>call("create_workflow",a));
-  server.registerTool("enqueue_workflow",{_meta:dashboard("enqueue_workflow"),description:"Generate once. Choose a unique request_id for each new render; preserve it, the CPU/GPU choice and the identical graph across retries, disconnects and agents. Local generation returns prompt_id immediately. External providers return an owner review URL; only the owner may approve sending the displayed data and incurring charges.",
+  server.registerTool("enqueue_workflow",{_meta:dashboard("enqueue_workflow"),description:"Generate once. Choose a unique request_id for each new render; preserve it, the CPU/GPU choice and the identical graph across retries, disconnects and agents. If status is starting, nothing was submitted. Retry after retry_after_seconds. Accepted local jobs return prompt_id. External providers return an owner review URL; only the owner may approve sending the displayed data and incurring charges.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));

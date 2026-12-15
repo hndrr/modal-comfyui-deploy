@@ -28,18 +28,18 @@ test("only an explicit UI conversion marker or runtime inventory may use ComfyUI
   const paths=[];
   const split=async(path)=>{
     paths.push(path);
-    if(path==="/split/startup")return Response.json({ready:true});
+    if(path==="/split/startup?comfy=1")return Response.json({ready:true});
     if(path==="/models")return Response.json(["checkpoints"]);
     return Response.json({content:[{type:"text",text:JSON.stringify(graph)},{type:"text",text:"conversion warning"}]});
   };
   const converted=await callSplit(split,"get_workflow",{action:"get",filename:"編集.json"},origin,undefined,
     async()=>Response.json({conversion_required:true}));
   assert.equal(converted.content[1].text,"conversion warning");
-  assert.deepEqual(paths,["/split/startup","/_remote_mcp/call"]);
+  assert.deepEqual(paths,["/split/startup?comfy=1","/_remote_mcp/call"]);
   paths.length=0;
   const runtime=await callSplit(split,"list_models",{source:"runtime"},origin,undefined,()=>{throw Error("Wrong route");});
   assert.equal(JSON.parse(runtime.content[0].text).source,"runtime");
-  assert.deepEqual(paths,["/split/startup","/models"]);
+  assert.deepEqual(paths,["/split/startup?comfy=1","/models"]);
 });
 test("missing, malformed and failed saved reads fail closed without waking ComfyUI",async()=>{
   const split=()=>{throw Error("Must not start ComfyUI");};

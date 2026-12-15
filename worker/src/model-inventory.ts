@@ -9,9 +9,9 @@ export const modelInputs = {
   offset:z.number().int().min(0).optional(), limit:z.number().int().min(1).max(200).optional(),
 };
 const schema = z.object(modelInputs).strict();
-export async function listModels(send:(path:string,init:RequestInit)=>Promise<Response>, args:unknown):Promise<CallToolResult> {
+export async function listModels(send:(path:string,init:RequestInit)=>Promise<Response>, args:unknown, remainingMs:number):Promise<CallToolResult> {
   const {category,query,offset=0,limit=100} = schema.parse(args);
-  const r = await send(category ? "/models/"+category : "/models",{method:"GET",signal:AbortSignal.timeout(30_000)});
+  const r = await send(category ? "/models/"+category : "/models",{method:"GET",signal:AbortSignal.timeout(Math.min(30_000,remainingMs))});
   if (r.ok) {
     const bytes = await readAtMost(r,4*1024*1024);
     const rows = bytes && JSON.parse(new TextDecoder().decode(bytes));
