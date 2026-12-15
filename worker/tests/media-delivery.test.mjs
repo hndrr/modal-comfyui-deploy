@@ -373,6 +373,46 @@ test('pending transfer does not start another PUT or return a premature URL',asy
   assert.equal(f.original.filter(x=>x.method==='GET').length,0);
 });
 
+test('oversized MP4 shares keep completed outputs, playback and downloads on the authenticated original',async()=>{
+  const f=fixture(1,'/admin/media/');
+  const size=25*1024*1024+1;
+  const bytes={length:size,subarray:(start,end)=>start===0 ? mediaBytes('video/mp4',end) : Buffer.alloc(end-start,1)};
+  Object.assign(f.files[0],{kind:'video',filename:'upscaled.mp4',mime:'video/mp4',bytes});
+  f.records.set(JSON.stringify({output_path:'upscaled.mp4',source_etag:f.files[0].etag}),
+    {id:randomUUID(),state:'ready',etag:'"large"',mime:'video/mp4',bytes});
+  let shares=0;
+  const adapter=new MediaDelivery(config,async request=>{
+    if (!request.url.endsWith('/share')) return f.fetcher(request);
+    shares++;
+    return Response.json({error:{code:'cleansing_required'}},{status:413});
+  },origin+'/s/');
+  const control=async path=>path==='/split/startup'?Response.json({ready:true}):
+    path==='/_remote_mcp/progress'?Response.json({prompt_id:job,status:'completed'}):assert.fail(path);
+  const call=(name,args={})=>callSplit(control,name,{prompt_id:job,...args},browser,undefined,f.send,adapter);
+  const progress=(await call('get_job_progress')).structuredContent;
+  assert.equal(progress.status,'completed');
+  const player=await call('get_video');
+  assert.equal(player.isError,undefined);
+  assert.equal(player.structuredContent.delivery,'player');
+  for (const info of [progress.outputs[0],player.structuredContent]) {
+    assert.equal(info.delivery_reason,'cleansing_required');
+    assert.equal(info.delivery_route,'original');
+    assert.equal(info.url,browser+'/view?type=output&filename=upscaled.mp4&subfolder=');
+    assert.equal(info.share_expires_at,undefined);
+    assert.equal(info.delivery_ref,undefined);
+  }
+  const first=await call('get_video',{byte_offset:0,chunk_bytes:16});
+  assert.equal(first.structuredContent.next_offset,16);
+  const tail=await call('get_video',{byte_offset:size-1,delivery_route:first.structuredContent.delivery_route});
+  assert.equal(tail.structuredContent.next_offset,null);
+  assert.equal(Buffer.from(tail.content[1].resource.blob,'base64').length,1);
+  assert.equal(shares,3);
+  const pinned=await call('get_video',{delivery_ref:{filename:'upscaled.mp4',prompt_id:job,index:0,
+    media_id:[...f.records.values()][0].id,etag:'"large"',mime_type:'video/mp4',size_bytes:size}});
+  assert.equal(pinned.isError,true);
+  assert.match(pinned.content[0].text,/cleansing_required/);
+});
+
 test('large R2 videos support lookup and range playback without fetching the original body',async()=>{
   const f=fixture(),size=100_000_000;
   const bytes={length:size,subarray:(start,end)=>mediaBytes('video/mp4',end-start)};
