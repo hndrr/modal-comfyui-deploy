@@ -358,12 +358,54 @@ test('cold ComfyUI gates node reads and prompts across calls without replaying t
   }
 });
 
-test('a timed-out probe is retryable but failed initialization is an error',async()=>{
-  const pending=await callSplit(async()=>{throw new DOMException('timeout','TimeoutError')},'enqueue_workflow',{});
-  assert.equal(pending.structuredContent.status,'starting');
+test('visualization waits for ComfyUI only when it reads node definitions',async()=>{
+  const api={'1':{class_type:'EmptyImage',inputs:{}}},ui={nodes:[],links:[]};
+  for(const [args,needsComfy] of [
+    [{action:'render',workflow:api},false], [{action:'render',workflow:ui},true],
+    [{action:'render_hierarchical',workflow:api},true], [{action:'mermaid',mermaid:'graph LR'},true],
+    [{action:'from_dsl',dsl:'EmptyImage'},true], [{action:'to_dsl',workflow:api},false],
+  ]) {
+    const paths=[];
+    await callSplit(async path=>{
+      paths.push(path);
+      return Response.json(path.startsWith('/split/startup')?{ready:true}:{content:[]});
+    },'visualize_workflow',args);
+    assert.deepEqual(paths,[needsComfy?'/split/startup?comfy=1':'/split/startup','/_remote_mcp/call']);
+  }
+});
+
+test('late readiness leaves only the remaining time for the operation and never retries a lost receipt',async t=>{
+  let now=0;
+  t.mock.method(Date,'now',()=>now);
+  const timeout=t.mock.method(AbortSignal,'timeout');
+  for(const tool of ['enqueue_workflow','list_nodes','list_models']) {
+    const paths=[];
+    const result=await callSplit(async path=>{
+      paths.push(path);
+      if(path==='/split/startup?comfy=1') {
+        now+=39_000;
+        return Response.json({ready:true});
+      }
+      throw new DOMException('timeout','TimeoutError');
+    },tool,{});
+    assert.equal(paths.length,2);
+    assert.equal(timeout.mock.calls.at(-1).arguments[0],16_000);
+    assert.equal(result.isError,true);
+    if(tool==='enqueue_workflow')assert.match(result.content[0].text,/SAME request_id/);
+  }
+});
+
+test('timeouts before or during the probe body are retryable but failed initialization is an error',async()=>{
+  const timeout=async()=>{throw new DOMException('timeout','TimeoutError')};
+  for(const probe of [timeout,async()=>({ok:true,json:timeout})]) {
+    const paths=[];
+    const pending=await callSplit(async path=>{paths.push(path);return probe()},'enqueue_workflow',{});
+    assert.deepEqual(paths,['/split/startup?comfy=1']);
+    assert.equal(pending.structuredContent.status,'starting');
+  }
   const failed=await callSplit(async()=>Response.json({ready:false,failed:true}),'enqueue_workflow',{});
   assert.equal(failed.isError,true);
-  assert.match(failed.content[0].text,/initialization failed/);
+  assert.match(failed.content[0].text,/Split CPU or ComfyUI initialization failed/);
 });
 
 test('model inventory scopes reads to one category, filters and paginates filenames',async()=>{

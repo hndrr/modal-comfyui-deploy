@@ -69,6 +69,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     if (!browserOrigin) return failure("Missing split browser origin.");
     return callSavedMedia(mediaSend || send,name,args,browserOrigin);
   }
+  const startedAt = Date.now();
   if (mediaSend && savedCatalogRequest(name,args)) {
     const result=await callSavedCatalog(mediaSend,name,args);
     if(result!==null)return result;
@@ -78,23 +79,35 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
   if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
   // The gateway can be ready a minute before ComfyUI. Only probe the lazy runtime
   // after saved reads have had a chance to return without starting it.
+  const workflow = args.workflow as z.infer<typeof graph> | undefined;
   const needsComfy = name === "enqueue_workflow" || name === "list_nodes" || name === "list_models" ||
     name === "get_workflow" || name === "save_workflow" ||
     name === "read_split_node_choices" || name === "convert_split_workflow" ||
+    (name === "visualize_workflow" && (args.action === "render_hierarchical" || args.action === "mermaid" ||
+      args.action === "from_dsl" || (args.action === "render" && Array.isArray(workflow?.nodes) && Array.isArray(workflow.links)))) ||
     (name === "create_workflow" && (args.action === "node_info" || args.action === "validate"));
   const startup = needsComfy ? "/split/startup?comfy=1" : "/split/startup";
-  const deadline = Date.now() + (needsComfy ? 40_000 : 12_000);
+  const deadline = startedAt + (needsComfy ? 40_000 : 12_000);
   try {
     for (;;) {
       const left = deadline - Date.now();
       if (left <= 0) break;
-      let res:Response;
-      try { res = await send(startup,{signal:AbortSignal.timeout(left)}); }
-      catch (e) { if (Date.now() >= deadline || (e as Error).name === "TimeoutError") break; throw e; }
-      if (!res.ok) return failure("CPU readiness check failed ("+res.status+"). No tool was executed.");
-      const state = await res.json<{ready:boolean;failed:boolean}>();
-      if (state.failed) return failure((needsComfy ? "ComfyUI" : "Split CPU")+" initialization failed. No tool was executed.");
+      const signal = AbortSignal.timeout(left);
+      let state:{ready:boolean;failed:boolean};
+      try {
+        const res = await send(startup,{signal});
+        if (!res.ok) return failure("CPU readiness check failed ("+res.status+"). No tool was executed.");
+        state = await res.json();
+      } catch (e) {
+        if (signal.aborted || Date.now() >= deadline || (e as Error).name === "TimeoutError") break;
+        throw e;
+      }
+      if (state.failed) return failure((needsComfy ? "Split CPU or ComfyUI" : "Split CPU")+" initialization failed. No tool was executed.");
       if (state.ready) {
+        const now = Date.now();
+        if (now >= deadline) break;
+        // Leave time for the response within the MCP client's 60-second timeout.
+        const operationMs = needsComfy ? startedAt + 55_000 - now : 55_000;
         if (name==="open_split_video_review" || name==="read_split_review_part")
           return callSavedMedia(send,name,args,browserOrigin!);
         if(delivery && browserOrigin && deliveredTools.has(name))
@@ -104,7 +117,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           return callSavedMedia(send,name,args,browserOrigin);
         }
         if (name === "upload_media") return uploadMedia(send,args,fetch,blobHosts);
-        if (name === "list_models") return await listModels(send,args);
+        if (name === "list_models") return await listModels(send,args,operationMs);
         if (name === "cancel_job" || name === "get_job_progress") {
           const r = await send(name === "cancel_job" ? "/_remote_mcp/cancel" : "/_remote_mcp/progress",{method:"POST",headers:{"X-Split-Remote-Tool":"1"},
             body:JSON.stringify({prompt_id:args.prompt_id}),signal:AbortSignal.timeout(30_000)});
@@ -130,7 +143,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         }
         if (name === "read_split_dashboard_jobs" || Object.hasOwn(production,name) || Object.hasOwn(adminTools,name)) {
           const r=await send("/_remote_mcp/operations",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
-            body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(55_000)});
+            body:JSON.stringify({name,arguments:args}),signal:AbortSignal.timeout(operationMs)});
           const bytes=await readAtMost(r,8*1024*1024);
           if(!bytes) return failure("Response too large; narrow the request.");
           let result=JSON.parse(new TextDecoder().decode(bytes));
@@ -153,7 +166,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         const dedicated = name === "generate_h3" || name === "generate_music" || name === "upscale_video";
         const { request_id: _, ...payload } = args;
         const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : name === "generate_music" ? "/_remote_mcp/music" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
-          method:"POST",signal:AbortSignal.timeout(50_000),
+          method:"POST",signal:AbortSignal.timeout(Math.min(50_000,operationMs)),
           headers: (submit || dedicated)
             ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
             : {"X-Split-Remote-Tool":"1"},
