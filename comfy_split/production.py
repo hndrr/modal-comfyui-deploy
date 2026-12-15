@@ -106,7 +106,8 @@ def inspect(file, name):
                 "-f",
                 demux,
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,duration,nb_frames",
+                "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,"
+                "start_time,duration,nb_frames:stream_tags=DURATION",
                 "-of",
                 "json",
                 f"/dev/fd/{fd}",
@@ -129,14 +130,23 @@ def inspect(file, name):
     if result["kind"] == "video":
         stream = next((s for s in result["streams"] if s["codec_type"] == "video"), None)
         if stream:
+            # Audio may outlast the picture. Matroska often stores only the track's end timestamp.
+            track_duration = stream.get("duration")
+            seconds = float(track_duration) if track_duration and track_duration != "N/A" else 0
+            if not seconds and demux == "matroska":
+                end = stream.get("tags", {}).get("DURATION", "")
+                if re.fullmatch(r"\d{2,6}:[0-5]\d:[0-5]\d(?:\.\d+)?", end):
+                    h, m, s = end.split(":")
+                    seconds = int(h) * 3600 + int(m) * 60 + float(s) - float(stream.get("start_time", 0))
+            if seconds > 0:
+                result["video_duration_seconds"] = seconds
+                result["video_frames_24"] = int(seconds * 24 + 1e-4)
             # Tela samples from frame zero through the last source frame at 24 fps.
-            seconds = stream.get("duration", duration)
-            if seconds and seconds != "N/A":
-                result["video_duration_seconds"] = float(seconds)
-                result["video_frames_24"] = int(float(seconds) * 24 + 1e-4)
             rate, count = stream.get("avg_frame_rate", ""), stream.get("nb_frames", "")
-            if count.isdigit() and re.fullmatch(r"[1-9]\d*/[1-9]\d*", rate):
-                result["video_frames_24"] = 1 + (int(count) - 1) * 24 // Fraction(rate)
+            if count.isdigit() and int(count) > 0 and re.fullmatch(r"[1-9]\d*/[1-9]\d*", rate):
+                fps = Fraction(rate)
+                result.setdefault("video_duration_seconds", float(int(count) / fps))
+                result["video_frames_24"] = 1 + (int(count) - 1) * 24 // fps
     return result
 
 

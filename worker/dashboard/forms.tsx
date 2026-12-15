@@ -261,6 +261,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [videoFrames,setVideoFrames]=useState("73"),[seed,setSeed]=useState("-1");
   const [clips,setClips]=useState<Clip[]>([]),[dub,setDub]=useState<string>();
   const [dubLength,setDubLength]=useState<number>();
+  const [probeAttempt,setProbeAttempt]=useState(0);
   const [probe,setProbe]=useState<{file:string;max:number;seconds:number;error?:string}>();
   useEffect(()=>{
     setProbe(undefined);
@@ -270,10 +271,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
       if(!active)return;
       const max=VIDEO_LENGTHS.filter(f=>f<=(info.video_frames_24??0)).at(-1)??0;
       setProbe({file:dub,max,seconds:info.video_duration_seconds??(info.video_frames_24??0)/FPS,
-        error:max?undefined:"音声を生成するには、24fps 換算で5フレーム以上の動画が必要です。"});
-    },()=>{if(active)setProbe({file:dub,max:0,seconds:0,error:"動画の長さを取得できません。素材を選び直してください。"})});
+        error:info.video_frames_24===undefined?"映像の長さを判定できません。別の動画を選んでください。":
+          max?undefined:"音声を生成するには、24fps 換算で5フレーム以上の動画が必要です。"});
+    },()=>{if(active)setProbe({file:dub,max:0,seconds:0,error:"動画の長さを取得できませんでした。"})});
     return ()=>{active=false};
-  },[api,dub]);
+  },[api,dub,probeAttempt]);
   const dubbing=dub!==undefined;
   const measured=probe?.file===dub?probe:undefined;
   const frames=mode==="image"?1:dubbing?dubLength??measured?.max??0:Number(videoFrames);
@@ -289,6 +291,9 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [first,setFirst]=useState(""),[last,setLast]=useState(""),[refs,setRefs]=useState<(Reference&{pin:string})[]>([{filename:"",pin:""}]);
   const [gpuLimit,setGpuLimit]=useState("100");
   const [windowFrames,setWindowFrames]=useState(""),[windowBlend,setWindowBlend]=useState("");
+  // Tela rounds the requested window to 5 + 17k frames, with a minimum of 39.
+  const windowLimit=5+17*Math.max(2,Math.round((Number(windowFrames)-5)/17));
+  const splitConflict=mode!=="image"&&!!windowFrames&&frames>windowLimit&&(guided||layerIds.length>0);
   const [until,setUntil]=useState("0");
   const [warmup,setWarmup]=useState("2"),[carry,setCarry]=useState("5");
   const [shiftVideo,setShiftVideo]=useState("6"),[shiftAudio,setShiftAudio]=useState("3");
@@ -393,6 +398,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   // Numeric controls live in a popover outside the form. Validate them again at submission.
   function validateSettings(){
     const inRange=(s:string,min:number,max:number,integer=false)=>s.trim()!==""&&Number(s)>=min&&Number(s)<=max&&(!integer||Number.isInteger(Number(s)));
+    if(splitConflict)return "Guidance と SLG を使うには、分割生成の区間長を延ばすか、指定を外してください。";
+    if([guidance.norm,guidance.norm_threshold,guidance.eta,guidance.momentum].some(v=>v!==undefined&&(!Number.isFinite(v)||Math.abs(v)>3.4e38)))
+      return "Guidance の各値は ±3.4e38 の範囲内で入力してください。";
+    if((guidance.norm??0)<0||(guidance.norm_threshold??0)<0)return "Norm の強さとノルムのしきい値は 0 以上にしてください。";
     if(guided&&!(Number(cfg)>1))return "Guidance を使うにはプロンプトの強さ（CFG）を 1 より大きくしてください。";
     if(layerIds.some(n=>!Number.isInteger(n)||n>49)||new Set(layerIds).size!==layerIds.length)
       return "SLG の層は 0〜49 の整数をカンマで区切り、重複しないように入力してください。";
@@ -486,10 +495,14 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
         if(v==="dub")setAudio("generate");
       }}/>
     {dubbing&&<>
-      <div className="c-attachments">{picker("音声を付ける動画",dub,v=>{setDub(v);setDubLength(undefined)},"video/*")}</div>
+      <div className="c-attachments">{picker("音声を付ける動画",dub,v=>{
+        if(v===dub&&measured?.error)setProbeAttempt(n=>n+1);
+        setDub(v);setDubLength(undefined);
+      },"video/*")}</div>
       {!!measured?.max&&<Choice label="生成する音声の長さ" value={String(frames)} onChange={v=>setDubLength(Number(v))}
         options={VIDEO_LENGTHS.filter(f=>f<=measured.max).map(f=>[String(f),secondsLabel(f)] as const)}/>}
       <small className="c-muted" role="status">{dubHint||measured?.error||(dub?"長さを確認しています…":"元の音声を、新しく生成した音声に差し替えます。")}</small>
+      {measured?.error&&<Button className="c-button" onPress={()=>setProbeAttempt(n=>n+1)}>動画の長さを再確認</Button>}
     </>}
     {clips.map((clip,i)=>{
       const update=(patch:Partial<Clip>)=>setClips(rows=>rows.map((c,j)=>j===i?{...c,...patch}:c));
@@ -533,7 +546,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
         <span className="c-check" aria-hidden/>TCFG を使う</Checkbox>
     </div>
     {guided&&Number(cfg)<=1&&<small className="c-muted">プロンプトの強さ（CFG）を 1 より大きくしてください。</small>}
-    {mode!=="image"&&(guided||layerIds.length>0)&&<small className="c-muted">Guidance と SLG は複数の区間に分割した動画には使えません。</small>}
+    {splitConflict&&<small className="c-error">Guidance と SLG は複数の区間に分割した動画には使えません。</small>}
     <Field label="SLG でスキップする層" placeholder="例 7,8,9" hint="0〜49 をカンマで区切って指定。空欄でオフ" maxLength={180} value={blocks} onChange={setBlocks}/>
     {layerIds.length>0&&<div className="c-grid">
       {(["scale","start","end","rescale"] as const).map((k,i)=>

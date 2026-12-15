@@ -986,7 +986,9 @@ def verify_clip(path: Path, frames: int) -> None:
             info = inspect(file, path.name)
     except web.HTTPBadRequest:
         raise ValueError("Cannot inspect the input video") from None
-    if info.get("video_frames_24", 0) < frames:
+    if "video_frames_24" not in info:
+        raise ValueError(f"Cannot determine video length for {path.name}")
+    if info["video_frames_24"] < frames:
         raise ValueError(f"{path.name} needs at least {frames} frames at 24 fps")
 
 

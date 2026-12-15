@@ -195,6 +195,23 @@ class RemoteOperations(unittest.IsolatedAsyncioTestCase):
                     discarded = await self.run_op("discard_environment", candidate="copy", request_id="discard")
                     self.assertEqual(discarded["status"], "completed")
 
+    async def test_video_length_ignores_longer_audio_and_unknown_track_duration(self):
+        (self.dirs["input"] / "clip.webm").touch()
+        video = {"codec_type": "video", "start_time": "0.007", "avg_frame_rate": "24/1"}
+        metadata = {"format": {"duration": "4.008"}, "streams": [video, {"codec_type": "audio"}]}
+        with patch.object(media.subprocess, "run") as probe:
+            probe.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(metadata))
+            info = await media.handle(self.c, "inspect_media", {"filename": "clip.webm"})
+            self.assertEqual(info["duration_seconds"], 4.008)
+            self.assertNotIn("video_duration_seconds", info)
+            self.assertNotIn("video_frames_24", info)
+
+            video["tags"] = {"DURATION": "00:00:01.007000000"}
+            probe.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(metadata))
+            info = await media.handle(self.c, "inspect_media", {"filename": "clip.webm"})
+            self.assertAlmostEqual(info["video_duration_seconds"], 1)
+            self.assertEqual(info["video_frames_24"], 24)
+
     async def test_probe_timeout_and_missing_executable_have_distinct_errors(self):
         (self.dirs["input"] / "test.wav").write_bytes(b"RIFFxxxxWAVE")
         for error, expected in ((subprocess.TimeoutExpired("ffprobe", 15), web.HTTPBadRequest),
