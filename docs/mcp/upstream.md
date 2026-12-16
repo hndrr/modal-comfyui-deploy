@@ -1,6 +1,6 @@
 # 上流と split のツール対応表
 
-artokun/comfyui-mcp 0.52.209 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
+artokun/comfyui-mcp 0.52.214 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
 
 「上流を使用」は split の CPU で元の npm パッケージを呼びます。「split で代替」は右欄に記載した範囲の機能を提供します。「未提供」はこの HTTPS 接続では呼べません。クライアントは HTTPS 接続に統一しています。CPU 内で呼ぶ上流パッケージは残します。
 
@@ -31,6 +31,7 @@ artokun/comfyui-mcp 0.52.209 の全ツール（41件）とそのアクション�
 | `get_history` | `stats`、`suggest` | 未提供 | 上流の一時的なプロセス内の生成履歴 DB は split の永続ジョブ台帳とは異なる。 |
 | `get_image` | `get` | split で代替 | 配信用 CPU が共有 output の画像と認証付きリンクを返す。8 MiBまでは画像ビューアにも表示。ComfyUI は起動しない。 |
 | `get_image` | `list_outputs`、`list_assets`、`asset_metadata` | split で代替 | list_outputs は prompt_id 単位、list_inputs は入力置き場、inspect_media は寸法・音声など。上流の asset ID は使わない。 |
+| `get_image` | `list_trash`、`trash_outputs`、`restore_outputs` | 未提供 | 上流パネルの Media Manager が必要。Split の get_image は画像の取得専用。 |
 | `get_image` | `view`、`convert`、`analyze_color` | 未提供 | 任意パスの閲覧・形式変換・色解析は公開していない。取得は get_image。 |
 | `get_system_stats` | `stats`、`health` | split で代替 | get_split_status は実際の GPU 台数と処理状態を返す。ハードウェア全項目を返すものではない。 |
 | `get_system_stats` | `logs` | 未提供 | CPU/GPU の運用ログは Modal 側。ジョブの失敗は get_history(diagnose)。 |

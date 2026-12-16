@@ -55,6 +55,7 @@
   "get_image": [
     {"actions":["get"],"mode":"split","note":"配信用 CPU が共有 output の画像と認証付きリンクを返す。8 MiBまでは画像ビューアにも表示。ComfyUI は起動しない。"},
     {"actions":["list_outputs","list_assets","asset_metadata"],"mode":"split","note":"list_outputs は prompt_id 単位、list_inputs は入力置き場、inspect_media は寸法・音声など。上流の asset ID は使わない。"},
+    {"actions":["list_trash","trash_outputs","restore_outputs"],"mode":"deferred","note":"上流パネルの Media Manager が必要。Split の get_image は画像の取得専用。"},
     {"actions":["view","convert","analyze_color"],"mode":"deferred","note":"任意パスの閲覧・形式変換・色解析は公開していない。取得は get_image。"}
   ],
   "get_system_stats": [
