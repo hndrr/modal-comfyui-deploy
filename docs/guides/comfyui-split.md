@@ -62,6 +62,16 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 4. MCP のツール一覧を更新して `generate_sdcpp` を確認します。独立した Split Studio はその README の配信手順で最後に更新します。実機確認では、まず各モデルで小さな画像を1枚ずつ生成し、次に[参照画像を使う各モード](split-studio.md#画像生成と編集)で入力順、PNG の寸法、履歴の再利用を確認します。GPU の使用量、所要時間、料金は実環境で確認してください。
 
+##### 専用ワーカーに対応していない版に戻す場合
+
+旧版のゲートウェイは、保存された `sdcpp` ジョブを通常の ComfyUI に送る可能性があります。次の順序で切り戻してください。
+
+1. 先に Worker を旧版に戻し、MCP の `generate_sdcpp` と Studio の `POST /studio/api/v1/jobs/sdcpp` の新規受付を止めます。Split 本体は対応版のままにします。
+2. MCP の `queue` と `get_job_progress` で、GPU の割り当て待ちを含む対象ジョブを確認します。完了を待つか `cancel_job` で中止し、全件が `completed`、`cancelled`、`failed` のいずれかになるまで待ちます。`unknown` が残る場合は[結果不明ジョブの復旧手順](split-internals.md#結果不明unknownジョブの復旧と運用上の注意)に従います。
+3. 専用 GPU の停止を確認してから Split 本体を戻します。新旧ゲートウェイを同じ状態 Volume に同時接続しないでください。
+
+専用 GPU も入力・出力・ジョブ記録の Volume を共有します。いずれかのプールの稼働状況を取得できない間は、常時起動モードへの移行、GPU での環境検証、[共有ストレージの自動清掃](split-internals.md#自動清掃クリーンアップルール)を保留します。管理 API の応答と両 GPU 関数のデプロイ状態を確認してください。ゲートウェイは自動で再照会します。
+
 #### MiniMax-H3 を MCP から使う構成の更新
 
 Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 ワーカーを構築します。使用したタグはデプロイログの `Split Tela release` に表示されます。過去の安定版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
