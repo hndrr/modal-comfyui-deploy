@@ -1,12 +1,18 @@
 """Shared admission and execution helpers for standalone inference workers."""
+import asyncio
+from contextlib import suppress
 import json
 import os
 import queue
+import shutil
+import signal
+import tempfile
 import time
 from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 
-from comfy_split.storage import VOLUME_NAMES
+from comfy_split import storage
+from comfy_split.state import write_json
 
 
 def validate_relpath(raw, label: str, *, exts: Collection[str] | None = None) -> str:
@@ -36,7 +42,7 @@ def modal_resources(keys=("models", "input", "output", "data")):
     import modal
 
     app_name = os.environ["SPLIT_APP"]
-    names = json.loads(os.environ.get("SPLIT_VOLUMES", "")) if os.environ.get("SPLIT_VOLUMES") else VOLUME_NAMES
+    names = json.loads(os.environ.get("SPLIT_VOLUMES", "")) if os.environ.get("SPLIT_VOLUMES") else storage.VOLUME_NAMES
     vols = {key: modal.Volume.from_name(names[key]) for key in keys}
     events = modal.Queue.from_name(app_name + "-events")
     commands = modal.Queue.from_name(app_name + "-commands")
@@ -62,7 +68,7 @@ async def wait_for_allocation(spec, events, commands):
 
 def job_workflow_payload(job):
     """Saved job records retain the public prompt, not private worker arguments."""
-    from comfy_split import flashvsr, music, tela
+    from comfy_split import flashvsr, music, sdcpp, tela
 
     graph = job.get("body", {}).get("prompt")
     if not isinstance(graph, dict) or len(graph) != 1:
@@ -77,6 +83,9 @@ def job_workflow_payload(job):
                     if model == "seedvr2" else "同じ動画は upscale_video から再実行できます。")
             return {"backend": model, "tool": "upscale_video", "arguments": {**arguments, "model": model},
                     "workflow": None, "note": note}
+    if job.get("backend") == "sdcpp" and node.get("class_type") == sdcpp.NODE:
+        return {"backend": "sdcpp", "tool": "generate_sdcpp", "arguments": {**arguments, "gpu": job["gpu"]},
+                "workflow": None, "note": "Edit the arguments and resubmit with generate_sdcpp."}
     if node.get("class_type") == music.NODE:
         return {"backend": "music", "tool": "generate_music", "arguments": {**arguments, "gpu": job.get("gpu", "L4")},
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_music."}
@@ -86,3 +95,74 @@ def job_workflow_payload(job):
         return {"backend": "tela", "tool": "generate_h3", "arguments": arguments, "workflow": None,
                 "note": "Generated via generate_h3 (tela); edit arguments and resubmit with generate_h3, not enqueue_workflow."}
     return None
+
+
+async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output):
+    """Run a single-output CLI with Split cancellation, replay and durable publication."""
+    events, commands, volumes = modal_resources(("models", "output", "data")) if backend == "music" else modal_resources()
+    job_id = spec["id"]
+    if decision := await wait_for_allocation(spec, events, commands):
+        return decision
+    started = time.monotonic()
+    await asyncio.gather(*(vol.reload.aio() for vol in volumes.values()))
+    result_path = storage.JOBS / f"{job_id}.json"
+    marker = storage.JOBS / f"{job_id}.started.json"
+    journal = storage.STATE / "controller.json"
+    if journal.exists() and (retired := json.loads(journal.read_text()).get("retired_jobs", {}).get(job_id)):
+        return {"status": retired["status"], "history_expired": True}
+    if result_path.exists():
+        return json.loads(result_path.read_text())
+    if marker.exists():
+        return {"status": "unknown", "error": f"{backend} generation already started without a completion record."}
+    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": backend, "device": gpu})
+    await volumes["data"].commit.aio()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / filename
+            await events.put.aio({"type": "event", "event": {"type": "executing",
+                                 "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
+            with (Path(tmp) / "render.log").open("w+b") as log:
+                timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
+                proc = await asyncio.create_subprocess_exec(
+                    *command(spec[backend], Path(storage.MOUNTS["models"]), output),
+                    stdout=log, stderr=log, start_new_session=True)
+                timeout = asyncio.timeout(timeout_seconds)
+                cancelled = False
+                try:
+                    async with timeout:
+                        while proc.returncode is None:
+                            messages = await commands.get_many.aio(20, block=False, partition=job_id)
+                            if any(msg.get("type") == "interrupt" for msg in messages):
+                                cancelled = True
+                                break
+                            await asyncio.sleep(0.5)
+                except TimeoutError:
+                    if timeout.expired():
+                        raise TimeoutError(f"{backend} generation timed out after {timeout_seconds}s") from None
+                    raise
+                finally:
+                    if proc.returncode is None:
+                        with suppress(ProcessLookupError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                    await proc.wait()
+                if cancelled:
+                    result = {"status": "cancelled"}
+                elif proc.returncode:
+                    log.seek(max(0, log.tell() - 1500))
+                    raise RuntimeError(log.read().decode(errors="replace"))
+                else:
+                    kind, mime, metadata = await asyncio.to_thread(inspect_output, output, spec[backend])
+                    target = storage.published_path(storage.output_tag(job_id), Path(output.name))
+                    destination = storage.OUTPUT / target
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    await asyncio.to_thread(shutil.copyfile, output, destination)
+                    await volumes["output"].commit.aio()
+                    entry = {"type": "output", "format": mime, "filename": target.name, "subfolder": target.parent.as_posix()}
+                    result = {"status": "completed", "history": {**metadata, "outputs": {"1": {kind: [entry]}},
+                              "status": {"status_str": "success", "completed": True, "messages": []}}}
+    except Exception as error:
+        result = {"status": "failed", "error": str(error)[-1500:] or type(error).__name__}
+    result.update(seconds=round(time.monotonic() - started, 3), finished_at=time.time())
+    write_json(result_path, result)
+    await volumes["data"].commit.aio()
+    return result

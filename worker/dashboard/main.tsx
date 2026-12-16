@@ -5,6 +5,7 @@ import {call,connect,getLaunch,openLink,payload,startingComfy,subscribe,type Sec
 import {Jobs,type JobsData,type Job} from "./jobs";
 import {Assets,isDirectMedia,upload} from "./assets";
 import {MusicForm} from "./music-form";
+import {SdcppForm} from "./sdcpp-form";
 import {H3Form,UpscaleForm,type FormApi,type ModelPage,type InputPage} from "./forms";
 import {Workflows} from "./workflows";
 import {Admin} from "./admin";
@@ -17,7 +18,7 @@ function entry(args:Args):Section{
   if(tool==="open_split_dashboard")return Object.hasOwn(labels,String(args.section))?args.section as Section:"jobs";
   if(isDirectMedia(tool)||["inspect_media","reuse_output","list_inputs","list_outputs","upload_media"].includes(tool))return "assets";
   if(["get_workflow","save_workflow","get_job_workflow","create_workflow","visualize_workflow","calculate"].includes(tool))return "workflows";
-  if(["enqueue_workflow","generate_h3","generate_music","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
+  if(["enqueue_workflow","generate_h3","generate_sdcpp","generate_music","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
   return "admin";
 }
 const formApi:FormApi={
@@ -109,7 +110,7 @@ function Workspace(){
       {section==="jobs"&&<>{showJobs&&<Jobs data={items} receivedAt={receivedAt} initialId={jobId} call={call} refresh={()=>refresh(n=>n+1)} onOutputs={id=>{choose(id);out(id);navigate("assets")}} onEdit={id=>{choose(id);edit(id);requestEdit(n=>n+1);navigate("workflows")}}/>}
         <div className="toolbar"><button onClick={()=>openHistory(!showHistory)}>{showHistory?"履歴を閉じる":"過去のジョブ"}</button>{progressStatus!=="idle"&&<span className="muted" role="status">{progressStatus==="starting"?"CPU起動中…":"進捗を取得中…"}</span>}</div>{err&&<p className="msg" data-tone="error" role="alert">{err}</p>}</>}
       {(section==="generate"||visited.includes("generate"))&&<div hidden={section!=="generate"}>
-        <H3Form api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><MusicForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><UpscaleForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/></div>}
+        <H3Form api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><SdcppForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><MusicForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/><UpscaleForm api={formApi} onSubmitted={id=>{choose(id);navigate("jobs")}}/></div>}
       {section==="assets"&&<Assets key={assetJob??"launch"} promptId={assetJob??initialId} tool={assetJob?"list_outputs":first==="assets"?tool:""} args={assetJob?{}:launch.args} initial={first==="assets"&&!assetJob?launch.result:undefined} onJob={id=>{choose(id);navigate("jobs")}}/>}
       {(section==="workflows"||visited.includes("workflows"))&&<div hidden={section!=="workflows"}><Workflows request={editRequest} promptId={editJob??(!launch.result.isError&&(tool==="get_job_workflow"||tool==="open_split_dashboard"&&first==="workflows")?initialId:undefined)} filename={!editJob&&!launch.result.isError&&typeof launch.args.filename==="string"&&tool==="get_workflow"?launch.args.filename:undefined}
         initial={!launch.result.isError&&first==="workflows"&&!editJob&&(tool==="get_workflow"&&["list","get"].includes(String(launch.args.action))||tool==="get_job_workflow"||tool==="create_workflow"&&["create","modify"].includes(String(launch.args.action)))?initial:undefined} onJob={id=>{choose(id);navigate("jobs")}}/></div>}

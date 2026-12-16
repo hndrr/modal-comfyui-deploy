@@ -74,7 +74,7 @@ class Journal:
             if str(uuid.UUID(key)) != key:
                 raise ValueError("Invalid saved job ID")
             value = {k: job[k] for k in ("id", "number", "status", "created_at", "finished_at",
-                "seconds", "error", "cancel_requested", "live_progress", "gpu", "gpu_reason") if k in job}
+                "seconds", "error", "cancel_requested", "live_progress", "gpu", "gpu_reason", "backend") if k in job}
             value["body"] = {"prompt": job.get("body", {}).get("prompt", {})}
             history = job.get("history")
             value["history"] = {k: history[k] for k in ("outputs", "status") if k in history} if history else None

@@ -23,6 +23,10 @@ import {threeInputs, threeOutput, threePartInputs} from "./three-media.ts";
 import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts";
 import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
+const dedicatedRoutes = new Map([
+  ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
+  ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
+]);
 const graph = z.record(z.string(), z.unknown());
 const viewerTools = new Set(["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"]);
 const relative = z.string().max(512).refine(s => !s.includes("\\") && !s.startsWith("/") &&
@@ -163,9 +167,9 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
             : await getMedia("video", send, browserOrigin, videoSchema.parse(args));
         }
         const submit = name === "enqueue_workflow";
-        const dedicated = name === "generate_h3" || name === "generate_music" || name === "upscale_video";
+        const dedicated = dedicatedRoutes.get(name);
         const { request_id: _, ...payload } = args;
-        const r = await send(submit ? "/_remote_mcp/submit" : dedicated ? (name === "generate_h3" ? "/_remote_mcp/h3" : name === "generate_music" ? "/_remote_mcp/music" : "/_remote_mcp/upscale_video") : "/_remote_mcp/call",{
+        const r = await send(submit ? "/_remote_mcp/submit" : dedicated ?? "/_remote_mcp/call",{
           method:"POST",signal:AbortSignal.timeout(Math.min(50_000,operationMs)),
           headers: (submit || dedicated)
             ? {"X-Split-Remote-Tool":"1","Content-Type":"application/json","Idempotency-Key":"remote-mcp:"+args.request_id}
@@ -208,7 +212,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     const waiting=failure("Split CPU is starting. Retry after 2 seconds; keep the same request_id. No tool was executed.");
     return name==="read_audio_part" || name==="read_video_part" || name==="read_split_review_part" ? {...waiting,_meta:{"split/starting":true}} : waiting;
   } catch {
-    return failure((name==="enqueue_workflow" || name==="generate_h3" || name==="generate_music" || name==="upscale_video") ?
+    return failure((name==="enqueue_workflow" || dedicatedRoutes.has(name)) ?
       "No receipt available. Retry only with the SAME request_id and unchanged parameters." : "Split CPU request failed; retry the read.");
   }
 }
@@ -315,6 +319,19 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),workflow:graph,
       gpu:z.enum(["auto","auto-speed","CPU","L4","L40S","RTX-PRO-6000"]).optional().describe("CPU-supported API/media-I/O-only workflows use CPU ahead of auto (default, cost priority) or a manual GPU choice. With auto-speed and no external-provider approval wait, API/media-I/O-only workflows reuse an already-running GPU even if CPU-supported; otherwise they use CPU if supported, or L4 for recognized API/media-I/O-only workflows. Approval-waiting jobs pin this graph-based CPU/L4 choice without checking warm GPUs. Local inference uses RTX-PRO-6000 for auto-speed. Other workflows retain the existing GPU selection; L4/L40S/RTX-PRO-6000 sets a manual GPU choice. Use CPU only when the user explicitly asks to try CPU: it bypasses CPU eligibility, never MCP node restrictions or external-provider approval. CPU failures are not retried on GPU and do not register nodes as CPU-supported. Preserve the same choice on retries.")}},a=>call("enqueue_workflow",a,browserOrigin));
+  const dimension=z.number().int().min(256).max(2048).multipleOf(16).optional();
+  server.registerTool("generate_sdcpp",{_meta:dashboard("generate_sdcpp"),
+    description:"Generate one PNG with stable-diffusion.cpp. Both models support txt2img (default, no refs). Krea 2 Turbo supports style_reference (1-2 images) and identity_edit (subject alone or scene then subject). Krea adapters and prompt markers are automatic. FLUX.3 Image Klein supports edit (1-10 images). Use upload_media or reuse_output for refs. Provide both dimensions or neither (default 1024 square, edit follows first image). Returns prompt_id for get_job_progress, get_image and cancel_job. Preserve request_id and arguments when retrying.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),model:z.enum(["krea2_turbo","flux3_klein"]),
+      mode:z.enum(["txt2img","style_reference","identity_edit","edit"]).optional(),
+      prompt:z.string().min(1).max(4096),refs:z.array(relative).max(10).optional(),width:dimension,height:dimension,
+      steps:z.number().int().min(1).max(100).optional().describe("Defaults to 8 for Krea and 16 for FLUX."),
+      seed:z.number().int().min(-1).max(4294967295).optional(),
+      loras:z.array(z.object({name:relative,strength:z.number().min(-4).max(4).optional()}).strict()).max(4).optional()
+        .describe("Additional compatible .safetensors files from list_models category loras. Default strength 1."),
+      gpu:z.enum(["L40S","RTX-PRO-6000"]).optional().describe("Defaults to L40S.")}
+  }, a=>call("generate_sdcpp",a,browserOrigin));
   server.registerTool("generate_music",{_meta:dashboard("generate_music"),
     description:"Generate one WAV with audio.cpp. For ACE Music, supply lyrics for vocals. Omitting lyrics always produces an instrumental. ACE-Step accepts optional lyrics. YuE2 requires lyrics and uses prompt for style and duration as a ceiling. Stable Audio uses an English instrumental prompt. Only ACE-Step accepts bpm, keyscale and timesignature. Returns prompt_id for get_job_progress, get_audio and cancel_job. Reuse the same request_id on retry.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},

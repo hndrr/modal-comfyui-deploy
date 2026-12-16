@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "repo_id": "Comfy-Org/Krea-2",
+      "revision": "588feaf955b08b9ac4723eeb751752ab045dba71",
+      "filename": "diffusion_models/krea2_turbo_int8_convrot.safetensors",
+      "destination_subdir": "diffusion_models",
+      "expected_sha256": "8e4eeda70dd5037ab1ba2bef6b417f9f901e26093117cf397f741fc1fdaaf3f1"
+    },
+    {
+      "repo_id": "Comfy-Org/Krea-2",
+      "revision": "588feaf955b08b9ac4723eeb751752ab045dba71",
+      "filename": "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+      "destination_subdir": "text_encoders",
+      "expected_sha256": "32de113cbf8282b02cbff0794b637b9d6676da09314a1db5a30bcea9bf4ee01c"
+    },
+    {
+      "repo_id": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "revision": "d6258323e18f14c60d37899da97ca555f3118259",
+      "filename": "split_files/vae/wan_2.1_vae.safetensors",
+      "destination_subdir": "vae",
+      "expected_sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+    },
+    {
+      "repo_id": "ostris/krea2_turbo_style_reference",
+      "revision": "269e1e4266b89bbabdc64a4f8cebfa0b7254078a",
+      "filename": "krea2_style_reference.safetensors",
+      "destination_subdir": "loras",
+      "expected_sha256": "f50df5a9e62e4be8aa926a63dd5bb1a64770c4004f763c1208007ae13daa82b8"
+    },
+    {
+      "repo_id": "conradlocke/krea2-identity-edit",
+      "revision": "f33b26291c640e8ec50b0da420bfee3c9a660daa",
+      "filename": "krea2_identity_edit_v1_1.safetensors",
+      "destination_subdir": "loras",
+      "expected_sha256": "89fe1ebdc6e9d0399d161103f7696adfd71ce613696aeac5962aa7f20e163ff6"
+    },
+    {
+      "repo_id": "black-forest-labs/flux-3-image-klein-comfy",
+      "revision": "09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51",
+      "filename": "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+      "destination_subdir": "diffusion_models",
+      "expected_sha256": "847d8933548afd93df4af2cac2498e70891bf28d9dae06d695f536992e168fe2"
+    },
+    {
+      "repo_id": "black-forest-labs/flux-3-image-klein-comfy",
+      "revision": "09192d1abae1e57e1a2fcbc5b701cd1d9e2abd51",
+      "filename": "vae/flux2-vae.safetensors",
+      "destination_subdir": "vae",
+      "expected_sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+    }
+  ]
+}

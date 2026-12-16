@@ -4,7 +4,7 @@
 
 ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと、制作画面専用の内部ツールをまとめています。接続方法と依頼例は[利用ガイド](usage.md)、通信先と起動の分岐は[経路図](../design/split-mcp-routing.md)、artokun 版の全機能との比較は[上流との対応表](upstream.md)を参照してください。
 
-`open_split_dashboard` は制作画面を開きます。任意の `section` は `jobs`（既定）、`generate`（H3 の生成とアップスケールのフォーム）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
+`open_split_dashboard` は制作画面を開きます。任意の `section` は `jobs`（既定）、`generate`（H3、画像生成・編集、音楽、動画拡大のフォーム）、`workflows`、`assets`、`admin` のいずれかです。個別ジョブは `prompt_id` で指定します。起動ツールと画面リソースの読み取りにはWorkerだけを使い、画面上でのデータ取得は各ツールの経路を使います。
 
 履歴照会、検索、生成、管理操作の結果はチャットに返ります。画面で確認したいときは「制作画面を開いて」と依頼してください。画像・音声・動画・3Dのビューアと動画の赤入れは個別に開けます。
 
@@ -38,7 +38,7 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 | `save_workflow` | `filename`、`workflow` | 新しい名前でライブラリに保存。可能なら画面で編集できる形式に変換 | ComfyUI CPU → artokun。既存名は上書きしない |
 | `visualize_workflow` | `action: render / render_hierarchical / mermaid / to_dsl / from_dsl`。`workflow`、`mermaid`、`dsl` | グラフの Mermaid 図・DSL、またはその解析結果 | ComfyUI CPU → artokun。保存・生成しない |
 | `calculate` | `spec`、任意で `variables`、`seed` | 解像度などの数式・複数式の計算結果 | 現在は ComfyUI CPU → artokun。Worker 内の計算ではない |
-| `get_job_workflow` | `prompt_id` | ComfyUI ジョブは投入した API 形式の `workflow`、H3 ジョブは `backend: "tela"` と `generate_h3` の再実行用 `arguments` を返す | 配信用 CPU。認証用の `extra_data` は返さない |
+| `get_job_workflow` | `prompt_id` | ComfyUI ジョブは投入した API 形式の `workflow`、専用ジョブは `backend`、`tool` と再実行用 `arguments` を返す | 配信用 CPU。認証用の `extra_data` は返さない |
 
 ### get_workflow の使い分け
 
@@ -82,12 +82,13 @@ CLI の転送は、`upload_id + filename` で開始・再開位置を確認し�
 
 GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` も従来どおり画像・音声・動画だけを対象にします。
 
-## 生成する・状況を見る・止める（8ツール）
+## 生成する・状況を見る・止める（11ツール）
 
 | ツール | 主な引数・アクション | できること・返るもの | 実行先・保存への影響 |
 | --- | --- | --- | --- |
 | `enqueue_workflow` | `request_id`、API形式の `workflow`、任意の `gpu`（`auto`＝料金優先、`auto-speed`＝速度優先、または `L4`・`L40S`・`RTX-PRO-6000`、明示試行用の `CPU`） | 選択結果の `gpu` と優先設定を含む理由の `gpu_reason` を返す。`prompt_id`、または外部送信の `approval_required` と本人用確認リンク | ComfyUI CPUで受付。対応済みAPI・軽い入出力だけならCPU、それ以外はGPUを起動。明示的な `CPU` 指定ならCPU対応未登録でもCPUで試行する。CPU指定でもMCPの拒否・承認条件は維持。外部送信は対応版の承認機能を適用して利用する |
 | `upscale_video` | `request_id`、入力動画の `filename` または完成ジョブの `source_prompt_id` と任意の `output_index`、`model`（`flashvsr` が既定、または `relayvsr`）、`scale`（既定は2、RelayVSR は4も可） | FlashVSR+ Turbo または RelayVSR で幅と高さを指定倍率にし、元の音声を含む MP4 を生成。H3 出力は直接指定でき、手元の動画は `upload_media` で準備する | どちらも L40S で実行。進捗・取消・出力取得は共通 |
+| `generate_sdcpp` | `request_id`、`model`（`krea2_turbo` / `flux3_klein`）、`prompt`。任意で `mode`、`refs`、`loras`、`width` と `height`、`seed`、`steps`、`gpu` | [文章からの画像生成・画風参照・人物編集・画像合成](../guides/split-studio.md#画像生成と編集)。`prompt_id` を返し、完了後は `get_image` で PNG を取得 | CPU で必要ファイルを確認し、stable-diffusion.cpp 専用の L40S（既定）または RTX PRO 6000 で実行 |
 | `generate_music` | `request_id`、曲調の `prompt`。任意で `model`（`ace_music` / `ace_step` / `yue2` / `stable_audio`）、`duration`（1〜360秒）、`seed`、`gpu`（L4 / L40S）。ACE 系は `lyrics` と `language`、ACE-Step はさらに `bpm`・`keyscale`・`timesignature`。YuE2 は `lyrics` 必須 | [ACE Music](https://acemusic.ai) が既定。1曲の生成を受け付け、`prompt_id` を返す。進捗・中止・WAV 取得は共通ツールを使用 | CPU で [必要ファイル](../guides/split-studio.md#作曲に使うモデル) を確認し、audio.cpp 専用 GPU で実行 |
 | `generate_h3` | `request_id`、`mode`（`fl2va` / `ref2va` / `image`）、`prompt`。任意で `preset`（`fl2va_turbo8` / `ref2va_pika6` / `image_pdd6` / `viggle_remake_swap` / `viggle_remake_edit`）、`checkpoint`、`loras`、`first_frame` / `last_frame` / `refs`、`pins`、`keyframe_until`、マスク編集用の `canvas`・`mask`・`denoise`・`diff_diffusion`・`facefix`、参照素材 `refmods`、`controlnet`・`dials`・`spark_reblock_reuse`・`latent_upscaler`、サイズ・`frames`・`spark`・`quant`・`gpu`（`auto` / `RTX-PRO-6000` / `L40S`）など | ComfyUI を経由せず H3 専用エンジン（`tela`）で生成を受付し、`prompt_id`・`gpu`・`gpu_reason`・`backend: "tela"` を返す。進捗・キャンセル・出力取得は共通ツールを使用 | ComfyUI CPUで受付 → 外向き通信遮断の H3 専用 GPU ワーカーで実行 → 出力と完了記録を通常と同じ Volume に保存 |
 | `queue` | `action: list / status`。個別確認は `prompt_id` | ジョブ一覧、または指定したジョブの現在の状態 | ComfyUI CPU。新規ジョブを作らない |

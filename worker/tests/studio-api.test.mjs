@@ -12,7 +12,7 @@ const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECR
 
 // The Worker caches the team's JWKS per isolate, so both tests share one key.
 const {privateKey, publicKey} = await generateKeyPair("RS256");
-const TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
+const SD = "12345678-2222-4333-8444-555555555555", TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
 
 async function setup(t, bindings={}) {
@@ -29,8 +29,9 @@ async function setup(t, bindings={}) {
     }
     if (path === "/v1/split/media/"+COMFY+"/content")
       return new Response("mp4",{status:206,headers:{"Content-Type":"video/mp4","Content-Range":"bytes 0-2/10","Set-Cookie":"leak=1"}});
-    if (["/models/refmods","/models/model_patches","/models/latent_upscale_models","/models/controlnet","/models/dials"].includes(path)) return Response.json(["example.safetensors"]);
+    if (["/models/loras","/models/refmods","/models/model_patches","/models/latent_upscale_models","/models/controlnet","/models/dials"].includes(path)) return Response.json(["example.safetensors"]);
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
+    if (path === "/_remote_mcp/sdcpp") return Response.json({prompt_id:SD, number:1, gpu:"L40S", backend:"sdcpp"});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
     if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
@@ -45,6 +46,7 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
       if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
+      if (name === "get_job_workflow" && args.prompt_id===SD) return Response.json({tool:"generate_sdcpp",workflow:null});
       if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
       if (name === "list_outputs") return args.prompt_id === COMFY
         ? Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503})
@@ -136,18 +138,34 @@ test("Studio inspects only the selected input video and passes H3 audio settings
 test("Studio lists only the model folders used by the owner's form", async t => {
   const {sign,hits,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
-  for(const path of ["models/refmods?offset=bad","models/loras"]){
+  for(const path of ["models/refmods?offset=bad","models/vae"]){
     assert.ok((await call("/studio/api/v1/"+path,owner)).status>=400);
   }
   assert.equal(hits.length,0);
-  for(const category of ["refmods","model_patches","controlnet","dials","latent_upscale_models"]){
+  for(const category of ["loras","refmods","model_patches","controlnet","dials","latent_upscale_models"]){
     const res=await call("/studio/api/v1/models/"+category+"?offset=0",owner);
     assert.equal(res.status,200);
     assert.deepEqual((await res.json()).models,["example.safetensors"]);
   }
 });
 
-test("Studio cancels only Tela/VSR jobs and rejects unusable request_ids before Modal", async t => {
+test("Studio forwards image requests once and can cancel them",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const args={model:"krea2_turbo",mode:"identity_edit",refs:["person.png"],prompt:"studio portrait"};
+  const init={method:"POST",body:JSON.stringify({...args,request_id:"face-1"})};
+  const path="/studio/api/v1/jobs/";
+  assert.equal((await call(path+"sdcpp",owner,init)).status,403);
+  const headers={Origin:"https://"+host};
+  const r=await call(path+"sdcpp",owner,{...init,headers});
+  assert.equal((await r.json()).prompt_id,SD);
+  assert.equal(hits.at(-1).url,origin+"/_remote_mcp/sdcpp");
+  assert.equal(hits.at(-1).headers.get("Idempotency-Key"),"remote-mcp:face-1");
+  assert.deepEqual(await hits.at(-1).json(),args);
+  assert.equal((await call(path+SD+"/cancel",owner,{method:"POST",headers})).status,200);
+});
+
+test("Studio cancels only dedicated jobs and rejects unusable request_ids before Modal", async t => {
   const {sign, hits, call} = await setup(t);
   const service = await sign({sub:"", common_name:"studio.access"});
   for (const request_id of ["", "a b", "x".repeat(97), 7]) {

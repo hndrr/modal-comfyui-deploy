@@ -84,6 +84,7 @@ class StartupGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await (await self.client.get("/split/startup?comfy=1")).json())["ready"])
         self.assertEqual((await self.client.get("/object_info")).status, 503)
         self.assertEqual((await self.client.post("/_remote_mcp/music")).status, 200)
+        self.assertEqual((await self.client.post("/_remote_mcp/sdcpp")).status, 200)
         clock = self.enterContext(patch("comfy_split.startup.time"))
         clock.monotonic.return_value = self.gate.comfy_started + 60
         with self.assertLogs("comfy_split.startup", level="ERROR"):

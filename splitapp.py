@@ -11,7 +11,7 @@ import uuid
 
 import modal
 
-from comfy_split import flashvsr, gpu, music, node_packs, relayvsr, tela
+from comfy_split import flashvsr, gpu, music, node_packs, relayvsr, sdcpp, tela
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -356,6 +356,10 @@ music_options = {**tela_worker_options, "image": music.image().env(upscale_env),
                  "volumes": {MOUNTS[key]: volumes[key] for key in ("models", "output", "data")}}
 music_worker_l4 = app.function(gpu="L4", **music_options)(music.music_worker_l4)
 music_worker_l40s = app.function(gpu="L40S", **music_options)(music.music_worker_l40s)
+
+sdcpp_options = {**tela_worker_options, "image": sdcpp.image().env(upscale_env)}
+sdcpp_worker_l40s = app.function(gpu="L40S", **sdcpp_options)(sdcpp.sdcpp_worker_l40s)
+sdcpp_worker_rtx = app.function(gpu="RTX-PRO-6000", **sdcpp_options)(sdcpp.sdcpp_worker_rtx)
 
 upscale_options = {**tela_worker_options,
                    "volumes": {MOUNTS[key]: volumes[key] for key in ("input", "output", "data")}}

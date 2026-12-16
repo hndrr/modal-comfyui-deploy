@@ -9,7 +9,7 @@ import "./forms.css";
 export type Input={filename:string;kind?:string};
 export type InputPage={items?:Input[];next_offset?:number|null};
 export type ModelPage={models:string[];next_offset?:number|null};
-const modelLabels={diffusion_models:"チェックポイント",refmods:"保存済みの参照素材（RefMod）",model_patches:"ControlNet",controlnet:"ControlNet",dials:"Steering Vector",latent_upscale_models:"3D-Conv モデル"};
+const modelLabels={loras:"追加 LoRA",diffusion_models:"チェックポイント",refmods:"保存済みの参照素材（RefMod）",model_patches:"ControlNet",controlnet:"ControlNet",dials:"Steering Vector",latent_upscale_models:"3D-Conv モデル"};
 type ModelCategory=keyof typeof modelLabels;
 export type FormApi={
   listModels(category:ModelCategory,offset:number):Promise<ModelPage>;
@@ -17,7 +17,7 @@ export type FormApi={
   /** One list_inputs page of up to 100 files, optionally of one kind. */
   listInputs(kind:string|undefined,offset:number):Promise<InputPage>;
   upload(file:File,progress:(percent:number)=>void):Promise<string>;
-  submit(tool:"generate_h3"|"generate_music"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
+  submit(tool:"generate_sdcpp"|"generate_h3"|"generate_music"|"upscale_video",args:Record<string,unknown>):Promise<{prompt_id?:string}>;
 };
 export type Submitted=(promptId:string)=>void;
 
@@ -62,7 +62,7 @@ export function useRequestIds(){
 }
 
 /** Every input file (of one kind), following list_inputs pages. */
-function useInputs(api:FormApi,kind?:string){
+export function useInputs(api:FormApi,kind?:string){
   const [inputs,setInputs]=useState<Input[]>([]),[error,setError]=useState(""),latest=useRef(0);
   async function reload(){
     // Only the newest listing may update state; an older, slower one would drop new uploads.
@@ -78,14 +78,14 @@ function useInputs(api:FormApi,kind?:string){
 }
 
 /** Counts uploads in flight, so a form never submits before its chosen files exist. */
-function useUploads(){
+export function useUploads(){
   const [count,setCount]=useState(0);
   return {busy:count>0,track:(on:boolean)=>setCount(n=>n+(on?1:-1))};
 }
 
 type FieldProps={label:string;hint?:string;value:string;onChange:(v:string)=>void;rows?:number;maxLength?:number;validate?:(v:string)=>string|undefined}
   &Pick<InputHTMLAttributes<HTMLInputElement>,"type"|"min"|"max"|"step"|"inputMode"|"placeholder"|"spellCheck"|"list"|"onBlur">;
-function Field({label,hint,value,onChange,rows,maxLength,validate,...input}:FieldProps){
+export function Field({label,hint,value,onChange,rows,maxLength,validate,...input}:FieldProps){
   return <TextField className="c-field" value={value} onChange={onChange} maxLength={maxLength} validate={validate}>
     <Label>{label}</Label>{rows?<TextArea rows={rows}/>:<Input {...input}/>}
     {hint&&<Text slot="description">{hint}</Text>}<FieldError className="c-error"/>
@@ -100,7 +100,7 @@ function NumericField({value,onChange,...props}:Omit<FieldProps,"value"|"onChang
 }
 
 /** A Select over string values; "" (the worker's default) is a regular option. */
-function Choice({label,value,onChange,options,pill}:{label:string;value:string;onChange:(v:string)=>void;options:readonly (string|readonly [string,string])[];pill?:boolean}){
+export function Choice({label,value,onChange,options,pill}:{label:string;value:string;onChange:(v:string)=>void;options:readonly (string|readonly [string,string])[];pill?:boolean}){
   const key=(v:string)=>v||"(default)";
   const items=options.map(o=>typeof o==="string"?[o,o] as const:o);
   return <Select className={pill?"c-choice c-pill-choice":"c-choice c-field"} selectedKey={key(value)}
@@ -114,7 +114,7 @@ function Choice({label,value,onChange,options,pill}:{label:string;value:string;o
 }
 
 /** File names come from the same saved-model inventory used by the dashboard. */
-function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category:ModelCategory;values:string[];onChange:(files:string[])=>void;initial:string}){
+export function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category:ModelCategory;values:string[];onChange:(files:string[])=>void;initial:string}){
   const [files,setFiles]=useState<string[]>([]),[status,setStatus]=useState("");
   const [unavailable,setUnavailable]=useState(false),[manual,setManual]=useState("");
   const [requested,requestFiles]=useState(false);
@@ -136,13 +136,15 @@ function ModelFiles({api,category,values,onChange,initial}:{api:FormApi;category
       if(!active)return;
       const names=[...new Set(results.flatMap(r=>r.status==="fulfilled"?r.value:[]))];
       const failed=results.every(r=>r.status==="rejected");
-      setFiles(names);setUnavailable(failed);
-      setStatus(failed?"ファイル一覧を取得できません。保存名でも指定できます。":names.length?"":"保存済みファイルはありません。");
+      const choices=category==="loras"?names.filter(n=>!["krea2_style_reference.safetensors","krea2_identity_edit_v1_1.safetensors"].includes(n)):names;
+      setFiles(choices);
+      setUnavailable(failed);
+      setStatus(failed?"ファイル一覧を取得できません。保存名でも指定できます。":choices.length?"":"選択できるファイルはありません。");
     });
     return ()=>{active=false};
   },[api,category,requested]);
-  const multi=category==="refmods"||category==="dials", label=modelLabels[category];
-  const canAdd=!multi||values.length<(category==="dials"?16:9);
+  const multi=category==="loras"||category==="refmods"||category==="dials", label=modelLabels[category];
+  const canAdd=!multi||values.length<(category==="loras"?4:category==="dials"?16:9);
   return <div className="c-field">
     {!requested&&<Button className="c-button" onPress={()=>requestFiles(true)}>{label}一覧を取得（Modal CPU）</Button>}
     {canAdd&&<Choice label={label} value={multi||values[0]===initial?"":values[0]??""}
@@ -167,7 +169,7 @@ const Arrow=()=><svg viewBox="0 0 24 24" aria-hidden><path d="M12 19V5m-6 6 6-6 
 const KIND_LABEL:Record<string,string>={"image/*":"画像","video/*":"動画","audio/*":"音声"};
 
 /** An attachment tile: upload from this device (button or drop) or choose one of the saved split inputs. */
-function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,onRemove,removeDisabled}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string;onRemove?:()=>void;removeDisabled?:boolean}){
+export function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,onRemove,removeDisabled}:{label:string;value:string;onChange:(v:string)=>void;inputs:Input[];api:FormApi;onUploaded:()=>void;onBusy:(on:boolean)=>void;accept:string;onRemove?:()=>void;removeDisabled?:boolean}){
   const [upload,setUpload]=useState<{name:string;percent:number}|null>(null),[error,setError]=useState(""),[done,setDone]=useState("");
   const [open,setOpen]=useState(false),[preview,setPreview]=useState<{url:string;video:boolean;name:string}>();
   const triggerRef=useRef<HTMLButtonElement>(null),dialogId=useId();
@@ -238,11 +240,11 @@ function InputPicker({label,value,onChange,inputs,api,onUploaded,onBusy,accept,o
   </div>;
 }
 
-function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
+export function Result({result}:{result?:{tone:"ok"|"error";text:string}}){
   return result?<p className="c-result" data-tone={result.tone} role={result.tone==="error"?"alert":"status"}>{result.text}</p>:null;
 }
 
-function Submit({busy,uploading,label}:{busy:boolean;uploading:boolean;label:string}){
+export function Submit({busy,uploading,label}:{busy:boolean;uploading:boolean;label:string}){
   return <Button type="submit" className="c-submit" isDisabled={busy||uploading}>
     <span>{busy?"送信中…":uploading?"アップロード中…":label}</span><Arrow/></Button>;
 }
