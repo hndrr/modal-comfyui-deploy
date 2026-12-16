@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "repo_id": "sfumato-ai/MiniMax-H3-INT4",
+      "revision": "8d84e5ea06fcb341efb78478c2f5a947452f34d9",
+      "filename": "text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
+      "destination_subdir": "text_encoders",
+      "expected_sha256": "55aa13b2a012ca32f09f1c898e93f66344f3b897559068d11733dabff6ac0a6b"
+    }
+  ]
+}

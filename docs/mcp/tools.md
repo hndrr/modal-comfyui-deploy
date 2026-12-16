@@ -99,6 +99,8 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 
 Tela v0.5.21 以降では、`generate_h3` で [動画の延長（`extend`）](usage.md#h3-で動画を延長する)、[元の映像への音声生成（`dub`）](usage.md#h3-で元の映像に音声を付ける)、[画像と動画の生成調整（`guidance` と `slg`）](usage.md#h3-の-guidance-と-slg-を調整する)ができます。
 
+`generate_h3` の [テキストの量子化](usage.md#h3-のテキストの量子化を選ぶ)では、Tela v0.5.22 以降の `int4` は `w4a8` と同じです。従来の動作には `w4a16` を指定します。動画の復号では `fp16` を選べます。v0.5.23 以降では [Spectral Tracing](usage.md#spectral-tracing-で生成中の解像度を変える) を `spectral` で指定できます。
+
 Tela v0.5.20 以降では、`generate_h3` に [ControlNet・Steering Vectors・Spark のブロック順](usage.md#h3-の構図と動きを制御する)を指定できます。動画の高解像度生成には [`latent_upscaler`](usage.md#3d-conv-と自動-selflift) を使います。[手動 SelfLift](usage.md#selflift-を手動で再開する) は `stop_after_step` で途中保存し、次のジョブに `resume_from` と `resume_step` を指定します。途中保存ジョブには公開出力がありません。
 
 `generate_h3` の `refs` はファイル名、または `filename` と任意の設定を含むオブジェクトの配列です。Tela v0.5.20 以降では、参照画像の `size` に `"match"`・`"max"` を指定できます。参照画像やガイド動画をプロンプトの解釈だけに使うには `prompt_only: true` を指定します。[参照素材の指定例と制約](usage.md#複数の動画を参照して生成する)

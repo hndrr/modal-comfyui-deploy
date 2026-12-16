@@ -115,7 +115,8 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.deepEqual(upscale.inputSchema.properties.model.enum,['flashvsr','relayvsr']);
   assert.ok(!upscale.inputSchema.required.includes('model'));
   const h3=list.result.tools.find(t=>t.name==='generate_h3');
-  assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16']);
+  assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16','fp16']);
+  assert.ok(h3.inputSchema.properties.quant.properties.text.enum.includes('w4a16'));
   const enqueue=list.result.tools.find(t=>t.name==='enqueue_workflow');
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
   for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3","upscale_video"])
@@ -488,6 +489,7 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   assert.equal(sent.body.sampler,"res_multistep");
   const controlnet={name:"union.safetensors",control:"pose.png",strength:1.5,start:0,end:0.75};
   for (const settings of [
+    {spectral:"fixed:0.65@0,1@2",quant:{text:"w4a16",vae_video_dec:"fp16"}},
     {extend:[{filename:"intro.mp4",frames:39},{filename:"end.mp4",frames:5,at:-5,audio:false,soft:true}]},
     {dub:"intro.mp4",frames:39},
     {cfg:4.5,guidance:{mode:"zero-star",zero_init:true,tcfg:true,norm:1},slg:{blocks:[7,8],scale:2,start:.1,end:.5,rescale:.3}},

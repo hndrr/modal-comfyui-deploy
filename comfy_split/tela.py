@@ -127,8 +127,8 @@ LORA_MODES = ("fold", "branch", "ref")
 DIT_QUANTS = ("bf16", "int8", "w4a4", "w4a8", "nvfp4", "nvfp4a8")
 BLACKWELL_ONLY_QUANTS = frozenset({"nvfp4", "nvfp4a8"})
 ADA_ONLY_DIT_QUANTS = frozenset({"w4a4"})
-VAE_DEC_QUANTS = ("int8", "int4", "int8:bf16")
-TEXT_QUANTS = ("int8", "int4", "w4a8", "nvfp4", "nvfp4a8")
+VAE_DEC_QUANTS = ("int8", "int4", "int8:bf16", "fp16")
+TEXT_QUANTS = ("int8", "int4", "w4a8", "w4a16", "nvfp4", "nvfp4a8")
 STEP_CACHES = ("off", "reuse", "tea", "taylor")
 CUDA_GRAPHS = ("off", "on", "auto")
 _CARRY_FRAMES = r"(?:auto|[5-9]|[1-9][0-9]{1,8})"
@@ -246,6 +246,43 @@ def _validate_knots(raw) -> str:
     return ",".join(formatted)
 
 
+def _validate_spectral(value, steps, width, height):
+    """Check Tela's schedule before allocation. Fixed dimensions are latent HxW."""
+    if not isinstance(value, str) or len(value) > 2048:
+        raise ValueError("spectral must be on, on:delta[:min_scale], fixed:schedule or off")
+    decimal = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    if auto := re.fullmatch(rf"on(?::({decimal})(?::({decimal}))?)?", value):
+        delta, scale = auto.groups()
+        if (delta and not 0 < float(delta) < 1) or (scale and not 0 <= float(scale) <= 1):
+            raise ValueError("spectral needs 0 < delta < 1 and 0 <= min_scale <= 1")
+        return
+    if not value.startswith("fixed:"):
+        raise ValueError("spectral must be on, on:delta[:min_scale], fixed:schedule or off")
+    previous_step = -1
+    previous = ()
+    for item in value[6:].split(","):
+        stage = re.fullmatch(rf"(?:({decimal})|([0-9]+)x([0-9]+))@([0-9]+)", item)
+        if not stage:
+            raise ValueError("spectral fixed stages must use scale@step or latent_HxW@step")
+        scale, h, w, index = stage.groups()
+        step = int(index)
+        if (previous_step < 0 and step != 0) or not previous_step < step < (steps or 100):
+            raise ValueError("spectral steps must start at 0, increase and stay below the sampling step count")
+        if scale:
+            current = (float(scale),)
+            if not 0 < current[0] <= 1:
+                raise ValueError("spectral scale must be in (0, 1]")
+        else:
+            current = (int(h), int(w))
+            if any(n < 2 or n > 512 or n % 2 for n in current):
+                raise ValueError("spectral latent dimensions must be even numbers in 2..512")
+            if width and (current[0] * 16 > height or current[1] * 16 > width):
+                raise ValueError("spectral stage exceeds the output dimensions")
+        if previous and (len(previous) != len(current) or any(a > b for a, b in zip(previous, current))):
+            raise ValueError("spectral stages must use the same units and must not shrink")
+        previous, previous_step = current, step
+
+
 def _validate_video_frames(frames) -> int:
     if type(frames) is not int or not 5 <= frames <= MAX_VIDEO_FRAMES:
         raise ValueError(f"frames for video must be an integer satisfying 17*k + 5 in 5..{MAX_VIDEO_FRAMES} (e.g. 22, 39, 73, 124)")
@@ -287,7 +324,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "quant", "sampler", "steps", "knots", "cfg", "shift",
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
         "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
-        "extend", "dub", "guidance", "slg",
+        "extend", "dub", "guidance", "slg", "spectral",
         "cuda_graph", "gpu", "gpu_limit",
         *feature_keys,
     }
@@ -549,6 +586,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
     if not isinstance(quant_raw, dict) or set(quant_raw) - {"dit", "vae_video_dec", "text"}:
         raise ValueError("quant may only specify dit, vae_video_dec, text")
     quant = {}
+    if TELA_VERSION < (0, 5, 22) and (quant_raw.get("text") == "w4a16" or quant_raw.get("vae_video_dec") == "fp16"):
+        raise ValueError("text=w4a16 and vae_video_dec=fp16 require Tela v0.5.22 or later")
     if "dit" in quant_raw and quant_raw["dit"] is not None:
         if quant_raw["dit"] not in DIT_QUANTS:
             raise ValueError(f"quant.dit must be one of: {', '.join(DIT_QUANTS)}")
@@ -812,6 +851,19 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if "controlnet" in advanced:
             raise ValueError("slg cannot be combined with ControlNet")
         advanced["slg"] = slg
+    spectral = raw.get("spectral", "off")
+    if spectral != "off":
+        if TELA_VERSION < (0, 5, 23):
+            raise ValueError("spectral requires Tela v0.5.23 or later")
+        conflicts = {"extend", "dub", "guidance", "slg", "controlnet", "latent_upscaler"}.intersection(advanced)
+        if conflicts or manual or canvas or window_frames or is_remake or keyframe_until or sampler == "res_2s":
+            raise ValueError("spectral cannot use extend, dub, guidance, slg, ControlNet, latent upscaling, "
+                             "SelfLift, canvas, window_frames, Viggle Remake, keyframe_until > 0 or res_2s")
+        if knots and float(knots.split(",")[0]) < 0.999:
+            raise ValueError("spectral requires a pure-noise start (first knot >= 0.999)")
+        w, h = (map(int, size.split("x")) if size and "x" in size else (width, height))
+        _validate_spectral(spectral, knots.count(",") if knots else steps, w, h)
+        advanced["spectral"] = spectral
     if multi_window:
         if "guidance" in advanced or "slg" in advanced:
             raise ValueError("guidance and slg cannot be combined with multiple windows")
@@ -915,7 +967,7 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
     encoders = (REQUIRED_TEXT_ENCODER,)
     if precision in BLACKWELL_ONLY_QUANTS:
         encoders = NVFP4_TEXT_ENCODERS
-    elif precision == "w4a8":
+    elif precision == "w4a8" or (precision == "int4" and TELA_VERSION >= (0, 5, 22)):
         encoders = (W4A8_TEXT_ENCODER,)
     _require_any_existing_file(models_root / "text_encoders", encoders, "text_encoder")
     if control := spec.get("controlnet"):
@@ -949,7 +1001,8 @@ def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> 
         _require_any_existing_file(vae_root, (*IMAGE_VAES, VIDEO_VAE_INT8), "image_vae")
     else:
         if not spec.get("dwd_adapter"):
-            require_existing_file(vae_root, VIDEO_VAE_INT8, "video_vae_decode")
+            decoder = VIDEO_VAE_FP16 if spec["quant"]["vae_video_dec"] == "fp16" else VIDEO_VAE_INT8
+            require_existing_file(vae_root, decoder, "video_vae_decode")
         if spec.get("audio", "generate") in {"generate", "forced"}:
             require_existing_file(vae_root, AUDIO_VAE_FP32, "audio_vae")
     if spec.get("first_frame"):
@@ -1184,6 +1237,8 @@ def build_render_payload(
         payload["keyframe_until"] = spec["keyframe_until"]
     # Both endpoints accept creator settings in the per-render options array.
     options = []
+    if "spectral" in spec:
+        options.append(f"spectral={spec['spectral']}")
     if "dub" in spec:
         options.append(f"dub={input_root / spec['dub']}")
     for clip in spec.get("extend", ()):

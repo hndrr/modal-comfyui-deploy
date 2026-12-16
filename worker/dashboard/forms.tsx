@@ -1,3 +1,4 @@
+import {spectralSettings,spectralOption} from "./spectral.ts";
 import {useEffect,useId,useRef,useState,type InputHTMLAttributes} from "react";
 import {Button,Checkbox,ComboBox,Dialog,DialogTrigger,Disclosure,DisclosurePanel,DropZone,FieldError,FileTrigger,Form,Heading,Input,Label,ListBox,ListBoxItem,
   Popover,ProgressBar,Select,SelectValue,Text,TextArea,TextField,ToggleButton,ToggleButtonGroup,type DropZoneProps,type FileDropItem} from "react-aria-components";
@@ -322,8 +323,17 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const referenceVideos=refs.filter(ref=>/\.(mp4|mov|mkv|webm|avi)$/i.test(ref.filename));
   const hasKeyframes=remake||!!first||!!last||referenceImages.some(ref=>ref.pin!=="");
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
+  const [spectral,setSpectral]=useState(()=>spectralSettings());
+  const spectralSteps=Number(steps||(modelSchedule?"100":inheritedSteps));
+  const trace=spectralOption(spectral,spectralSteps,size);
+  const conflict=remake?"Viggle Remake":dubbing?"音声生成（映像固定）":clips.length?"動画の延長":
+    guided?"Guidance":layerIds.length?"SLG":canvas?"編集元":sampler==="res_2s"?"res_2s":
+    mode==="image"?"":controlModel?"ControlNet":liftMode?"潜在空間での拡大・途中保存":
+    windowFrames?"分割生成":hasKeyframes&&Number(until)>0?"キーフレームの途中解除":"";
+  const spectralError=spectral.mode!=="off"&&conflict?`Spectral Tracing と ${conflict} は同時に使えません。`:trace.error;
   function changePreset(next:string){
     if(next.startsWith("viggle_remake_"))setRefs(rows=>rows.map(r=>({...r,prompt_only:false})));
+    setSpectral(spectralSettings());
     setClips([]);setDub(undefined);setDubLength(undefined);setGuidance({});setBlocks("");setSlg({});
     setLiftMode("");setReblock("");setControlModel("");setControl("");setDials([]);
     setPreset(next);setSteps("");setCfg("1.0");setSampler("");setShift("");setCheckpoint("");setUntil(next.startsWith("viggle_remake_")?"0.9":"0");setAudio("");
@@ -343,6 +353,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     set("preset",preset);set("prompt_neg",negative.trim());set("size",size.trim());set("frames",frames);set("seed",number(seed));
     set("output_format",format);if(gpu!=="auto")set("gpu",gpu);
     set("gpu_limit",number(gpuLimit));
+    if(trace.value)args.spectral=trace.value;
     if(guided)args.guidance=guidance;
     if(layerIds.length)args.slg={...slg,blocks:layerIds};
     if(dub)args.dub=dub;
@@ -398,6 +409,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   // Numeric controls live in a popover outside the form. Validate them again at submission.
   function validateSettings(){
     const inRange=(s:string,min:number,max:number,integer=false)=>s.trim()!==""&&Number(s)>=min&&Number(s)<=max&&(!integer||Number.isInteger(Number(s)));
+    if(spectralError)return spectralError;
     if(splitConflict)return "Guidance と SLG を使うには、分割生成の区間長を延ばすか、指定を外してください。";
     if([guidance.norm,guidance.norm_threshold,guidance.eta,guidance.momentum].some(v=>v!==undefined&&(!Number.isFinite(v)||Math.abs(v)>3.4e38)))
       return "Guidance の各値は ±3.4e38 の範囲内で入力してください。";
@@ -528,6 +540,40 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
       {clips.length<H3_MAX_REFS&&<Button className="c-button" isDisabled={uploads.busy}
         onPress={()=>setClips(rows=>[...rows,{filename:"",frames:39,audio:audio!=="none"}])}>動画を追加</Button>}
     </>}
+  </div>;
+  const spectralTools=<div className="c-field">
+    <Choice label="Spectral Tracing" value={spectral.mode} onChange={mode=>setSpectral({...spectral,mode})}
+      options={[["off","オフ"],["on","自動"],["custom","自動・詳細設定"],["fixed","手動"]]}/>
+    <small className="c-muted">低い解像度から始め、最終ステップで出力サイズに仕上げます。</small>
+    {spectral.mode==="custom"&&<div className="c-grid">
+      <Field label="開始倍率" hint="0 で自動" type="number" step="any" min={0} max={1} value={spectral.minScale}
+        onChange={minScale=>setSpectral({...spectral,minScale})}/>
+      <Field label="しきい値" type="number" step="any" min={0} max={1} value={spectral.delta}
+        onChange={delta=>setSpectral({...spectral,delta})}/>
+    </div>}
+    {spectral.mode==="fixed"&&<>
+      <Choice label="解像度の指定" value={spectral.unit} onChange={unit=>setSpectral({...spectral,unit})}
+        options={[["scale","倍率"],["pixels","幅と高さ（px）"]]}/>
+      {spectral.rows.map((row,i)=>{
+        const update=(key:keyof typeof row,value:string)=>setSpectral({...spectral,
+          rows:spectral.rows.map((r,j)=>j===i?{...r,[key]:value}:r)});
+        return <div key={i} className="c-spectral-row">
+          <Field label="ステップ" type="number" min={0} step={1} value={row.step} onChange={v=>update("step",v)}/>
+          {spectral.unit==="scale"?
+            <Field label="倍率" type="number" min={0} max={1} step="any" value={row.scale} onChange={v=>update("scale",v)}/>:
+            (["width","height"] as const).map(key=><Field key={key} label={key==="width"?"幅":"高さ"} type="number"
+              min={32} step={32} value={row[key]} onChange={v=>update(key,v)}/>)}
+          {i>0&&<Button className="c-button" aria-label={`段階 ${i+1} を削除`} onPress={()=>setSpectral({...spectral,
+            rows:spectral.rows.filter((_,j)=>j!==i)})}>削除</Button>}
+        </div>
+      })}
+      <Button className="c-button" isDisabled={spectral.rows.length>=spectralSteps} onPress={()=>{
+        const [w,h]=size.split("x");
+        setSpectral({...spectral,rows:[...spectral.rows,{step:String(Number(spectral.rows.at(-1)!.step)+1),
+          scale:"1",width:h?w:"",height:h??""}]});
+      }}>＋ 段階を追加</Button>
+    </>}
+    {spectralError&&<small className="c-error" role="alert">{spectralError}</small>}
   </div>;
   const guidanceTools=<div className="c-field">
     <div className="c-grid">
@@ -717,6 +763,10 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
               <DisclosurePanel>{guidanceTools}</DisclosurePanel>
             </Disclosure>
             <Disclosure className="c-disclosure">
+              <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>Spectral Tracing</Button></Heading>
+              <DisclosurePanel>{spectralTools}</DisclosurePanel>
+            </Disclosure>
+            <Disclosure className="c-disclosure">
               <Heading><Button slot="trigger" className="c-disclosure-trigger"><Chevron/>詳細設定</Button></Heading>
               <DisclosurePanel><div className="c-grid">
                 <Choice label="生成ステップ数" value={steps} onChange={setSteps}
@@ -750,7 +800,8 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
                   {windowBlend==="warmup"&&<Field label="先行生成のステップ数" inputMode="numeric" placeholder="自動" value={warmup} onChange={setWarmup}/>}
                   {(windowBlend==="warmup"||windowBlend==="pin-carry")&&<Field label="引き継ぐフレーム数" inputMode="numeric" placeholder={windowBlend==="warmup"?"自動":"5 以上"} value={carry} onChange={setCarry}/>}
                 </>}
-                <Choice label="テキストの量子化（NVFP4 系は RTX PRO 6000）" value={text||"int8"} onChange={setText} options={H3_QUANT_TEXT}/>
+                <Choice label="テキストの量子化（NVFP4 系は RTX PRO 6000）" value={text||"int8"} onChange={setText} options={H3_QUANT_TEXT.map(v=>
+                  v==="int4"?[v,"int4（w4a8 と同じ）"] as const:v==="w4a16"?[v,"w4a16（従来の int4）"] as const:v)}/>
                 <ModelFiles api={api} category="diffusion_models" initial={inheritedCheckpoint}
                   values={checkpoint?[checkpoint]:[]} onChange={files=>setCheckpoint(files[0]??"")}/>
               </div></DisclosurePanel>

@@ -42,11 +42,17 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 #### MiniMax-H3 を MCP から使う構成の更新
 
-Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 ワーカーを構築します。使用したタグはデプロイログの `Split Tela release` に表示されます。過去の安定版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
+Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 と RelayVSR X2/X4 のワーカーを構築します。両方に同じ版を使います。使用したタグはデプロイログの `Split Tela release` に表示されます。過去の安定版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
 #### H3 の追加モデルを用意する
+
+Tela v0.5.22 以降でテキストの `int4` または `w4a8` を使う場合は、デプロイ前に [INT4 専用の重み](../../scripts/h3-int4.json) を準備します。従来の `int4` と同じ処理を使う場合は `w4a16` を指定します。動画の復号に `fp16` を選ぶ場合は、動画用 FP16 VAE を `vae/` に用意します。
+
+```sh
+./scripts/modal.sh run scripts/prepare_models.py --manifest scripts/h3-int4.json --missing-only
+```
 
 ControlNet、Steering Vectors、Spark のブロック順、3D-Conv と SelfLift は Tela v0.5.20 以降で使えます。`list_models` の `source=storage` で保存済みのモデルを調べ、対応する重みがあればその名前を指定します。生成時にモデルをダウンロードする処理はありません。
 
@@ -70,7 +76,7 @@ ControlNet-Union v2 と 3D-Conv を追加する場合は、リビジョンと SH
 
 `video` は H3 の `[24,T,H/16,W/16]` 形式で、時間方向の長さを保ち、出力の縦横をそれぞれ 256〜4096 の32の倍数にします。元の `audio` テンソルをそのまま残します。再開時に `resume_lifted=true` を指定します。途中データと再開用の JSON は履歴の有効期限とは別に残るので、不要になったら対象 ID のファイルを Volume から削除してください。
 
-動画のアップスケール用 GPU worker も同じ Split デプロイに含まれます。初回の Modal イメージビルドでモデルごとに固定リビジョンのエンジンと重みを取得し、生成中は外向き通信を遮断します。Split を先に、次に Cloudflare Worker を反映して MCP のツール一覧を更新すると `upscale_video` を使えます。FlashVSR+ Turbo と RelayVSR X2/X4 はどちらも L40S で実行します。RelayVSR X2/X4 は Tela v0.5.20 の Linux 配布物を SHA-256 で検証し、C API で2倍または4倍に拡大します。H3 用の `SPLIT_TELA_VERSION` はこのワーカーには影響しません。長い動画では、拡大後の RGB データが1区間あたり 1 GiB 以内に収まるように分割します。完成した MP4 は出力 Volume に保存します。[動画のアップスケール手順](../mcp/usage.md#動画をアップスケールする)
+動画のアップスケール用 GPU worker も同じ Split デプロイに含まれます。初回の Modal イメージビルドで各モデルの重みを固定リビジョンから取得し、生成中は外向き通信を遮断します。Split を先に、次に Cloudflare Worker を反映して MCP のツール一覧を更新すると `upscale_video` を使えます。FlashVSR+ Turbo と RelayVSR X2/X4 はどちらも L40S で実行します。RelayVSR X2/X4 は H3 と同じ Tela の C API で2倍または4倍に拡大します。`SPLIT_TELA_VERSION` を指定すると、両方のワーカーに適用されます。長い動画では、拡大後の RGB データが1区間あたり 1 GiB 以内に収まるように分割します。完成した MP4 は出力 Volume に保存します。[動画のアップスケール手順](../mcp/usage.md#動画をアップスケールする)
 
 
 ### 2. ブラウザからの接続（Cloudflare Access）
