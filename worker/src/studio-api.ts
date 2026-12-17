@@ -7,7 +7,8 @@ import {readAtMost} from "./bounded-response.ts";
 // Studio shares dedicated generation routes with MCP. Project and library access is owner-only.
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
-const jobTools = new Map([["h3","generate_h3"], ["music","generate_music"], ["sdcpp","generate_sdcpp"], ["upscale","upscale_video"]]);
+const jobTools = new Map([["h3","generate_h3"], ["music","generate_music"], ["stems","separate_stems"],
+  ["sdcpp","generate_sdcpp"], ["upscale","upscale_video"]]);
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
 const REQUEST_ID = /^[a-zA-Z0-9_-]{1,96}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

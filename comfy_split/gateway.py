@@ -16,7 +16,7 @@ import modal
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from comfy_split.proxy import proxy
-from comfy_split import storage
+from comfy_split import stems, storage
 from comfy_split import node_packs
 from comfy_split.dedicated import require_existing_file
 from comfy_split.extensions import load_extensions, check_requirements, reserved_route
@@ -397,10 +397,10 @@ class Controller:
         if upscaling:
             # A job queued before a deployment runs on the currently deployed worker.
             target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
-        pools = {"music": self.music_workers, "sdcpp": self.sdcpp_workers, "tela": self.tela_workers}
+        pools = {"music": self.music_workers, "stems": self.music_workers, "sdcpp": self.sdcpp_workers, "tela": self.tela_workers}
         dedicated = backend in pools or upscaling
         extra = {}
-        if operation == "generate" and backend not in ("music", "sdcpp"):
+        if operation == "generate" and backend not in ("music", "stems", "sdcpp"):
             await self.volumes["input"].commit.aio()
             if not upscaling:
                 await self.volumes["models"].reload.aio()
@@ -608,7 +608,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
-                      and job.get("backend") not in ("music", "sdcpp") and job.get("backend") not in flashvsr.NODE_TYPES
+                      and job.get("backend") not in ("music", "stems", "sdcpp") and job.get("backend") not in flashvsr.NODE_TYPES
                       and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
@@ -1063,7 +1063,7 @@ class Controller:
                         return web.json_response({"error": f"このアップスケールモデルは {device} 専用です。"}, status=409)
                     if job.get("backend") == "sdcpp" and device not in sdcpp.WORKERS:
                         return web.json_response({"error": "stable-diffusion.cpp は L40S と RTX PRO 6000 に対応しています。"}, status=409)
-                    if job.get("backend") == "music" and device not in music.GPUS:
+                    if job.get("backend") in ("music", "stems") and device not in music.GPUS:
                         return web.json_response({"error": "audio.cpp は L4 と L40S に対応しています。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
@@ -1103,7 +1103,8 @@ class Controller:
             if path == "/_remote_mcp/studio":
                 from comfy_split.studio import handle
                 return await handle(self, request)
-            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music", "/_remote_mcp/sdcpp"}:
+            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
+                        "/_remote_mcp/stems", "/_remote_mcp/sdcpp"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
                 authorize(request, self.journal.data["mode"])
@@ -1119,6 +1120,9 @@ class Controller:
                     elif path.endswith("/music"):
                         backend, node_type = "music", music.NODE
                         arguments, selected_gpu, gpu_reason = music.normalize_request(body)
+                    elif path.endswith("/stems"):
+                        backend, node_type = "stems", stems.NODE
+                        arguments, selected_gpu, gpu_reason = stems.normalize_request(body)
                     elif path.endswith("/h3"):
                         backend, node_type = "tela", tela.TELA_NODE_TYPE
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
@@ -1131,11 +1135,16 @@ class Controller:
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
                     probe_media = backend == "tela" and any(k in arguments for k in ("audio_window", "dub", "extend"))
-                    if probe_media and (receipt := await self.existing_submission(key, submission, digest)) is not None:
+                    if (probe_media or backend == "stems") and (receipt := await self.existing_submission(key, submission, digest)) is not None:
                         return receipt
+                    if backend == "stems":
+                        await self.volumes["models"].reload.aio()
+                        stems.package(arguments["model"], Path(storage.MOUNTS["models"]))
 
                 if probe_media:
                     await tela.check_uploaded_media(arguments, self.volumes["input"])
+                elif backend == "stems":
+                    prepared = await stems.prepare(self, arguments)
 
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
@@ -1146,7 +1155,9 @@ class Controller:
                     if backend == "seedvr2":
                         raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
                     from comfy_split import input_media
-                    if backend == "music":
+                    if backend == "stems":
+                        worker_args = prepared
+                    elif backend == "music":
                         await self.volumes["models"].reload.aio()
                         music.package(arguments["model"], Path(storage.MOUNTS["models"]))
                         if arguments["seed"] == -1:

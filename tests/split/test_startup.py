@@ -67,7 +67,7 @@ class StartupGateTests(unittest.IsolatedAsyncioTestCase):
     async def test_dedicated_jobs_do_not_wait_for_comfy_or_its_recovery(self):
         self.release.set()
         await self.gate.finished.wait()
-        for route in ("music", "h3", "upscale_video", "studio", "progress", "cancel", "media"):
+        for route in ("music", "stems", "h3", "upscale_video", "studio", "progress", "cancel", "media"):
             response = await self.client.post("/_remote_mcp/" + route)
             self.assertEqual(response.status, 200)
         self.assertEqual((await self.client.get("/split/status")).status, 200)

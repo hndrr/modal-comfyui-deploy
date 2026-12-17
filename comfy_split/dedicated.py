@@ -68,7 +68,7 @@ async def wait_for_allocation(spec, events, commands):
 
 def job_workflow_payload(job):
     """Saved job records retain the public prompt, not private worker arguments."""
-    from comfy_split import flashvsr, music, sdcpp, tela
+    from comfy_split import flashvsr, music, sdcpp, stems, tela
 
     graph = job.get("body", {}).get("prompt")
     if not isinstance(graph, dict) or len(graph) != 1:
@@ -86,6 +86,9 @@ def job_workflow_payload(job):
     if job.get("backend") == "sdcpp" and node.get("class_type") == sdcpp.NODE:
         return {"backend": "sdcpp", "tool": "generate_sdcpp", "arguments": {**arguments, "gpu": job["gpu"]},
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_sdcpp."}
+    if job.get("backend") == "stems" and node.get("class_type") == stems.NODE:
+        return {"backend": "stems", "tool": "separate_stems", "arguments": {**arguments, "gpu": job["gpu"]},
+                "workflow": None, "note": "Resubmit through Studio POST /jobs/stems."}
     if node.get("class_type") == music.NODE:
         return {"backend": "music", "tool": "generate_music", "arguments": {**arguments, "gpu": job.get("gpu", "L4")},
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_music."}
@@ -97,9 +100,9 @@ def job_workflow_payload(job):
     return None
 
 
-async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output):
-    """Run a single-output CLI with Split cancellation, replay and durable publication."""
-    events, commands, volumes = modal_resources(("models", "output", "data")) if backend == "music" else modal_resources()
+async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output, parts=()):
+    """Run a CLI with Split cancellation, replay and durable publication."""
+    events, commands, volumes = modal_resources(("models", "output", "data")) if backend in ("music", "stems") else modal_resources()
     job_id = spec["id"]
     if decision := await wait_for_allocation(spec, events, commands):
         return decision
@@ -152,13 +155,18 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
                     raise RuntimeError(log.read().decode(errors="replace"))
                 else:
                     kind, mime, metadata = await asyncio.to_thread(inspect_output, output, spec[backend])
-                    target = storage.published_path(storage.output_tag(job_id), Path(output.name))
-                    destination = storage.OUTPUT / target
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    await asyncio.to_thread(shutil.copyfile, output, destination)
+                    tag = storage.output_tag(job_id)
+                    entries = []
+                    for part in parts or (None,):
+                        source = output / (part + ".wav") if part else output
+                        target = storage.published_path(tag, Path(source.name))
+                        destination = storage.OUTPUT / target
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        await asyncio.to_thread(shutil.copyfile, source, destination)
+                        entries.append({"type": "output", "format": mime, "filename": target.name,
+                                        "subfolder": target.parent.as_posix(), **({"part": part} if part else {})})
                     await volumes["output"].commit.aio()
-                    entry = {"type": "output", "format": mime, "filename": target.name, "subfolder": target.parent.as_posix()}
-                    result = {"status": "completed", "history": {**metadata, "outputs": {"1": {kind: [entry]}},
+                    result = {"status": "completed", "history": {**metadata, "outputs": {"1": {kind: entries}},
                               "status": {"status_str": "success", "completed": True, "messages": []}}}
     except Exception as error:
         result = {"status": "failed", "error": str(error)[-1500:] or type(error).__name__}
