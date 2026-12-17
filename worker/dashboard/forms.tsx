@@ -313,7 +313,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const [busy,setBusy]=useState(false),[result,setResult]=useState<{tone:"ok"|"error";text:string}>();
   const remake=preset.startsWith("viggle_remake_");
   const turbo=preset==="fl2va_turbo8",anyflow=preset.startsWith("anyflow2");
-  const inheritedSteps=turbo?"8":anyflow?"4":"6";
+  const inheritedSteps=turbo?"8":anyflow||sampler==="piflow"?"4":"6";
   const modelSchedule=!!checkpoint&&checkpoint!==MODEL_CHECKPOINT[mode]&&!turbo&&!anyflow&&!remake;
   const stepLabel=modelSchedule?"ステップ数は重みファイルから取得":inheritedSteps+"ステップ";
   const inheritedSampler=turbo||anyflow||remake||mode==="image"?"euler":"lcm";

@@ -615,6 +615,13 @@ class TelaValidationTests(unittest.TestCase):
                     tela.normalize_request(raw)
                 self.assertEqual(tela.normalize_request(dict(raw, steps=7))[0]["steps"], 7)
 
+        raw = dict(mode="fl2va", prompt="rain", sampler="piflow", spectral="fixed:0.5@0,1@5")
+        with self.assertRaisesRegex(ValueError, "spectral steps"):
+            tela.normalize_request(raw)
+        self.assertNotIn("steps", tela.normalize_request(dict(raw, spectral="fixed:0.5@0,1@3"))[0])
+        self.assertEqual(tela.normalize_request(dict(raw, steps=6))[0]["steps"], 6)
+        self.assertEqual(tela.normalize_request(dict(raw, preset="fl2va_turbo8"))[0]["knots"], tela.FL2VA_8STEP_KNOTS)
+
         raw = dict(mode="image", prompt="rain", spectral="fixed:0.5@0,1@2", checkpoint="other.safetensors")
         with self.assertRaisesRegex(ValueError, "steps or knots"):
             tela.normalize_request(raw)

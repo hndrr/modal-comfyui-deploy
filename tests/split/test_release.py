@@ -17,10 +17,10 @@ class ReleaseTests(unittest.TestCase):
             release.os.environ.pop(key, None)
 
     def test_tela_uses_selected_release_tag_and_linux_digest(self):
-        digest = "c" * 64
-        assets = [{"name": "other.zip", "digest": "sha256:" + "d" * 64},
-                  {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}]
-        for requested, tag, endpoint in [("", "v0.5.23", "latest"), ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
+        for requested, tag, endpoint in [("", "v0.5.24", "latest"), ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
+            digest = release.TELA_VERIFIED_SHA256.get(tag, "c" * 64)
+            assets = [{"name": "other.zip", "digest": "sha256:" + "d" * 64},
+                      {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}]
             data = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
             with self.subTest(tag=tag), patch.dict(release.os.environ, SPLIT_TELA_VERSION=requested), \
                  patch.object(release, "github_json", return_value=data) as api:
@@ -36,6 +36,10 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(change=change), patch.object(release, "github_json", return_value=data | change), \
                  self.assertRaises(ValueError):
                 release.tela_release()
+
+        with patch.object(release, "github_json", return_value=dict(data, tag_name="v0.5.23")), \
+             self.assertRaisesRegex(ValueError, "differs from the verified SHA-256"):
+            release.tela_release()
 
         with patch.dict(release.os.environ, SPLIT_TELA_VERSION="v0.5.19"), \
              patch.object(release, "github_json", return_value=dict(data, tag_name="v0.5.19")), \

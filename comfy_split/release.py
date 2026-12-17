@@ -11,6 +11,11 @@ REVISION_ENV = "SPLIT_COMFYUI_REVISION"
 API = "https://api.github.com/repos"
 TELA_REPO = "sfumato-ai/tela"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
+# Also check previously verified binaries independently of GitHub's live metadata.
+TELA_VERIFIED_SHA256 = {
+    "v0.5.20": "dab5251d125615d40a5582885b649e90bce7a2dab7bdd65ddb8ecf45065046ca",
+    "v0.5.23": "0f7e0c457a3b0cc5cba17e01085990e8bca810f8dfb28a7c32c1dc8df304c917",
+}
 
 
 def github_json(path, *, repo="Comfy-Org/ComfyUI"):
@@ -64,5 +69,7 @@ def tela_release():
     digest = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
     if not digest:
         raise ValueError(f"Tela {tag} requires {TELA_TARBALL} with a SHA-256 digest")
+    if tag in TELA_VERIFIED_SHA256 and digest[1] != TELA_VERIFIED_SHA256[tag]:
+        raise ValueError(f"Tela {tag} {TELA_TARBALL} differs from the verified SHA-256")
     print(f"Split Tela release: {tag}", flush=True)
     return f"https://github.com/{TELA_REPO}/releases/download/{quote(tag, safe='')}/{TELA_TARBALL}", digest[1], tag

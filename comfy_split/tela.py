@@ -868,8 +868,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         w, h = (map(int, size.split("x")) if size and "x" in size else (width, height))
         spectral_steps = knots.count(",") if knots else steps
         if spectral_steps is None and checkpoint == DEFAULT_CHECKPOINTS[mode]:
-            # Validate the built-in six-step schedule without overriding Tela's knots.
-            spectral_steps = 6
+            # Mirror Tela's build_default_knots without overriding its schedule.
+            spectral_steps = 4 if sampler == "piflow" else 6
         _validate_spectral(spectral, spectral_steps, w, h)
         advanced["spectral"] = spectral
     if multi_window:
