@@ -15,14 +15,17 @@ WEIGHTS = {".safetensors", ".gguf", ".onnx", ".pt", ".pth", ".ckpt", ".bin", ".p
 
 
 def scanner_image(image, *, nodes=False):
-    # Keep scanner dependencies out of Torch, ComfyUI and the downloader venv.
+    # Keep pip from seeing ComfyUI-Manager in /opt/split-core during scanner setup.
+    scanner_env = "env -u PYTHONPATH -u PIP_CONSTRAINT"
     image = image.run_commands(
-        "python -m venv /opt/split-scan",
-        "env -u PIP_CONSTRAINT /opt/split-scan/bin/pip install " + " ".join(f"'{p}'" for p in MODEL_PACKAGES),
+        f"{scanner_env} python -m venv /opt/split-scan",
+        f"{scanner_env} /opt/split-scan/bin/pip install " + " ".join(f"'{p}'" for p in MODEL_PACKAGES),
     )
     if nodes:
-        image = image.run_commands("python -m venv /opt/split-node-scan",
-                                   "env -u PIP_CONSTRAINT /opt/split-node-scan/bin/pip install guarddog==3.2.0")
+        image = image.run_commands(
+            f"{scanner_env} python -m venv /opt/split-node-scan",
+            f"{scanner_env} /opt/split-node-scan/bin/pip install guarddog==3.2.0",
+        )
     return image
 
 
