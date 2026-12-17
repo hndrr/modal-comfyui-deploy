@@ -1,19 +1,9 @@
 """Dedicated music generation with a pinned CUDA audio.cpp CLI."""
-import asyncio
-from contextlib import suppress
-import json
-import os
 from pathlib import Path
 import re
-import shutil
-import signal
-import tempfile
-import time
 import wave
 
-from comfy_split import storage
-from comfy_split.dedicated import modal_resources, require_existing_file, wait_for_allocation
-from comfy_split.state import write_json
+from comfy_split.dedicated import require_existing_file, run_cli_worker
 
 REVISION = "5c3becb5bbab461a4e5bc7ec9eb4d67fa81a3222"
 CLI = "/opt/audio.cpp/build/bin/audiocpp_cli"
@@ -154,70 +144,5 @@ async def music_worker_l40s(spec):
 
 
 async def run_worker(spec, gpu):
-    events, commands, volumes = modal_resources(("models", "output", "data"))
-    job_id = spec["id"]
-    if decision := await wait_for_allocation(spec, events, commands):
-        return decision
-    started = time.monotonic()
-    await asyncio.gather(*(vol.reload.aio() for vol in volumes.values()))
-    result_path = storage.JOBS / f"{job_id}.json"
-    marker = storage.JOBS / f"{job_id}.started.json"
-    journal = storage.STATE / "controller.json"
-    if journal.exists() and (retired := json.loads(journal.read_text()).get("retired_jobs", {}).get(job_id)):
-        return {"status": retired["status"], "history_expired": True}
-    if result_path.exists():
-        return json.loads(result_path.read_text())
-    if marker.exists():
-        return {"status": "unknown", "error": "Music generation already started without a completion record."}
-    write_json(marker, {"id": job_id, "at": time.time(), "operation": "generate", "backend": "music", "device": gpu})
-    await volumes["data"].commit.aio()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "music.wav"
-            await events.put.aio({"type": "event", "event": {"type": "executing",
-                                 "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
-            with (Path(tmp) / "render.log").open("w+b") as log:
-                timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
-                proc = await asyncio.create_subprocess_exec(
-                    *command(spec["music"], Path(storage.MOUNTS["models"]), output),
-                    stdout=log, stderr=log, start_new_session=True)
-                timeout = asyncio.timeout(timeout_seconds)
-                cancelled = False
-                try:
-                    async with timeout:
-                        while proc.returncode is None:
-                            messages = await commands.get_many.aio(20, block=False, partition=job_id)
-                            if any(msg.get("type") == "interrupt" for msg in messages):
-                                cancelled = True
-                                break
-                            await asyncio.sleep(0.5)
-                except TimeoutError:
-                    if timeout.expired():
-                        raise TimeoutError(f"Music generation timed out after {timeout_seconds}s") from None
-                    raise
-                finally:
-                    if proc.returncode is None:
-                        with suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
-                    await proc.wait()
-                if cancelled:
-                    result = {"status": "cancelled"}
-                elif proc.returncode:
-                    log.seek(max(0, log.tell() - 1500))
-                    raise RuntimeError(log.read().decode(errors="replace"))
-                else:
-                    shape = await asyncio.to_thread(waveform, output)
-                    target = storage.published_path(storage.output_tag(job_id), Path(output.name))
-                    destination = storage.OUTPUT / target
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    await asyncio.to_thread(shutil.copyfile, output, destination)
-                    await volumes["output"].commit.aio()
-                    entry = {"type": "output", "format": "audio/wav", "filename": target.name, "subfolder": target.parent.as_posix()}
-                    result = {"status": "completed", "history": {"waveform": shape, "outputs": {"1": {"audio": [entry]}},
-                              "status": {"status_str": "success", "completed": True, "messages": []}}}
-    except Exception as error:
-        result = {"status": "failed", "error": str(error)[-1500:] or type(error).__name__}
-    result.update(seconds=round(time.monotonic() - started, 3), finished_at=time.time())
-    write_json(result_path, result)
-    await volumes["data"].commit.aio()
-    return result
+    return await run_cli_worker(spec, gpu, backend="music", filename="music.wav", command=command,
+                                inspect_output=lambda path, _: ("audio", "audio/wav", {"waveform": waveform(path)}))

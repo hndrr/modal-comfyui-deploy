@@ -1,6 +1,6 @@
 # MCP の制作画面と Studio REST API
 
-H3 による動画・画像生成、audio.cpp による作曲、FlashVSR+ Turbo・RelayVSR X2/X4 による動画拡大を Modal Split の専用 GPU ワーカーで実行します。
+H3 による動画・画像生成、stable-diffusion.cpp による画像生成と編集、audio.cpp による作曲、FlashVSR+ Turbo・RelayVSR X2/X4 による動画拡大を Modal Split の専用 GPU ワーカーで実行します。
 
 - チャットから使う場合は [MCP の制作画面](#mcp-の制作画面で使う) を開きます。
 - 外部の Studio や機械クライアントは [REST API](#rest-api) を使います。Split の Worker にブラウザ版は同梱していません。
@@ -26,11 +26,41 @@ Studio ホストと Split ホストを同じブラウザ用 [Cloudflare Access �
 
 ## MCP の制作画面で使う
 
-チャットで「制作画面を開いて」と頼み、「生成」タブを開きます。H3、音楽、拡大の各フォームから生成を依頼できます。投入したジョブは「ジョブ」タブで確認できます。
+チャットで「制作画面を開いて」と頼み、「生成」タブを開きます。H3、画像生成・編集、音楽、拡大の各フォームから生成を依頼できます。投入したジョブは「ジョブ」タブで確認できます。
 
 - H3 のモデルとプリセットを選び、プロンプトを入力します。FL2VA では最初と最後のフレーム、Ref2VA では参照素材が先に表示されます。「設定」で解像度や長さ、音声を指定できます。
 - 作曲には下記のモデルが必要です。曲の設定でモデルと曲調を選び、必要に応じて歌詞を入力します。
 - 動画を拡大するには、入力素材かジョブの出力を指定して、拡大モデルと倍率を選びます。
+
+### 画像生成と編集
+
+[重みを準備](comfyui-split.md#krea-2-turbo-と-flux3-image-klein-を準備する)し、「画像生成・編集」でモデルと用途を選びます。MCP の `generate_sdcpp` と REST の `POST /jobs/sdcpp` は共通の引数を使います。どちらも1件につき PNG を1枚保存します。
+
+| モデル | 用途と `mode` | 入力画像 `refs` |
+| --- | --- | --- |
+| 両方 | テキストから生成 `txt2img`（既定） | なし |
+| `krea2_turbo` | 画風を参照 `style_reference` | 1〜2枚。Style Reference を自動適用 |
+| `krea2_turbo` | 人物を編集 `identity_edit` | 人物1枚、または背景・人物の順で2枚。Identity Edit v1.1 と画像マーカーを自動適用 |
+| `flux3_klein` | 画像を編集・合成 `edit` | 1〜10枚。1枚目が編集の基準 |
+
+- `prompt` は1〜4096文字。人物編集でも文章だけを書きます。`refs` にはアップロード済みの PNG、JPEG、WebP の静止画の入力名を渡します。
+- `width` と `height` は両方を指定し、各辺を256〜2048の16の倍数にします。省略時は1024角です。FLUX の編集では1枚目の大きさを基に、長辺を最大2048、短辺を最低256に収め、16単位に丸めます。
+- `steps` は1〜100で、Krea は8、FLUX は16が既定です。`seed` は0〜4294967295、省略または `-1` ならランダムです。
+- `loras` は保存済みの追加 LoRA を4件まで指定できます。`name` は `loras/` からの相対名、`strength` は −4〜4（既定1）です。自動適用分を重ねて指定せず、利用するモデルと互換性のあるものを選んでください。
+- `gpu` の既定は `L40S` です。大きな画像や複数参照には `RTX-PRO-6000` も選べます。自動切り替えはありません。
+
+次は背景と人物を合成するリクエストの例です。ファイル名は実際の入力名と保存名に置き換えます。
+
+```json
+{
+  "request_id": "portrait-001",
+  "model": "krea2_turbo",
+  "mode": "identity_edit",
+  "prompt": "Show this person reading a book in the park.",
+  "refs": ["park.png", "portrait.jpg"],
+  "loras": [{"name": "ink.safetensors", "strength": 0.7}]
+}
+```
 
 ### 作曲に使うモデル
 
@@ -110,6 +140,8 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | --- | --- |
 | `POST /prompt/enhance` | Workers AI で H3 用のプロンプトを強化する。本文の `prompt` は4,000文字まで。画像の場合は `mode` に `image` を指定 |
 | `POST /jobs/h3` | H3 を生成する。本文は `generate_h3` の引数（`request_id` を含む） |
+| `POST /jobs/sdcpp` | [画像生成と編集](#画像生成と編集)。本文は `generate_sdcpp` の引数（`request_id` を含む） |
+| `GET /models/loras?offset=0` | 保存済み LoRA の候補。続きは `next_offset` を `offset` に渡す |
 | `POST /jobs/music` | 音楽を生成する。本文は `generate_music` の引数。例は `{"request_id":"song-001","model":"ace_music","prompt":"Slow piano","duration":30}` |
 | `GET /library?kind=&offset=&limit=` | 所有者専用。作品一覧。種類は空欄、`audio`、`video`、`image`、`visual`（動画と画像）、`upscale`。既定32件、最大64件。次ページは `next_offset` を指定 |
 | `GET /library/<prompt_id>/<index>` | 所有者専用。保存された作品のファイルを取得 |
@@ -119,7 +151,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
 | `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
-| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_music`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
@@ -131,7 +163,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 - `upload_id` は、クライアントが決める64桁の小文字の16進数（`0-9a-f`）です。大文字を含むと 404 になります。上限は1ファイル 256 MiB です。
   - 内容が同じで名前が異なるファイルに同じ ID を使うと、2件目の開始時に 409 が返ります。ファイルの内容と名前の両方から ID を作ることを推奨します。
   - 例えば、ファイル内容の SHA-256（32バイト）に UTF-8 で符号化したファイル名を連結し、そのバイト列の SHA-256 を小文字の16進数で表します。
-- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_music`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
+- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_sdcpp`・`generate_music`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
 - `request_id` は英数字・`_`・`-` の1〜96文字で、新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
 - 応答のステータスは次のとおりです。
   - 400: Worker が受け付けない形式。`request_id` や一覧の条件が不正な場合など
@@ -182,7 +214,7 @@ curl -sS "${AUTH[@]}" -o out.mp4 "$API/jobs/<prompt_id>/outputs/0"
 
 被害の範囲は次のように抑えています。
 
-- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。中止できるのも Tela・音楽・VSR のジョブだけで、ComfyUI から投入したジョブは止められません。
+- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。中止できるのも Tela・stable-diffusion.cpp・音楽・VSR のジョブだけで、ComfyUI から投入したジョブは止められません。
 - 同時に実行される生成は、gateway の上限で最大3件です。
 - Access の管理画面で、トークンをすぐに失効・更新できます。利用は Access のログに残ります。
 

@@ -163,6 +163,43 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
 
+    async def test_sdcpp_submission_preflight_dispatch_and_replay(self):
+        from comfy_split import sdcpp, storage
+        from comfy_split.dedicated import job_workflow_payload
+        from PIL import Image
+
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",
+                   "Idempotency-Key": "remote-mcp:image"}
+        path = "/_remote_mcp/sdcpp"
+        body = {"model": "flux3_klein", "prompt": "cat", "mode": "edit", "refs": ["ref.png"], "gpu": "RTX-PRO-6000"}
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root), input=str(root)))
+        self.assertEqual((await self.client.post(path, json=body)).status, 403)
+        self.assertEqual((await self.client.post(path, headers=headers, json=body)).status, 409)
+        for name in sdcpp.components(sdcpp.normalize_request(body)[0])[0].values():
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).write_bytes(b"fixture")
+        self.assertEqual((await self.client.post(path, headers=headers, json=body)).status, 409)
+        self.assertFalse(self.control.journal.data["jobs"])
+        Image.new("RGB", (768, 512)).save(root / "ref.png")
+        receipt = await (await self.client.post(path, headers=headers, json=body)).json()
+        job = self.control.journal.data["jobs"][receipt["prompt_id"]]
+        self.assertEqual(receipt["backend"], "sdcpp")
+        self.assertEqual(await (await self.client.post(path, headers=headers, json=body)).json(), receipt)
+        self.assertEqual((await self.client.post(path, headers=headers, json={**body, "steps": 20})).status, 409)
+        worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-img")))
+        self.control.sdcpp_workers[body["gpu"]] = worker
+        await self.control.spawn(job, "generate")
+        self.worker.spawn.aio.assert_not_called()
+        args = worker.spawn.aio.await_args.args[0]["sdcpp"]
+        self.assertGreaterEqual(args["seed"], 0)
+        self.assertEqual(args["width"], 768)
+        saved = json.loads((root / "saved-jobs" / (job["id"] + ".json")).read_text())
+        replay = job_workflow_payload(saved)
+        self.assertEqual(replay["tool"], "generate_sdcpp")
+        self.assertEqual(replay["arguments"], {**args, "gpu": body["gpu"]})
+        self.assertIsNone(job_workflow_payload({"body": saved["body"]}))
+
     async def test_music_submission_preflight_retry_and_archive(self):
         from comfy_split import music, storage
         headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from comfy_split import music
+from comfy_split import dedicated, music, storage
 from scripts import prepare_music
 from tests.split.support import remote_mock, volume_mocks
 
@@ -17,13 +17,13 @@ from tests.split.support import remote_mock, volume_mocks
 class MusicTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(music.storage.MOUNTS, models=str(self.root)))
-        self.enterContext(patch.multiple(music.storage, JOBS=self.root / "jobs", STATE=self.root / "state",
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.root)))
+        self.enterContext(patch.multiple(storage, JOBS=self.root / "jobs", STATE=self.root / "state",
                                          OUTPUT=self.root / "outputs"))
         self.volumes = volume_mocks("models", "output", "data")
         self.messages = remote_mock([])
         resources = SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=self.messages), self.volumes
-        self.enterContext(patch.object(music, "modal_resources", return_value=resources))
+        self.enterContext(patch.object(dedicated, "modal_resources", return_value=resources))
         for model, name in music.PACKAGES.items():
             for filename in music.YUE_FILES if model == "yue2" else ("",):
                 path = self.root / "audio.cpp" / name / filename
@@ -55,7 +55,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["history"]["waveform"], {"duration": .01, "peaks": [1] + [0]*158 + [.5]})
             self.assertEqual(result, await music.music_worker_l4(spec))
             entry = result["history"]["outputs"]["1"]["audio"][0]
-            self.assertTrue((music.storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
+            self.assertTrue((storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
 
     def test_external_sidecars_and_reused_weights_are_checked_before_dispatch(self):
@@ -118,9 +118,9 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         spec = {"id": str(uuid4()), "music": music.normalize_request({"prompt": "test"})[0]}
         child = SimpleNamespace(returncode=None, pid=123, wait=AsyncMock())
         self.messages.aio.return_value = [{"type": "interrupt"}]
-        with patch.object(asyncio, "create_subprocess_exec", return_value=child), patch.object(music.os, "killpg") as kill:
+        with patch.object(asyncio, "create_subprocess_exec", return_value=child), patch.object(dedicated.os, "killpg") as kill:
             self.assertEqual((await music.music_worker_l40s(spec))["status"], "cancelled")
-            kill.assert_called_once_with(123, music.signal.SIGKILL)
+            kill.assert_called_once_with(123, dedicated.signal.SIGKILL)
             child.wait.assert_awaited_once()
             spec["id"] = str(uuid4())
             child.returncode = 1

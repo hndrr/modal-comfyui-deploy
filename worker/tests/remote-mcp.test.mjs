@@ -118,7 +118,7 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.deepEqual(h3.inputSchema.properties.quant.properties.vae_video_dec.enum,['int8','int4','int8:bf16']);
   const enqueue=list.result.tools.find(t=>t.name==='enqueue_workflow');
   assert.deepEqual(enqueue.inputSchema.properties.gpu.enum,['auto','auto-speed','CPU','L4','L40S','RTX-PRO-6000']);
-  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3","upscale_video"])
+  for (const name of ["get_image", "get_video", "get_audio", "upload_media", "get_workflow", "cancel_job", "get_job_progress", "list_models","calculate","get_split_status","save_workflow","visualize_workflow","list_nodes","search_custom_nodes","get_job_workflow","reuse_output","list_inputs","list_outputs","inspect_media","prepare_environment","change_node","apply_environment","discard_environment","add_model","inspect_model","remove_model","restore_model","get_admin_operation","generate_h3","generate_sdcpp","upscale_video"])
     assert.ok(list.result.tools.some(t => t.name === name));
   const appReads = ["read_split_dashboard_jobs", "convert_split_workflow", "read_split_node_choices", "read_split_thumbnails"];
   for (const name of appReads) {
@@ -542,4 +542,24 @@ test('upscale_video submits a stored video once and returns the shared job recei
   };
   const result = await callSplit(send,'upscale_video',{request_id:'up-1',filename:'reused/h3.mp4',model:'relayvsr',scale:4});
   assert.equal(JSON.parse(result.content[0].text).backend,'relayvsr');
+});
+
+test("generate_sdcpp forwards ordered references and LoRA weights through the dedicated gateway", async () => {
+  const sent=[];
+  const send=async (path,options)=>{
+    if(path==="/split/startup") return Response.json({ready:true});
+    sent.push([path,options.headers["Idempotency-Key"],JSON.parse(options.body)]);
+    return Response.json({prompt_id:"33333333-3333-4333-8333-333333333333",backend:"sdcpp",gpu:"L40S"});
+  };
+  const submit=async args=>{
+    const req=new Request("https://test.example/mcp",{method:"POST",headers:{
+      "content-type":"application/json",accept:"application/json, text/event-stream"},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"generate_sdcpp",arguments:{request_id:"img-1",...args}}})});
+    return (await (await remoteMcp(req,send,"https://test.example")).json()).result;
+  };
+  const args={model:"flux3_klein",mode:"edit",refs:["a.png","b.jpg"],prompt:"merge",width:1024,height:512,
+    loras:[{name:"ink.safetensors",strength:0.4}]};
+  assert.ok((await submit({...args,gpu:"L4"})).isError);
+  assert.ok(!(await submit(args)).isError);
+  assert.deepEqual(sent,[["/_remote_mcp/sdcpp","remote-mcp:img-1",args]]);
 });

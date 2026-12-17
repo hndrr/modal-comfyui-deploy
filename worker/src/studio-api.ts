@@ -7,6 +7,7 @@ import {readAtMost} from "./bounded-response.ts";
 // Studio shares dedicated generation routes with MCP. Project and library access is owner-only.
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
+const jobTools = new Map([["h3","generate_h3"], ["music","generate_music"], ["sdcpp","generate_sdcpp"], ["upscale","upscale_video"]]);
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
 const REQUEST_ID = /^[a-zA-Z0-9_-]{1,96}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -215,10 +216,11 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         if (ids.length > 64 || !ids.every(id => UUID.test(id))) return json({error:"ids must be up to 64 prompt_ids."}, 400);
         return reply(await run("read_split_dashboard_jobs", {prompt_ids:ids.map(id => id.toLowerCase())}));
       }
-      if (parts.length === 2 && (parts[1] === "h3" || parts[1] === "upscale" || parts[1] === "music") && method === "POST") {
+      const submitTool = jobTools.get(parts[1]);
+      if (parts.length === 2 && submitTool && method === "POST") {
         const args = await body(request);
         if (!args) return json({error:"Expected a JSON object with request_id of 1-96 letters, digits, _ or -."}, 400);
-        return reply(await run(parts[1] === "h3" ? "generate_h3" : parts[1] === "music" ? "generate_music" : "upscale_video", args));
+        return reply(await run(submitTool, args));
       }
       const prompt_id = parts[1]?.toLowerCase() ?? "";
       if (!UUID.test(prompt_id)) return json({error:"Not found."}, 404);
@@ -237,14 +239,14 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         const plan = await callSplit(send, "get_job_workflow", {prompt_id}, origin);
         if (plan.isError) return reply(plan);
         const tool = (data(plan) as {tool?:unknown})?.tool;
-        if (tool !== "generate_h3" && tool !== "generate_music" && tool !== "upscale_video")
-          return json({error:"Studio can cancel only generate_h3, generate_music and upscale_video jobs."}, 403);
+        if (typeof tool !== "string" || ![...jobTools.values()].includes(tool))
+          return json({error:"Studio can cancel only dedicated generation jobs."}, 403);
         return reply(await run("cancel_job", {prompt_id}));
       }
       if (parts.length === 4 && parts[2] === "outputs" && method === "GET" && /^\d{1,6}$/.test(parts[3]))
         return await output(request, await lookup(prompt_id,Number(parts[3])), mediaSend ?? send, Number(parts[3]));
     }
-    if (method === "GET" && parts.length === 2 && parts[0] === "models" && ["diffusion_models","refmods","model_patches","dials","latent_upscale_models","controlnet"].includes(parts[1])) {
+    if (method === "GET" && parts.length === 2 && parts[0] === "models" && ["diffusion_models","loras","refmods","model_patches","dials","latent_upscale_models","controlnet"].includes(parts[1])) {
       const offset = q.get("offset") ?? "0";
       if (!/^\d{1,9}$/.test(offset)) return json({error:"Invalid offset."},400);
       return reply(await run("list_models",{source:"storage",category:parts[1],query:".safetensors",offset:Number(offset),limit:200}));

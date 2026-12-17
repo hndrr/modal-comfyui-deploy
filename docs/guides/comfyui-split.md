@@ -40,6 +40,38 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
     ```
   - 依存パッケージの保護制約や保存済み環境の移行手順は、[内部仕様・API・検証手順のリリース解決と依存制約](split-internals.md#リリース解決と依存制約の移行)を参照してください。
 
+#### Krea 2 Turbo と FLUX.3 Image Klein を準備する
+
+[stable-diffusion.cpp 専用ワーカー](../../comfy_split/sdcpp.py) は固定リビジョンの CUDA 版を Modal でビルドし、モデル Volume から重みを読みます。生成時の外部通信と自動ダウンロードは無効です。
+
+1. [マニフェスト](../../scripts/sdcpp-models.json) に記載の配布元で各モデルの利用条件とアクセス権を確認します。[モデル保存用の設定](../../preserve_model.py) に合わせて Modal Secret に `HF_TOKEN` を用意し、対象プロファイルとモデル Volume を確認します。
+2. 次のコマンドで INT8 ConvRot の本体と共通の Qwen3-VL 4B、各 VAE、Krea の画風参照・人物編集用 LoRA を用意します。準備には CPU と保存容量を使います。
+
+   ```sh
+   ./scripts/modal.sh run scripts/prepare_models.py --manifest scripts/sdcpp-models.json --missing-only
+   ```
+
+   同じ保存先にあるファイルは SHA-256 が一致すれば再利用し、不一致なら上書きせず停止します。片方のモデルだけ導入する場合は、マニフェストを手元にコピーし、対象の本体、共通エンコーダー、対応する VAE（Krea は Wan 2.1、FLUX は FLUX.2）と使うモードの LoRA を残します。任意の追加 LoRA は対応する SafeTensors を `loras/` に別途保存します。
+3. 上記の画像ビューア移行時の例外を除き、次の順に反映します。配信用 CPU を使わない環境では2行目を省きます。
+
+   ```sh
+   ./scripts/modal.sh deploy splitapp.py
+   ./scripts/modal.sh deploy -m comfy_split.mediaapp
+   (cd worker && npm run deploy)
+   ```
+
+4. MCP のツール一覧を更新して `generate_sdcpp` を確認します。独立した Split Studio はその README の配信手順で最後に更新します。実機確認では、まず各モデルで小さな画像を1枚ずつ生成し、次に[参照画像を使う各モード](split-studio.md#画像生成と編集)で入力順、PNG の寸法、履歴の再利用を確認します。GPU の使用量、所要時間、料金は実環境で確認してください。
+
+##### 専用ワーカーに対応していない版に戻す場合
+
+旧版のゲートウェイは、保存された `sdcpp` ジョブを通常の ComfyUI に送る可能性があります。次の順序で切り戻してください。
+
+1. 先に Worker を旧版に戻し、MCP の `generate_sdcpp` と Studio の `POST /studio/api/v1/jobs/sdcpp` の新規受付を止めます。Split 本体は対応版のままにします。
+2. MCP の `queue` と `get_job_progress` で、GPU の割り当て待ちを含む対象ジョブを確認します。完了を待つか `cancel_job` で中止し、全件が `completed`、`cancelled`、`failed` のいずれかになるまで待ちます。`unknown` が残る場合は[結果不明ジョブの復旧手順](split-internals.md#結果不明unknownジョブの復旧と運用上の注意)に従います。
+3. 専用 GPU の停止を確認してから Split 本体を戻します。新旧ゲートウェイを同じ状態 Volume に同時接続しないでください。
+
+専用 GPU も入力・出力・ジョブ記録の Volume を共有します。いずれかのプールの稼働状況を取得できない間は、常時起動モードへの移行、GPU での環境検証、[共有ストレージの自動清掃](split-internals.md#自動清掃クリーンアップルール)を保留します。管理 API の応答と両 GPU 関数のデプロイ状態を確認してください。ゲートウェイは自動で再照会します。
+
 #### MiniMax-H3 を MCP から使う構成の更新
 
 Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 ワーカーを構築します。使用したタグはデプロイログの `Split Tela release` に表示されます。過去の安定版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
