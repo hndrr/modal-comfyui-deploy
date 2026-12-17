@@ -19,6 +19,7 @@ async function setup(t, bindings={}) {
   const sign = claims => new SignJWT({type:"app", ...claims}).setProtectedHeader({alg:"RS256", kid:jwk.kid})
     .setIssuer(team).setAudience("browser").setExpirationTime("5m").sign(privateKey);
   const hits = [];
+  const projects = new Map();
   t.mock.method(globalThis, "fetch", async r => {
     if (r === team + "/cdn-cgi/access/certs") return Response.json({keys:[jwk]});
     hits.push(r);
@@ -37,6 +38,9 @@ async function setup(t, bindings={}) {
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
     if (path === "/_remote_mcp/studio") {
       const data=await r.clone().json();
+      if(data.action==="save")projects.set(data.id,data.project);
+      if(data.action==="load"&&projects.has(data.id))return Response.json({id:data.id,...projects.get(data.id)});
+      if(data.action==="projects")return Response.json({items:[]});
       if(data.action==="library"&&data.kind==="video")return Response.json({error:"This client requires split mode."},{status:409});
       if(data.action==="library"&&data.kind==="image")return new Response("Invalid query",{status:400});
       if(data.action==="output")return Response.json({filename:"take.wav",subfolder:"saved"});
@@ -336,6 +340,40 @@ test("enhancement reports an unavailable model binding or an incomplete prompt",
     assert.equal(response.status, 502);
     assert.match((await response.json()).error, /強化の結果/);
   }
+});
+
+test("MV projects retain cues, references and positions, and rejected saves preserve the last version",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const base="/studio/api/v1/projects",path=base+"/"+TELA;
+  assert.deepEqual(await (await call(base,owner)).json(),{items:[],capabilities:{timeline_mv:true}});
+  const timeline={sources:[
+    {id:"song",name:"Music",kind:"audio",file:"song.wav"},
+    {id:"still",name:"Still",kind:"image",file:"still.jpg"},
+    {id:"clip",name:"Clip",kind:"video",job:SD,index:0}
+  ],tracks:[],clips:[],from:0,to:0,master:1};
+  const shot={id:"one",start:2,end:4,text:"空",prompt:"青空",refs:["still"],takes:["still","clip"],take:"clip",offset:1,sing:true};
+  const mv={song:"song",from:2,to:6,style:"film",common:["still"],roles:{still:"背景"},
+    positions:{timeline:{x:-20,y:0},still:{x:0,y:0}},sections:[{start:0,end:6,text:"A"}],
+    lyrics:[{start:2.5,end:4,text:"歌詞"}],shots:[shot]};
+  const put=(board,token=owner)=>call(path,token,{method:"PUT",headers:{Origin:"https://"+host},
+    body:JSON.stringify({name:"Mix",timeline:{...timeline,mv:board}})});
+  assert.equal((await put(undefined)).status,200);
+  assert.deepEqual((await (await call(path,owner)).json()).timeline,timeline);
+  assert.equal((await put(mv)).status,200);
+  const count=hits.length;
+  for(const change of [{song:"still"},{to:1},{lyrics:[...mv.lyrics,...mv.lyrics]},
+    {shots:[{...shot,take:"missing"}]},{shots:[{...shot,refs:["clip"]}]},{common:["missing"]},
+    {positions:{missing:{x:0,y:0}}},{url:"https://example.com/private"}]){
+    const response=await put({...mv,...change});
+    assert.equal(response.status,400);
+    assert.match((await response.json()).error,/MV|ショット|timeline.mv/);
+  }
+  assert.equal((await put({...mv,style:"x".repeat(256*1024)})).status,413);
+  assert.equal((await put(mv,service)).status,403);
+  assert.equal(hits.length,count);
+  assert.deepEqual((await (await call(path,owner)).json()).timeline,{...timeline,mv});
 });
 
 test("project saves accept adjacent video clips with floating-point rounding at a cut",async t=>{

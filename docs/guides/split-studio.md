@@ -151,8 +151,8 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/music` | 音楽を生成する。本文は `generate_music` の引数。例は `{"request_id":"song-001","model":"ace_music","prompt":"Slow piano","duration":30}` |
 | `GET /library?kind=&offset=&limit=` | 所有者専用。作品一覧。種類は空欄、`audio`、`video`、`image`、`visual`（動画と画像）、`upscale`。既定32件、最大64件。次ページは `next_offset` を指定 |
 | `GET /library/<prompt_id>/<index>` | 所有者専用。保存された作品のファイルを取得 |
-| `GET /projects`、`GET /projects/<uuid>` | 所有者専用。プロジェクトの一覧と詳細 |
-| `PUT /projects/<uuid>` | 所有者専用。[プロジェクト形式](../../worker/src/studio-project.ts) の `name` と `timeline` を保存 |
+| `GET /projects`、`GET /projects/<uuid>` | 所有者専用。一覧の応答には `items` と `capabilities.timeline_mv` を含む。詳細では保存したタイムラインを返す |
+| `PUT /projects/<uuid>` | 所有者専用。[プロジェクト形式](../../worker/src/studio-project.ts) の `name` と `timeline` を保存。本文は256 KiBまで |
 | `GET /sources?filename=<入力名>` | 所有者専用。保存した入力素材を取得 |
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
@@ -176,6 +176,14 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
   - 409: Modal の検証で拒否された内容。H3 の `frames` が不正な場合や、同じ `request_id` で内容が違う場合など。理由は `error` に入ります
   - 404: ジョブや出力、ファイルが見つからない場合
   - 503（`Retry-After: 2`）: split の CPU が起動中か、保存先が一時的に使えない場合。数秒待って同じ内容を送り直します
+
+### MVプロジェクトを保存する
+
+最初に `GET /projects` で `capabilities.timeline_mv === true` を確認します。未対応の保存先ではMV情報が失われるため、MVを送信せず端末に残してください。従来のプロジェクトはそのまま読み書きできます。
+
+任意の `timeline.mv` には対象音源のID `song`、使用区間 `from`・`to`、曲構成 `sections`、歌詞 `lyrics`、ショット `shots`、画風 `style`、共通画像 `common`、画像の役割 `roles`、ノード座標 `positions` を指定します。時刻は原曲先頭からの秒数です。各レーンでは区間を昇順に並べ、使用区間の外側も保持できます。
+
+素材は `timeline.sources` のIDで参照します。ショットの `refs` は画像、`takes` は画像または動画で、採用した `take` はその候補に含めます。座標のキーは `timeline` または画像・動画のIDです。メディア本体や署名付きURLは含めません。参照や区間が不正な場合は400、サイズ超過は413を返し、前回の保存内容を維持します。
 
 ### 例
 
