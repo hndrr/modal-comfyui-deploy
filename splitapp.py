@@ -292,13 +292,13 @@ async def cpu_worker(spec):
     return await run_job(spec)
 
 
-# Dedicated MiniMax-H3 inference workers (zero PyTorch/ComfyUI, network blocked).
-tela_image = modal.Image.debian_slim(python_version="3.12").apt_install("curl", "ca-certificates", "ffmpeg")
+# H3 and RelayVSR share the same verified Tela archive.
+tela_base = modal.Image.debian_slim(python_version="3.12").apt_install("curl", "ca-certificates", "ffmpeg")
 # The deployed workers already run the built image. Resolve the release only on the client.
 if modal.is_local():
     tela_url, tela_sha256, tela_tag = tela_release()
     cpu_image = cpu_image.env({"SPLIT_TELA_VERSION": tela_tag})
-    tela_image = tela_image.env({"SPLIT_TELA_VERSION": tela_tag}).run_commands(
+    tela_base = tela_base.env({"SPLIT_TELA_VERSION": tela_tag}).run_commands(
         f"curl -fsSL --retry 3 {tela_url} -o /tmp/{TELA_TARBALL}",
         f"echo '{tela_sha256}  /tmp/{TELA_TARBALL}' | sha256sum --check -",
         "mkdir -p /opt/tela",
@@ -306,7 +306,7 @@ if modal.is_local():
         f"rm -f /tmp/{TELA_TARBALL}",
     )
 tela_image = (
-    tela_image.pip_install("modal==1.7.0")
+    tela_base.pip_install("modal==1.7.0")
     .add_local_dir(
         "comfy_split",
         "/opt/split/comfy_split",
@@ -367,7 +367,7 @@ flashvsr_worker = app.function(
     **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["flashvsr"], "image": flashvsr.image().env(upscale_env)}
 )(flashvsr.flashvsr_worker)
 relayvsr_worker = app.function(
-    **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["relayvsr"], "image": relayvsr.image().env(upscale_env)}
+    **{**upscale_options, "gpu": flashvsr.MODEL_GPUS["relayvsr"], "image": relayvsr.image(tela_base).env(upscale_env)}
 )(relayvsr.relayvsr_worker)
 
 

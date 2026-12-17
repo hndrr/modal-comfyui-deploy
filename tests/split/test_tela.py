@@ -549,6 +549,92 @@ class TelaValidationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tela.normalize_request({**request, **invalid})
 
+    def test_text_int4_and_fp16_decoder_follow_installed_tela(self):
+        raw = {"mode": "fl2va", "prompt": "rain", "quant": {"text": "int4"}}
+
+        def validate(args):
+            return tela.validate_request(args, models_root=self.models, input_root=self.inputs)[0]
+
+        with patch.object(tela, "TELA_VERSION", (0, 5, 21)):
+            self.assertIn("text=int4", tela.build_serve_command(validate(raw)))
+            for quant in ({"text": "w4a16"}, {"vae_video_dec": "fp16"}):
+                with self.assertRaisesRegex(ValueError, "v0.5.22"):
+                    validate({**raw, "quant": quant})
+        with patch.object(tela, "TELA_VERSION", (0, 5, 22)):
+            with self.assertRaisesRegex(ValueError, "text_encoder"):
+                validate(raw)
+            self.assertIn("text=w4a16", tela.build_serve_command(validate({**raw, "quant": {"text": "w4a16"}})))
+            (self.models / "text_encoders" / tela.W4A8_TEXT_ENCODER).touch()
+            (self.models / "text_encoders" / tela.REQUIRED_TEXT_ENCODER).unlink()
+            raw["quant"]["vae_video_dec"] = "fp16"
+            with self.assertRaisesRegex(ValueError, "video_vae_decode"):
+                validate(raw)
+            (self.models / "vae" / tela.VIDEO_VAE_INT8).unlink()
+            (self.models / "vae" / tela.VIDEO_VAE_FP16).touch()
+            spec = validate(raw)
+            self.assertEqual(tela.allowed_gpus(spec), tela.TELA_GPUS)
+            self.assertIn("vae-video-dec=fp16", tela.build_serve_command(spec))
+            self.assertIn("text=int4", tela.build_serve_command(spec))
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 23))
+    def test_spectral_is_per_render_and_checks_schedule_before_dispatch(self):
+        base = {"mode": "fl2va", "prompt": "rain", "size": "512x384", "steps": 4}
+        plain = tela.normalize_request(base)[0]
+        for value in ("on", "on:0.01:0.65", "fixed:0.5@0,1@2", "fixed:16x20@0,24x32@2"):
+            with self.subTest(value=value):
+                spec = tela.normalize_request({**base, "spectral": value})[0]
+                self.assertEqual(tela.normalize_request(spec)[0], spec)
+                self.assertEqual(tela.build_serve_command(spec), tela.build_serve_command(plain))
+                self.assertEqual(tela.build_render_payload(spec, Path("out.mp4"))["options"], ["spectral=" + value])
+        image = tela.normalize_request({"mode": "image", "prompt": "rain", "spectral": "on"})[0]
+        self.assertEqual(tela.build_render_payload(image, Path("out.png"))["options"], ["spectral=on"])
+        self.assertNotIn("options", tela.build_render_payload(plain, Path("out.mp4")))
+        for invalid in ("", True, "on:0", "on:0.2:1.1", "fixed:", "fixed:0.4@1", "fixed:0.7@0,0.5@2",
+                        "fixed:0.5@0,1@0", "fixed:1@4", "fixed:0.5@0,1@4", "fixed:26x32@0", "fixed:15x16@0"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "spectral"):
+                tela.normalize_request({**base, "spectral": invalid})
+        for conflict in ({"sampler": "res_2s"}, {"window_frames": 90}, {"canvas": "guide.mp4"},
+                         {"slg": {"blocks": [0]}}, {"stop_after_step": 2}, {"knots": "0.8,0.3,0"}):
+            with self.subTest(conflict=conflict), self.assertRaisesRegex(ValueError, "spectral"):
+                tela.normalize_request({**base, **conflict, "spectral": "on"})
+        with patch.object(tela, "TELA_VERSION", (0, 5, 22)):
+            self.assertEqual(tela.normalize_request({**base, "spectral": "off"})[0], plain)
+            with self.assertRaisesRegex(ValueError, "v0.5.23"):
+                tela.normalize_request({**base, "spectral": "on"})
+
+    @patch.object(tela, "TELA_VERSION", (0, 5, 23))
+    def test_fixed_spectral_uses_effective_step_count_and_requires_known_dimensions(self):
+        for preset in ({"preset": "ref2va_pika6", "refs": ["ref.png"]}, {"preset": "image_pdd6"}):
+            with self.subTest(preset=preset):
+                raw = dict(preset, prompt="rain", spectral="fixed:0.5@0,1@5")
+                spec = tela.normalize_request(raw)[0]
+                self.assertNotIn("steps", spec)
+                self.assertEqual(tela.normalize_request(spec)[0], spec)
+                raw["spectral"] = "fixed:0.5@0,1@6"
+                with self.assertRaisesRegex(ValueError, "spectral steps"):
+                    tela.normalize_request(raw)
+                self.assertEqual(tela.normalize_request(dict(raw, steps=7))[0]["steps"], 7)
+
+        raw = dict(mode="fl2va", prompt="rain", sampler="piflow", spectral="fixed:0.5@0,1@5")
+        with self.assertRaisesRegex(ValueError, "spectral steps"):
+            tela.normalize_request(raw)
+        self.assertNotIn("steps", tela.normalize_request(dict(raw, spectral="fixed:0.5@0,1@3"))[0])
+        self.assertEqual(tela.normalize_request(dict(raw, steps=6))[0]["steps"], 6)
+        self.assertEqual(tela.normalize_request(dict(raw, preset="fl2va_turbo8"))[0]["knots"], tela.FL2VA_8STEP_KNOTS)
+
+        raw = dict(mode="image", prompt="rain", spectral="fixed:0.5@0,1@2", checkpoint="other.safetensors")
+        with self.assertRaisesRegex(ValueError, "steps or knots"):
+            tela.normalize_request(raw)
+        with self.assertRaisesRegex(ValueError, "spectral steps"):
+            tela.normalize_request(dict(raw, knots="1,0.5,0"))
+        tela.normalize_request(dict(raw, knots="1,0.7,0.3,0", size="0.92mp"))
+
+        raw = dict(mode="fl2va", prompt="rain", steps=4, spectral="fixed:16x20@0")
+        for dims in ({}, {"size": "0.05mp"}, {"size": "0.92mp"}):
+            with self.subTest(dims=dims), self.assertRaisesRegex(ValueError, "size=WxH"):
+                tela.normalize_request({**raw, **dims})
+        tela.normalize_request(dict(raw, width=320, height=256))
+
     def test_compact_text_encoders_and_gpu_selection(self):
         request = {"mode": "image", "prompt": "ok"}
         original = tela.normalize_request(request)[0]

@@ -3,11 +3,6 @@ import ctypes as ct
 from itertools import islice
 from pathlib import Path
 
-from comfy_split.release import TELA_REPO, TELA_TARBALL
-
-# Pin the tested upscaler independently of H3's deployment-time version selection.
-TELA_TAG = "v0.5.20"
-TELA_SHA256 = "dab5251d125615d40a5582885b649e90bce7a2dab7bdd65ddb8ecf45065046ca"
 MODEL_REPO = "Comfy-Org/RelayVSR"
 MODEL_REV = "202c35eb0a5bb64b7017d5a09ea9acea87b7a081"
 WEIGHTS = {
@@ -20,17 +15,10 @@ MODEL_FILES = tuple(name for pair in WEIGHTS.values() for name in pair)
 INTERVAL = 15
 
 
-def image():
-    import modal
-
-    url = f"https://github.com/{TELA_REPO}/releases/download/{TELA_TAG}/{TELA_TARBALL}"
+def image(tela_base):
     weights = f"https://huggingface.co/{MODEL_REPO}/resolve/{MODEL_REV}"
-    return (modal.Image.debian_slim(python_version="3.12")
-            .apt_install("curl", "ca-certificates", "ffmpeg", "gcc", "libc6-dev")
-            .run_commands(f"curl -fsSL --retry 3 {url} -o /tmp/tela.tgz",
-                          f"echo '{TELA_SHA256}  /tmp/tela.tgz' | sha256sum --check -",
-                          "mkdir -p /opt/tela && tar -xzf /tmp/tela.tgz -C /opt/tela && rm /tmp/tela.tgz",
-                          "mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
+    return (tela_base.apt_install("gcc", "libc6-dev")
+            .run_commands("mkdir -p /opt/models/diffusion_models /opt/models/vae", *(
                               f"curl -fsSL --retry 3 {weights}/{name} -o /opt/models/{name}" for name in MODEL_FILES))
             .pip_install("av==15.1.0", "numpy")
             .add_local_file(Path(__file__).with_suffix(".c"), "/tmp/relayvsr.c", copy=True)
