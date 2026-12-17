@@ -37,12 +37,12 @@ async function setup(t, bindings={}) {
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
     if (path === "/_remote_mcp/studio") {
       const data=await r.clone().json();
-      if(data.action==="scenes_status")return Response.json({enabled:true});
-      if(data.action==="scenes")return data.filename==="slow.mp4"
-        ?Response.json({error:"Timed out"},{status:504}):Response.json({cuts:[1,2]});
       if(data.action==="library"&&data.kind==="video")return Response.json({error:"This client requires split mode."},{status:409});
       if(data.action==="library"&&data.kind==="image")return new Response("Invalid query",{status:400});
       if(data.action==="output")return Response.json({filename:"take.wav",subfolder:"saved"});
+      if(data.action==="scenes_status")return Response.json({enabled:true});
+      if(data.action==="scenes")return data.filename==="slow.mp4"
+        ?Response.json({error:"Timed out"},{status:504}):Response.json({cuts:[1,2]});
       return Response.json(data);
     }
     if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
