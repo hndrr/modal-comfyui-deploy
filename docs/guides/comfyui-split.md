@@ -42,7 +42,7 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 #### MiniMax-H3 を MCP から使う構成の更新
 
-Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 と RelayVSR X2/X4 のワーカーを構築します。両方に同じ版を使います。使用したタグはデプロイログの `Split Tela release` に表示されます。過去の安定版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
+Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 と RelayVSR X2/X4 のワーカーを構築します。両方に同じ版を使います。使用したタグはデプロイログの `Split Tela release` に表示されます。RelayVSR X4 と C API のため、過去の安定版に戻す場合も v0.5.20 以降を選んでください。特定の版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 

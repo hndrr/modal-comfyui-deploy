@@ -99,7 +99,7 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 
 Tela v0.5.21 以降では、`generate_h3` で [動画の延長（`extend`）](usage.md#h3-で動画を延長する)、[元の映像への音声生成（`dub`）](usage.md#h3-で元の映像に音声を付ける)、[画像と動画の生成調整（`guidance` と `slg`）](usage.md#h3-の-guidance-と-slg-を調整する)ができます。
 
-`generate_h3` の [テキストの量子化](usage.md#h3-のテキストの量子化を選ぶ)では、Tela v0.5.22 以降の `int4` は `w4a8` と同じです。従来の動作には `w4a16` を指定します。動画の復号では `fp16` を選べます。v0.5.23 以降では [Spectral Tracing](usage.md#spectral-tracing-で生成中の解像度を変える) を `spectral` で指定できます。
+`generate_h3` の [テキストの量子化](usage.md#h3-のテキストの量子化を選ぶ)では、Tela v0.5.22 以降の `int4` は `w4a8` と同じです。従来の動作には v0.5.21 以前では `int4`、v0.5.22 以降では `w4a16` を指定します。`w4a16` と動画の復号の `fp16` はどちらも v0.5.22 以降が必要です。v0.5.23 以降では [Spectral Tracing](usage.md#spectral-tracing-で生成中の解像度を変える) を `spectral` で指定できます。
 
 Tela v0.5.20 以降では、`generate_h3` に [ControlNet・Steering Vectors・Spark のブロック順](usage.md#h3-の構図と動きを制御する)を指定できます。動画の高解像度生成には [`latent_upscaler`](usage.md#3d-conv-と自動-selflift) を使います。[手動 SelfLift](usage.md#selflift-を手動で再開する) は `stop_after_step` で途中保存し、次のジョブに `resume_from` と `resume_step` を指定します。途中保存ジョブには公開出力がありません。
 

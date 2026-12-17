@@ -11,7 +11,7 @@ export function spectralSettings(value="off") {
     unit:rows[0].width?"pixels":"scale",rows};
 }
 
-export function spectralOption(settings:ReturnType<typeof spectralSettings>,steps:number,size:string) {
+export function spectralOption(settings:ReturnType<typeof spectralSettings>,steps:number|undefined,size:string) {
   const {mode,delta,minScale,unit,rows}=settings;
   if(mode==="off")return {};
   if(mode==="on")return {value:"on"};
@@ -20,7 +20,10 @@ export function spectralOption(settings:ReturnType<typeof spectralSettings>,step
     if(!minScale||!(Number(minScale)>=0&&Number(minScale)<=1))return {error:"開始倍率は 0〜1 で指定してください。"};
     return {value:"on:"+Number(delta)+":"+Number(minScale)};
   }
+  if(steps===undefined)return {error:"このモデルで手動設定を使うには、生成ステップ数を指定してください。"};
   const [width,height]=size.split("x").map(Number);
+  if(unit==="pixels"&&!(width>0&&height>0))
+    return {error:"出力が MP 指定の場合は倍率を使ってください。幅と高さで指定するには出力解像度をピクセルで選んでください。"};
   const stages:string[]=[];
   let lastStep=-1,lastW=0,lastH=0;
   for(const row of rows){

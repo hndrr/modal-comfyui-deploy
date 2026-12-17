@@ -258,6 +258,8 @@ def _validate_spectral(value, steps, width, height):
         return
     if not value.startswith("fixed:"):
         raise ValueError("spectral must be on, on:delta[:min_scale], fixed:schedule or off")
+    if steps is None:
+        raise ValueError("fixed spectral schedules need steps or knots for a custom checkpoint")
     previous_step = -1
     previous = ()
     for item in value[6:].split(","):
@@ -266,7 +268,7 @@ def _validate_spectral(value, steps, width, height):
             raise ValueError("spectral fixed stages must use scale@step or latent_HxW@step")
         scale, h, w, index = stage.groups()
         step = int(index)
-        if (previous_step < 0 and step != 0) or not previous_step < step < (steps or 100):
+        if (previous_step < 0 and step != 0) or not previous_step < step < steps:
             raise ValueError("spectral steps must start at 0, increase and stay below the sampling step count")
         if scale:
             current = (float(scale),)
@@ -276,7 +278,9 @@ def _validate_spectral(value, steps, width, height):
             current = (int(h), int(w))
             if any(n < 2 or n > 512 or n % 2 for n in current):
                 raise ValueError("spectral latent dimensions must be even numbers in 2..512")
-            if width and (current[0] * 16 > height or current[1] * 16 > width):
+            if width is None:
+                raise ValueError("spectral latent dimensions require size=WxH or width and height; use scale@step for MP")
+            if current[0] * 16 > height or current[1] * 16 > width:
                 raise ValueError("spectral stage exceeds the output dimensions")
         if previous and (len(previous) != len(current) or any(a > b for a, b in zip(previous, current))):
             raise ValueError("spectral stages must use the same units and must not shrink")
@@ -862,7 +866,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         if knots and float(knots.split(",")[0]) < 0.999:
             raise ValueError("spectral requires a pure-noise start (first knot >= 0.999)")
         w, h = (map(int, size.split("x")) if size and "x" in size else (width, height))
-        _validate_spectral(spectral, knots.count(",") if knots else steps, w, h)
+        spectral_steps = knots.count(",") if knots else steps
+        if spectral_steps is None and checkpoint == DEFAULT_CHECKPOINTS[mode]:
+            # Validate the built-in six-step schedule without overriding Tela's knots.
+            spectral_steps = 6
+        _validate_spectral(spectral, spectral_steps, w, h)
         advanced["spectral"] = spectral
     if multi_window:
         if "guidance" in advanced or "slg" in advanced:

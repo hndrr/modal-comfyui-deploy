@@ -57,6 +57,9 @@ def tela_release():
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not tag:
         raise ValueError(f"Expected a published stable Tela release for {ref}")
+    version = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", tag)
+    if version and tuple(map(int, version.groups())) < (0, 5, 20):
+        raise ValueError(f"RelayVSR X4 and the tela/engine.h C API require Tela v0.5.20 or later, got {tag}")
     asset = next((a for a in release["assets"] if a["name"] == TELA_TARBALL), {})
     digest = re.fullmatch(r"sha256:([0-9a-f]{64})", asset.get("digest") or "")
     if not digest:

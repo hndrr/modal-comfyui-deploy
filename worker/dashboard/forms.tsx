@@ -314,7 +314,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const remake=preset.startsWith("viggle_remake_");
   const turbo=preset==="fl2va_turbo8",anyflow=preset.startsWith("anyflow2");
   const inheritedSteps=turbo?"8":anyflow?"4":"6";
-  const modelSchedule=!!checkpoint&&!turbo&&!anyflow&&!remake;
+  const modelSchedule=!!checkpoint&&checkpoint!==MODEL_CHECKPOINT[mode]&&!turbo&&!anyflow&&!remake;
   const stepLabel=modelSchedule?"ステップ数は重みファイルから取得":inheritedSteps+"ステップ";
   const inheritedSampler=turbo||anyflow||remake||mode==="image"?"euler":"lcm";
   const inheritedShift=turbo?"6/3":"12/3";
@@ -324,7 +324,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
   const hasKeyframes=remake||!!first||!!last||referenceImages.some(ref=>ref.pin!=="");
   const gpuAuto=dit==="w4a4"||mode!=="image"&&vae==="int4"?"L40S":"RTX PRO 6000";
   const [spectral,setSpectral]=useState(()=>spectralSettings());
-  const spectralSteps=Number(steps||(modelSchedule?"100":inheritedSteps));
+  const spectralSteps=steps?Number(steps):modelSchedule?undefined:Number(inheritedSteps);
   const trace=spectralOption(spectral,spectralSteps,size);
   const conflict=remake?"Viggle Remake":dubbing?"音声生成（映像固定）":clips.length?"動画の延長":
     guided?"Guidance":layerIds.length?"SLG":canvas?"編集元":sampler==="res_2s"?"res_2s":
@@ -567,7 +567,7 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
             rows:spectral.rows.filter((_,j)=>j!==i)})}>削除</Button>}
         </div>
       })}
-      <Button className="c-button" isDisabled={spectral.rows.length>=spectralSteps} onPress={()=>{
+      <Button className="c-button" isDisabled={!!trace.error||spectralSteps===undefined||spectral.rows.length>=spectralSteps} onPress={()=>{
         const [w,h]=size.split("x");
         setSpectral({...spectral,rows:[...spectral.rows,{step:String(Number(spectral.rows.at(-1)!.step)+1),
           scale:"1",width:h?w:"",height:h??""}]});

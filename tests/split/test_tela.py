@@ -602,6 +602,32 @@ class TelaValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "v0.5.23"):
                 tela.normalize_request({**base, "spectral": "on"})
 
+    @patch.object(tela, "TELA_VERSION", (0, 5, 23))
+    def test_fixed_spectral_uses_effective_step_count_and_requires_known_dimensions(self):
+        for preset in ({"preset": "ref2va_pika6", "refs": ["ref.png"]}, {"preset": "image_pdd6"}):
+            with self.subTest(preset=preset):
+                raw = dict(preset, prompt="rain", spectral="fixed:0.5@0,1@5")
+                spec = tela.normalize_request(raw)[0]
+                self.assertNotIn("steps", spec)
+                self.assertEqual(tela.normalize_request(spec)[0], spec)
+                raw["spectral"] = "fixed:0.5@0,1@6"
+                with self.assertRaisesRegex(ValueError, "spectral steps"):
+                    tela.normalize_request(raw)
+                self.assertEqual(tela.normalize_request(dict(raw, steps=7))[0]["steps"], 7)
+
+        raw = dict(mode="image", prompt="rain", spectral="fixed:0.5@0,1@2", checkpoint="other.safetensors")
+        with self.assertRaisesRegex(ValueError, "steps or knots"):
+            tela.normalize_request(raw)
+        with self.assertRaisesRegex(ValueError, "spectral steps"):
+            tela.normalize_request(dict(raw, knots="1,0.5,0"))
+        tela.normalize_request(dict(raw, knots="1,0.7,0.3,0", size="0.92mp"))
+
+        raw = dict(mode="fl2va", prompt="rain", steps=4, spectral="fixed:16x20@0")
+        for dims in ({}, {"size": "0.05mp"}, {"size": "0.92mp"}):
+            with self.subTest(dims=dims), self.assertRaisesRegex(ValueError, "size=WxH"):
+                tela.normalize_request({**raw, **dims})
+        tela.normalize_request(dict(raw, width=320, height=256))
+
     def test_compact_text_encoders_and_gpu_selection(self):
         request = {"mode": "image", "prompt": "ok"}
         original = tela.normalize_request(request)[0]
