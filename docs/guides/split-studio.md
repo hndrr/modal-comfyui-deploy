@@ -160,6 +160,8 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
+| `GET /inputs/scenes` | 所有者専用。カット点を解析できる環境では `{"enabled":true}` を返す |
+| `POST /inputs/scenes` | 所有者専用。アップロード済み動画の映像をCPUで解析する |
 | `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
 | `POST /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
 | `PUT /uploads/<upload_id>?offset=<n>` | 本文に 8 MiB 以下の1パートを送る |
@@ -192,9 +194,23 @@ curl -sS "${AUTH[@]}" "$API/jobs/<prompt_id>"
 curl -sS "${AUTH[@]}" -o out.mp4 "$API/jobs/<prompt_id>/outputs/0"
 ```
 
+### 参考動画のカット検出
+
+動画を送る前に `GET /inputs/scenes` を呼び、`enabled` が true のときだけ通常のアップロードを行います。利用者が解析を依頼したときに、完了応答のファイル名と新しいUUIDを `POST /inputs/scenes` に送ります。
+
+```json
+{"filename":"<アップロードで返された動画名>","request_id":"<UUID>"}
+```
+
+MP4、MOV、WebM、MKVの映像をPySceneDetectのAdaptiveDetectorで調べます。音声は解析しません。切替時刻は映像先頭からの秒数で、応答例は `{"cuts":[1.0,2.0]}` です。先頭と末尾は含まず、切り替わりがなければ `{"cuts":[]}` です。元の動画は入力素材として残ります。
+
+解析は同時1件、子プロセスの上限は60秒・2 GiBです。混雑時は429、解析失敗は502、時間切れは504です。通信中断時は同じUUIDとファイル名で再送します。同じ依頼の結果は失敗も含めて再利用するため、再解析には新しいUUIDを使います。別の入力に同じUUIDを使うと409になります。
+
+Splitを先に反映し、続いてWorkerを更新します。ローカルで解析を試すにはFFmpegと独立したPython環境に `scenedetect-headless==0.7.4` と `av==15.1.0` を用意し、`SPLIT_TEST_SCENE_PYTHON` にそのPythonの絶対パスを指定して `test_scenes.py` を実行します。
+
 ## 機械クライアント用のサービストークンを設定する
 
-機械クライアントは Cloudflare Access のサービストークンで Split ホストの REST API を直接呼びます。生成、アップロード、ジョブの出力取得などに使えます。所有者専用の `/models`、`/projects`、`/library`、`/sources`、`/media` とその配下へのリクエストは 403 になります。
+機械クライアントは Cloudflare Access のサービストークンで Split ホストの REST API を直接呼びます。生成、アップロード、ジョブの出力取得などに使えます。所有者専用の `/models`、`/projects`、`/library`、`/sources`、`/media`、`/inputs/scenes` とその配下へのリクエストは 403 になります。
 
 1. Zero Trust の Access → Service credentials でサービストークンを作成します。期限は運用できる範囲で短くします。Client ID と Client Secret は作成時にしか表示されないので、すぐに保管します。
 2. split ホストの Access アプリケーションに、このトークンを含む Service Auth ポリシーを追加します。

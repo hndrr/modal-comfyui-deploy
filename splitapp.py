@@ -178,6 +178,9 @@ cpu_snapshot_enabled = os.environ.get("SPLIT_CPU_MEMORY_SNAPSHOT") == "1"
 def remote_mcp_image(base):
     archive = "node-v24.24.0-linux-x64.tar.xz"
     cpu = base.run_commands(
+        "env -u PYTHONPATH -u PIP_CONSTRAINT python -m venv /opt/split-scenes",
+        "env -u PYTHONPATH -u PIP_CONSTRAINT /opt/split-scenes/bin/pip install scenedetect-headless==0.7.4 av==15.1.0",
+        "/opt/split-scenes/bin/python -I -c 'import av, cv2, scenedetect'",
         "python -m comfy_split.manager_scan /opt/split-core",
         f"curl -fsSL --retry 3 https://nodejs.org/dist/v24.24.0/{archive} -o /tmp/{archive}",
         f"echo 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  /tmp/{archive}' | sha256sum -c -",

@@ -622,7 +622,7 @@ export default {
         return textResponse("Invalid origin.",403);
       // Reserve the former UI paths so they never fall through to the ComfyUI proxy.
       if (!studioApiPath) return textResponse("Not found.",404);
-      if (!owner && /^(models|projects|library|sources)(\/|$)/.test(requestUrl.pathname.slice(STUDIO_API.length))) return textResponse("Studio is limited to the owner.",403);
+      if (!owner && /^(models|projects|library|sources|inputs\/scenes)(\/|$)/.test(requestUrl.pathname.slice(STUDIO_API.length))) return textResponse("Studio is limited to the owner.",403);
       if (requestUrl.pathname.startsWith(STUDIO_API+"media")) {
         if (!owner) return textResponse("Studio is limited to the owner.",403);
         try {

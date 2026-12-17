@@ -51,6 +51,9 @@ async def handle(control, request):
     args = await request.json()
     root = journal.path.parent
     action = args.get("action")
+    if action in ("scenes_status", "scenes"):
+        from comfy_split.scenes import handle as scenes
+        return await scenes(control, args)
     if action == "library":
         return web.json_response(library(journal.data, root, args["offset"], args["limit"], args["kind"]))
     if action == "output":
