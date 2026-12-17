@@ -35,7 +35,7 @@ def image():
     import modal
     return (modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
             .apt_install("git", "build-essential", "libssl-dev", "pkg-config", "libsoxr-dev", "ca-certificates")
-            .pip_install("modal==1.7.0", "cmake==3.31.6", "ninja")
+            .pip_install("modal==1.7.1", "cmake==3.31.6", "ninja")
             .run_commands(
                 "git init /opt/audio.cpp && cd /opt/audio.cpp && "
                 f"git fetch --depth 1 https://github.com/0xShug0/audio.cpp.git {REVISION} && "

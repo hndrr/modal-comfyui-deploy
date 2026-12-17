@@ -55,7 +55,7 @@ thumbnail_mount = "/asset-thumbnails"
 asset_image = (
     modal.Image.from_registry("node:24.24.0-bookworm-slim", add_python="3.12")
     .apt_install("ffmpeg")
-    .pip_install("modal==1.7.0", "pillow>=13,<14")
+    .pip_install("modal==1.7.1", "pillow>=13,<14")
     .env({"ASSET_GUI_BASE": "/assets/_ui/", "COMFY_ASSET_MOUNT_ROOT": "/volumes"})
     .workdir("/opt/gui/web")
 )
