@@ -14,6 +14,7 @@ const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECR
 const {privateKey, publicKey} = await generateKeyPair("RS256");
 const SD = "12345678-2222-4333-8444-555555555555", TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
+const STEMS = "11111111-2222-4333-8444-555555555556";
 
 async function setup(t, bindings={}) {
   const sign = claims => new SignJWT({type:"app", ...claims}).setProtectedHeader({alg:"RS256", kid:jwk.kid})
@@ -34,6 +35,8 @@ async function setup(t, bindings={}) {
     if (path === "/split/startup") return Response.json({ready:true, failed:false});
     if (path === "/_remote_mcp/sdcpp") return Response.json({prompt_id:SD, number:1, gpu:"L40S", backend:"sdcpp"});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
+    if (path === "/_remote_mcp/stems") return Response.json({prompt_id:STEMS, number:2, gpu:"L4", backend:"stems"});
+    if (path === "/_remote_mcp/progress") return Response.json({prompt_id:STEMS,status:"completed"});
     if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
     if (path === "/_remote_mcp/studio") {
@@ -54,6 +57,9 @@ async function setup(t, bindings={}) {
       const {name, arguments:args} = await r.clone().json();
       if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
       if (name === "get_job_workflow" && args.prompt_id===SD) return Response.json({tool:"generate_sdcpp",workflow:null});
+      if (name === "get_job_workflow" && args.prompt_id===STEMS) return Response.json({tool:"separate_stems",workflow:null});
+      if (name === "list_outputs" && args.prompt_id===STEMS)
+        return Response.json({items:["vocals","instrumental"].map((part,index)=>({part,index,kind:"audio",filename:part+".wav"}))});
       if (name === "get_job_workflow") return Response.json(args.prompt_id === TELA ? {tool:"generate_h3", workflow:null} : {workflow:{"1":{class_type:"KSampler"}}});
       if (name === "list_outputs") return args.prompt_id === COMFY
         ? Response.json({error:"Media storage temporarily unavailable; retry the read"}, {status:503})
@@ -173,6 +179,29 @@ test("Studio lists only the model folders used by the owner's form", async t => 
     const res=await call("/studio/api/v1/models/"+category+"?offset=0",owner);
     assert.equal(res.status,200);
     assert.deepEqual((await res.json()).models,["example.safetensors"]);
+  }
+});
+
+test("owners and registered Studio clients can submit and cancel separation jobs and resolve the parts",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const path="/studio/api/v1/jobs/",args={model:"bs_roformer",source_prompt_id:TELA,output_index:0};
+  const init={method:"POST",body:JSON.stringify({...args,request_id:"split-song"})};
+  assert.equal((await call(path+"stems","",init)).status,403);
+  assert.equal((await call(path+"stems",owner,init)).status,403);
+  assert.equal(hits.length,0);
+  for(const token of [owner,service]){
+    const headers={Origin:"https://"+host};
+    const response=await call(path+"stems",token,{...init,headers});
+    assert.equal((await response.json()).prompt_id,STEMS);
+    assert.equal(hits.at(-1).url,origin+"/_remote_mcp/stems");
+    assert.equal(hits.at(-1).headers.get("Idempotency-Key"),"remote-mcp:split-song");
+    assert.deepEqual(await hits.at(-1).json(),args);
+    const result=await (await call(path+STEMS,token)).json();
+    assert.deepEqual(result.outputs.map(o=>[o.part,o.index,o.url]),
+      [["vocals",0,path+STEMS+"/outputs/0"],["instrumental",1,path+STEMS+"/outputs/1"]]);
+    assert.equal((await call(path+STEMS+"/cancel",token,{method:"POST",headers})).status,200);
   }
 });
 

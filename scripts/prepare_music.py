@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 import modal
 
-from comfy_split import model_provenance as provenance, music
+from comfy_split import model_provenance as provenance, music, stems
 from comfy_split.artifact_scan import require_clean, scanner_image
 from comfy_split.dedicated import require_existing_file
 from comfy_split.storage import VOLUME_NAMES
@@ -21,6 +21,13 @@ app = modal.App("split-prepare-music")
 volume = modal.Volume.from_name(VOLUME_NAMES["models"])
 image = (scanner_image(modal.Image.debian_slim(python_version="3.12"))
          .pip_install("huggingface_hub==0.35.1", "numpy==2.3.3").add_local_python_source("comfy_split"))
+
+STEM_REVISION = "6cfb9fb92f11caa4c99665eff95f9ed44daad818"
+STEM_SHA256 = {
+    "bs_roformer": "c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc",
+    "htdemucs": "b0f532ac6e5f373aeb11fa0df73253251e133832d9c8b9942dc58f50bc5b4388",
+    "htdemucs_6stems": "71f3d65681a25c28fbf6278fee579f810312eae47d3b26eb04bcd77c77934c0d",
+}
 
 
 def compact_planner_config(path, config):
@@ -236,8 +243,24 @@ def install(model, checkpoint="", encoder="", planner="", vae=""):
     root = Path("/models").resolve()
     stage = root / ".split-mcp-downloads"
     destination = root / "audio.cpp" / model
-    if model not in music.DIRECTORY_FILES or stage.is_symlink() or destination.parent.is_symlink():
+    if (model not in music.DIRECTORY_FILES and model not in stems.WEIGHTS) or stage.is_symlink() or destination.parent.is_symlink():
         raise ValueError("Invalid package or staging path")
+    if model in stems.WEIGHTS:
+        repo, name = "audio-cpp/audio.cpp-gguf", stems.WEIGHTS[model]
+        destination = destination.parent / Path(name).name
+        if os.path.lexists(destination):
+            raise ValueError("Separation model already exists")
+        stage.mkdir(exist_ok=True)
+        destination.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=stage) as tmp:
+            meta = provenance.source_metadata(repo, name, STEM_REVISION)
+            src = Path(hf_hub_download(repo, name, revision=STEM_REVISION, local_dir=tmp))
+            record = provenance.verify_file(src, meta, STEM_SHA256[model])
+            require_clean(src)
+            provenance.write_receipt(root, destination, record)
+            src.rename(destination)
+        volume.commit()
+        return model + " verified and installed"
     if os.path.lexists(destination) or os.path.lexists(destination.parent / music.PACKAGES[model]):
         raise ValueError("Music package already exists")
     stage.mkdir(exist_ok=True)

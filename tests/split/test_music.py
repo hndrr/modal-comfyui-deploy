@@ -1,15 +1,19 @@
 import asyncio
 import json
+import shutil
 import struct
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import wave
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from comfy_split import dedicated, music, storage
+from comfy_split import dedicated, music, stems, storage
+from comfy_split.media_server import output_rows
 from scripts import prepare_music
 from tests.split.support import remote_mock, volume_mocks
 
@@ -57,6 +61,59 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             entry = result["history"]["outputs"]["1"]["audio"][0]
             self.assertTrue((storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
+    def test_stem_input_conversion_preserves_track_length(self):
+        for ext in ("wav", "m4a"):
+            name = "song." + ext
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "sine=duration=1:sample_rate=48000", str(self.root / name)], check=True)
+            self.assertEqual(stems.convert(self.root, name, self.root / (ext + ".wav")), 44100)
+        (self.root / "bad.wav").write_bytes(b"not audio")
+        with self.assertRaises(ValueError):
+            stems.convert(self.root, "bad.wav", self.root / "prepared.wav")
+
+    async def test_separation_publishes_all_aligned_parts_in_stable_order_or_none(self):
+        stage = storage.OUTPUT / ".split-temp" / "stems"
+        stage.mkdir(parents=True)
+        with wave.open(str(stage / "in.wav"), "wb") as audio:
+            audio.setparams((2, 2, 44100, 0, "NONE", ""))
+            audio.writeframes(struct.pack("<hh", 120, 120) + bytes(4*440))
+        expected = {
+            "bs_roformer": ["vocals", "instrumental"],
+            "htdemucs": ["vocals", "drums", "bass", "other"],
+            "htdemucs_6stems": ["vocals", "drums", "bass", "other", "guitar", "piano"],
+        }
+
+        async def separate(*cmd, **kwargs):
+            self.assertEqual(cmd[cmd.index("--task")+1], "sep")
+            self.assertEqual(cmd[cmd.index("--family")+1], model)
+            self.assertEqual(cmd[cmd.index("--out-format")+1], "pcm16")
+            for name in reversed(names):
+                shutil.copyfile(cmd[cmd.index("--audio")+1], Path(cmd[cmd.index("--out-dir")+1]) / (name+".wav"))
+            return SimpleNamespace(returncode=0, wait=AsyncMock())
+
+        cli = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=separate))
+        for model, names in expected.items():
+            (self.root / "audio.cpp" / Path(stems.WEIGHTS[model]).name).write_bytes(b"GGUFfixture")
+            spec = {"id": str(uuid4()), "backend": "stems", "stems": {"model": model, "wav": "in.wav", "frames": 441}}
+            result = await music.music_worker_l4(spec)
+            self.assertEqual(result["status"], "completed", result)
+            rows = output_rows({"backend": "stems", **result})
+            self.assertEqual([(r["index"], r["part"]) for r in rows], list(enumerate(names)))
+            for row in rows:
+                self.assertEqual(stems.frames(storage.OUTPUT / row["subfolder"] / row["filename"]), 441)
+            self.assertEqual(await music.music_worker_l4(spec), result)
+        self.assertEqual(cli.await_count, 3)
+        self.volumes["output"].commit.aio.reset_mock()
+        spec["id"] = str(uuid4())
+        spec["stems"]["frames"] = 440
+        self.assertEqual((await music.music_worker_l40s(spec))["status"], "failed")
+        spec["id"] = str(uuid4())
+        spec["stems"]["frames"] = 441
+        names = names[:-1]
+        self.assertEqual((await music.music_worker_l4(spec))["status"], "failed")
+        self.volumes["output"].commit.aio.assert_not_awaited()
 
     def test_external_sidecars_and_reused_weights_are_checked_before_dispatch(self):
         for model, files in music.DIRECTORY_FILES.items():

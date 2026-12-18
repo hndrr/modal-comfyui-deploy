@@ -99,6 +99,40 @@ ACE-Step XL は ComfyUI 向けの BF16 SafeTensors 4点を読み取り、audio.c
 - Stable Audio は指定した2つの重みを検査し、同じ Volume 内の相対リンクで参照します。配布元からハッシュを固定した先頭部分だけを取得し、設定とトークナイザーを展開します。元の重みは移動・削除しないでください。
 - 既存のパッケージには上書きしません。CPU で必要ファイルが見つからない場合や、リンク先がモデル Volume の外にある場合は生成を受け付けません。
 
+### 音源をパートに分ける
+
+Studioの所有者または登録済みサービストークンから `POST /jobs/stems` を呼びます。作曲と同じ専用GPUを使い、`gpu` は `L4`（既定）または `L40S` です。分離結果はパートごとのステレオWAVです。
+
+| `model` | `outputs` の `part`（左から `index` が0、1、…） |
+| --- | --- |
+| `bs_roformer`（既定） | vocals、instrumental |
+| `htdemucs` | vocals、drums、bass、other |
+| `htdemucs_6stems` | vocals、drums、bass、other、guitar、piano |
+
+[配布元](https://huggingface.co/audio-cpp/audio.cpp-gguf)の利用条件を確認し、使うモデルだけを事前に準備します。CPUで固定版のQ8重みのSHA-256とスキャン結果を確認し、モデルVolumeに保存します。実行時の自動ダウンロードはありません。
+
+```sh
+scripts/modal.sh run -m scripts.prepare_music --model bs_roformer
+scripts/modal.sh run -m scripts.prepare_music --model htdemucs
+scripts/modal.sh run -m scripts.prepare_music --model htdemucs_6stems
+```
+
+Split、保存済みメディアの配信用CPU（利用時）、Workerの順に反映します。アップロードした音源を分ける場合は次のように指定します。
+
+```json
+{"request_id":"stems-001","filename":"<アップロードで返された音声名>","model":"bs_roformer"}
+```
+
+生成済みの曲を使う場合は完了したジョブのIDと音声の出力番号を指定します。出力番号の既定は0です。
+
+```json
+{"request_id":"stems-002","source_prompt_id":"<生成ジョブのUUID>","output_index":0,"model":"htdemucs"}
+```
+
+WAV、MP3、FLAC、M4A、Ogg、OpusをCPUで44.1 kHz・16ビットのステレオWAVに変換します。入力と変換後の上限はそれぞれ256 MiBです。重みがない場合や音源を変換できない場合は、GPUを起動する前に409を返します。変換用のWAVは既存の一時ファイル清掃の対象です。
+
+`GET /jobs/<prompt_id>` で進捗を確認し、完了後は各 `outputs` の `url` から試聴できます。全パートの開始位置と尺を原曲に合わせて聴き比べてください。中止は `POST /jobs/<prompt_id>/cancel`、所有者の履歴は `GET /library?kind=audio` で確認できます。通信が切れた場合は同じ本文を再送し、中止・失敗後に新しく実行する場合は別の `request_id` を使います。
+
 ## H3 の参照素材
 
 Tela v0.5.20 以降では、動画の参照素材を選んで「設定」を開くと、画像・動画ごとに使い方を選べます。「プロンプトの解釈のみ」を選んだ画像はフレームに固定できません。この設定の動画を参照しながら音声を固定するには、別の音声ファイルを追加してください。Viggle Remake では「プロンプトの解釈のみ」は選べません。
@@ -149,6 +183,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/sdcpp` | [画像生成と編集](#画像生成と編集)。本文は `generate_sdcpp` の引数（`request_id` を含む） |
 | `GET /models/loras?offset=0` | 保存済み LoRA の候補。続きは `next_offset` を `offset` に渡す |
 | `POST /jobs/music` | 音楽を生成する。本文は `generate_music` の引数。例は `{"request_id":"song-001","model":"ace_music","prompt":"Slow piano","duration":30}` |
+| `POST /jobs/stems` | [音源をパートに分ける](#音源をパートに分ける)。入力素材または完了したジョブの音声を指定 |
 | `GET /library?kind=&offset=&limit=` | 所有者専用。作品一覧。種類は空欄、`audio`、`video`、`image`、`visual`（動画と画像）、`upscale`。既定32件、最大64件。次ページは `next_offset` を指定 |
 | `GET /library/<prompt_id>/<index>` | 所有者専用。保存された作品のファイルを取得 |
 | `GET /projects`、`GET /projects/<uuid>` | 所有者専用。一覧の応答には `items` と `capabilities.timeline_mv` を含む。詳細では保存したタイムラインを返す |
@@ -157,7 +192,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
 | `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
-| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`separate_stems`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs/scenes` | 所有者専用。カット点を解析できる環境では `{"enabled":true}` を返す |
@@ -244,7 +279,7 @@ Splitを先に反映し、続いてWorkerを更新します。ローカルで解
 
 被害の範囲は次のように抑えています。
 
-- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。中止できるのも Tela・stable-diffusion.cpp・音楽・VSR のジョブだけで、ComfyUI から投入したジョブは止められません。
+- Worker は、`SPLIT_STUDIO_API` に登録したトークンを `/studio/api/v1` にだけ通します。ComfyUI 本体、ワークフローの実行、外部サービスへの送信、モデル管理、承認ページ、`/mcp` には、同じトークンでは届きません。中止できるのも Tela・stable-diffusion.cpp・作曲・音源分離・VSR のジョブだけで、ComfyUI から投入したジョブは止められません。
 - 同時に実行される生成は、gateway の上限で最大3件です。
 - Access の管理画面で、トークンをすぐに失効・更新できます。利用は Access のログに残ります。
 

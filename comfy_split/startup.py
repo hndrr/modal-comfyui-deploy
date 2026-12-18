@@ -18,7 +18,7 @@ async def needs_comfy(request, path):
     # Dedicated workers, their media and job management run directly on the gateway.
     if path in {"/split/status", "/modal-control/v1/status", "/split/gpu-fallback",
                 "/queue", "/interrupt", "/free", "/history", "/_remote_mcp/studio", "/_remote_mcp/call",
-                "/_remote_mcp/sdcpp", "/_remote_mcp/music", "/_remote_mcp/h3", "/_remote_mcp/upscale_video",
+                "/_remote_mcp/sdcpp", "/_remote_mcp/music", "/_remote_mcp/stems", "/_remote_mcp/h3", "/_remote_mcp/upscale_video",
                 "/_remote_mcp/progress", "/_remote_mcp/cancel", "/_remote_mcp/media"}:
         return False
     if path.startswith(("/_split/", "/split/jobs/", "/history/", "/_remote_mcp/review/")):

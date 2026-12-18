@@ -163,6 +163,8 @@ def output_rows(job):
                 if fmt:
                     result.append(dict(index=len(result), node_id=node_id, filename=name,
                                        subfolder=folder, kind=fmt[0]))
+                    if job.get("backend") == "stems" and "part" in entry:
+                        result[-1]["part"] = entry["part"]
     return result
 
 

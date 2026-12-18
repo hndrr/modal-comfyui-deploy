@@ -25,6 +25,7 @@ import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchem
 
 const dedicatedRoutes = new Map([
   ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
+  ["separate_stems","/_remote_mcp/stems"],
   ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
 const graph = z.record(z.string(), z.unknown());

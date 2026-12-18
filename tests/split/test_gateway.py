@@ -163,6 +163,63 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         await self.client.start_server()
 
+    async def test_stems_preflight_retry_dispatch_and_archived_outputs(self):
+        from comfy_split import stems, storage, studio
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root), input=str(root), output=str(root)))
+        self.enterContext(patch.object(storage, "TEMP_ARCHIVE", root / ".split-temp"))
+        path = "/_remote_mcp/stems"
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1", "Idempotency-Key": "remote-mcp:parts"}
+        args = {"filename": "input.wav"}
+        self.assertEqual((await self.client.post(path, json=args)).status, 403)
+        self.assertEqual((await self.client.post(path, headers=headers, json=args)).status, 409)
+        model = root / "audio.cpp" / Path(stems.WEIGHTS["bs_roformer"]).name
+        model.parent.mkdir()
+        model.write_bytes(b"GGUFfixture")
+        for invalid in (args, {"filename": "../bad.wav"}, {"filename": "a.mp4"},
+                        {**args, "model": "yue2"}, {**args, "gpu": "A100"},
+                        {**args, "source_prompt_id": "invalid"}):
+            self.assertEqual((await self.client.post(path, headers=headers, json=invalid)).status, 409)
+        self.assertFalse(self.control.journal.data["jobs"])
+
+        def convert(folder, name, target):
+            target.write_bytes(b"prepared")
+            return 44100
+
+        conversion = self.enterContext(patch.object(stems, "convert", side_effect=convert))
+        response = await self.client.post(path, headers=headers, json=args)
+        self.assertEqual(response.status, 200, await response.text())
+        key = (await response.json())["prompt_id"]
+        journal = self.control.journal
+        job = journal.data["jobs"][key]
+        dedicated = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-stems")))
+        self.control.music_workers["L4"] = dedicated
+        await self.control.spawn(job, "generate")
+        spec = dedicated.spawn.aio.await_args.args[0]
+        self.assertEqual(spec["backend"], "stems")
+        self.assertEqual((storage.TEMP_ARCHIVE / "stems" / spec["stems"]["wav"]).read_bytes(), b"prepared")
+        self.worker.spawn.aio.assert_not_awaited()
+        entries = [{"type": "output", "filename": part+".wav", "part": part} for part in ("vocals", "instrumental")]
+        job.update(status="completed", history={"outputs": {"1": {"audio": entries}}})
+        journal.retire([key])
+        row = studio.library(journal.data, root, 0, 1, "audio")["items"][0]
+        self.assertEqual(row["tool"], "separate_stems")
+        self.assertEqual(row["arguments"], {**args, "model": "bs_roformer", "gpu": "L4"})
+        self.assertEqual(row["outputs"][1]["part"], "instrumental")
+        self.assertEqual((await (await self.client.post(path, headers=headers, json=args)).json())["prompt_id"], key)
+        source = {"source_prompt_id": key, "output_index": 1}
+        self.assertEqual((await self.client.post(path, headers=headers, json=source)).status, 409)
+        conversion.assert_called_once()
+        headers["Idempotency-Key"] = "remote-mcp:retry"
+        self.assertEqual((await self.client.post(path, headers=headers, json={**source,"output_index":2})).status, 409)
+        retry = await self.client.post(path, headers=headers, json=source)
+        self.assertEqual(retry.status, 200)
+        self.assertEqual(conversion.call_args.args[1], "instrumental.wav")
+        retry_id = (await retry.json())["prompt_id"]
+        cancelled = await self.client.post("/_remote_mcp/cancel", headers=headers, json={"prompt_id": retry_id})
+        self.assertEqual((await cancelled.json())["status"], "cancelled")
+        dedicated.spawn.aio.assert_awaited_once()
+
     async def test_sdcpp_submission_preflight_dispatch_and_replay(self):
         from comfy_split import sdcpp, storage
         from comfy_split.dedicated import job_workflow_payload
