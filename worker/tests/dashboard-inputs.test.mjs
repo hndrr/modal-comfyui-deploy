@@ -3,9 +3,10 @@ import {test} from "node:test";
 import {call,clearInputPages} from "../dashboard/host.ts";
 
 test("input pages share in-flight reads, expire and refresh after writes or failures",async t=>{
-  let now=0,reads=0,fail=false;
+  let now=0,reads=0,fail=false,complete=false;
   t.mock.method(Date,"now",()=>now);
   globalThis.window={openai:{async callTool(name){
+    if(name==="upload_media")return {content:[{type:"text",text:JSON.stringify({complete})}]};
     if(name!=="list_inputs")return {content:[]};
     reads++;
     if(fail)return {isError:true,content:[{type:"text",text:"unavailable"}]};
@@ -24,10 +25,19 @@ test("input pages share in-flight reads, expire and refresh after writes or fail
   await call("reuse_output",{});
   await list();
   assert.equal(reads,7);
+  const resume={upload_id:"a".repeat(64),filename:"clip.wav"};
+  await call("upload_media",resume);
+  await list();
+  assert.equal(reads,7);
+  // A retry can get a completed receipt from the status call, without a finish request.
+  complete=true;
+  await call("upload_media",resume);
+  await list();
+  assert.equal(reads,8);
   await call("upload_media",{total_bytes:10});
   fail=true;
   await assert.rejects(list(),/unavailable/);
   fail=false;
   await list();
-  assert.equal(reads,9);
+  assert.equal(reads,10);
 });

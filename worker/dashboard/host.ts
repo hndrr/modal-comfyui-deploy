@@ -101,7 +101,7 @@ async function request(name:string,args:Args):Promise<unknown> {
   }
   const data=payload(result);
   if(result.isError) throw Error(typeof data==="string"?data:JSON.stringify(data));
-  if(name==="reuse_output"||name==="upload_media"&&args.total_bytes!==undefined)clearInputPages();
+  if(name==="reuse_output" || (name==="upload_media" && (data as Args)?.complete===true))clearInputPages();
   return data;
 }
 export function openLink(url:string) {
