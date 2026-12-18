@@ -585,8 +585,8 @@ export default {
         try { if (env.SPLIT_MEDIA_ORIGIN) media=mediaSender(env.SPLIT_MEDIA_ORIGIN,cfg.split_hostname,
           buildUpstreamHeaders(new Request(url),env,splitOrigin)); }
         catch {return textResponse("Invalid saved-media binding.",500);}
-        try {if(env.MEDIA_DELIVERY) delivery=new MediaDelivery(env.MEDIA_DELIVERY,undefined,env.MEDIA_DELIVERY_LINK_BASE,env.MEDIA_DELIVERY_API_ORIGIN);}
-        catch {console.warn("Invalid optional media delivery binding. Using Split originals.");}
+        try {if(env.MEDIA_DELIVERY!==undefined) delivery=new MediaDelivery(env.MEDIA_DELIVERY,undefined,env.MEDIA_DELIVERY_LINK_BASE,env.MEDIA_DELIVERY_API_ORIGIN);}
+        catch {delivery=null;console.warn("Invalid media delivery binding. Media playback disabled.");}
         // Build from zero: never forward a user JWT, cookie, or arbitrary header.
         return remoteMcp(request, splitSender(env, url, splitOrigin), "https://" + cfg.split_hostname,
           env.SPLIT_ATTACHMENT_BLOB_HOSTS,media,delivery);

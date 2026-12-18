@@ -94,7 +94,7 @@ export async function callSavedMedia(send:Send,name:string,args:Record<string,un
       const bytes=await readAtMost(r,1024*1024);
       if (!bytes) return failure("Output metadata exceeds the read limit.");
       const data=JSON.parse(new TextDecoder().decode(bytes));
-      const result=delivery && r.ok ? await deliveryOutputs(delivery,send,data,false,origin) : data;
+      const result=delivery && r.ok ? await deliveryOutputs(delivery,send,data,false) : data;
       return {isError:!r.ok,...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(result)}]};
     }
     if (name==="read_audio_part") return await getMedia("audio",send,origin,

@@ -3,56 +3,50 @@ import {z} from "zod";
 import {AUDIO_PART_BYTES, VIDEO_PART_BYTES, audioSchema, videoSchema, base64, outputsOfKind} from "./media.ts";
 import {THREE_PART_BYTES} from "./three-media.ts";
 import {readAtMost} from "./bounded-response.ts";
-import {MediaDelivery, DeliveryError, deliveryRefSchema, outputFileSchema, outputPath, mediaKind,
-  type MediaSend, type OutputFile, type DeliveryRef, type DeliveryState, type SourceMedia} from "./media-delivery.ts";
+import {MediaDelivery, DeliveryError, deliveryRefSchema, outputFileSchema, mediaKind,
+  type MediaSend, type OutputFile, type DeliveryRef, type DeliveryState, type ReadyMedia, type SourceMedia} from "./media-delivery.ts";
 
 export const deliveredTools=new Set(["get_image","get_audio","get_video","get_3d","read_audio_part","read_video_part","read_3d_part"]);
 const problem = (e:unknown) => e instanceof DeliveryError ? e : e instanceof z.ZodError ?
   new DeliveryError("invalid_media_reference") : new DeliveryError("delivery_unavailable",60);
-const sizeLimit = (e:unknown) => e instanceof DeliveryError &&
-  (e.code==="cleansing_required" || e.code==="file_too_large");
 const unavailable = (e:unknown) => {
   const p=problem(e);
   return {delivery_status:"unavailable",delivery_reason:p.code,...(p.retry ? {retry_after_seconds:p.retry} : {})};
 };
 const failure = (e:unknown):CallToolResult => {
   const p=problem(e);
-  const next=p.code==="delivery_reference_required" ? "Restart at byte_offset 0 and forward the returned delivery_ref or delivery_route unchanged." :
-    p.retry ? "Retry retrieval after the indicated delay." : "Retrieve the work again or use its existing authenticated output route.";
-  return {isError:true,content:[{type:"text",text:`Media delivery: ${p.code}. ${next} No generation was submitted.`}],
+  const next=p.code==="delivery_reference_required" ? "最新のプレイヤーで作品を開き直してください。CLI では byte_offset 0 からやり直し、返された delivery_ref または delivery_route を引き継いでください。" :
+    p.retry ? `${p.retry} 秒後に再取得してください。` :
+    "作品を開き直してください。本人が原本の取得を希望した場合だけ delivery_route に original を指定してください。";
+  return {isError:true,content:[{type:"text",text:`Media から取得できませんでした（${p.code}）。${next} 再生成は行っていません。`}],
     ...(p.retry ? {_meta:{"split/deliveryPending":true,retry_after_seconds:p.retry}} : {})};
 };
 function summary(state:DeliveryState) {
-  if(state.status==="ready") return {delivery_status:"ready",url:state.url,media_id:state.media_id,
+  if(state.status==="ready") return {delivery_status:"ready",media_id:state.media_id,
     mimeType:state.mime_type,size:state.size_bytes,etag:state.etag,expires_at:state.expires_at};
   if(state.status==="pending") return {delivery_status:"pending",retry_after_seconds:state.retry_after_seconds};
   return {delivery_status:"unavailable",delivery_reason:state.status==="missing" ? state.reason : state.status};
 }
 
-// Existing MCP tools keep their output shapes. Only the source of the bytes changes.
-export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,name:string,args:Record<string,unknown>,
-  fallback:()=>Promise<CallToolResult>):Promise<CallToolResult> {
+// Sharing is optional. A failed grant must never invalidate a ready private copy.
+async function linkFields(adapter:MediaDelivery,ref:Pick<ReadyMedia,"media_id"|"etag"|"share">,
+  create:boolean):Promise<{url?:string;share_expires_at?:string;share_error?:string}> {
+  if(!adapter.sharing) return adapter.link(ref.media_id,ref.etag,false);
+  if(!create && !ref.share) return {};
+  try {
+    const link=ref.share ?? await adapter.link(ref.media_id,ref.etag,true);
+    return {url:link.url,share_expires_at:link.expires_at};
+  } catch(e) {return {share_error:problem(e).code};}
+}
+
+export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,name:string,args:Record<string,unknown>):Promise<CallToolResult> {
   const kind=name.includes("3d") ? "3d" : name.includes("audio") ? "audio" : name.includes("video") ? "video" : "image";
   const part=name.startsWith("read_");
-  const original = async (error?:unknown):Promise<CallToolResult> => {
-    const result=await fallback();
-    return {...result,...(result.structuredContent ? {structuredContent:{...result.structuredContent,
-      delivery_route:"original",...(error ? unavailable(error) : {})}} : {}),
-      content:[...result.content,...(error ? [{type:"text" as const,text:adapter.sharing ?
-        `No share link (${problem(error).code}). The original URL requires login. For private downloads use get_video with delivery_route "original" and byte_offset 0, then follow next_offset.` :
-        `External delivery unavailable (${problem(error).code}); using the existing authenticated output route.`}] : [])]};
-  };
   // A stateless read cannot infer the previous route from the current copy state.
-  if(args.delivery_route!==undefined) {
-    if(args.delivery_route!=="original" || args.delivery_ref!==undefined) return failure(new DeliveryError("invalid_delivery_reference"));
-    return original();
-  }
-  if(args.delivery_ref===undefined) {
-    if(part) return original(); // Legacy players use the original route for every part.
-    if((Number(args.byte_offset) || 0)>0) return failure(new DeliveryError("delivery_reference_required"));
-  }
+  if(args.delivery_ref===undefined && (part || Number(args.byte_offset)>0))
+    return failure(new DeliveryError("delivery_reference_required"));
   let file:OutputFile, ref:DeliveryRef, count:number|undefined;
-  let link:{url:string; expires_at?:string}|undefined;
+  let ready:ReadyMedia|undefined;
   let prompt_id:string|undefined, index:number|undefined;
   try {
     if(kind==="audio" || kind==="video") {
@@ -83,79 +77,72 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
       }
       const state=await adapter.prepare(send,file,prompt_id ? {prompt_id} : undefined);
       if(state.status!=="ready") return failure(new DeliveryError("delivery_pending",state.status==="pending" ? state.retry_after_seconds : 60));
-      if(adapter.sharing) link=state.share;
+      ready=state;
       ref={...file,...(prompt_id ? {prompt_id,index} : {}),media_id:state.media_id,etag:state.etag,mime_type:state.mime_type,size_bytes:state.size_bytes};
     }
-    if (!part || !adapter.sharing) link ??= await adapter.link(ref.media_id,ref.etag,!part);
-  } catch(e) {
-    // A share size limit does not prevent private playback. Never switch a pinned copy.
-    if(args.delivery_ref===undefined && (!adapter.sharing || (name==="get_video" && sizeLimit(e)))) return original(e);
-    return failure(e);
-  }
-  const metadata={...file,...(prompt_id ? {prompt_id,index} : {}),
-    ...(count ? {[kind+"_count"]:count} : {}),mimeType:ref.mime_type,size:ref.size_bytes,
-    ...(link ? {url:link.url} : {}),...(link?.expires_at ? {share_expires_at:link.expires_at} : {}),etag:ref.etag,delivery_status:"ready",delivery_ref:ref};
-  const linkLabel=adapter.sharing ? "24-hour share link" : "open or save after website login";
-  const format=kind==="3d" ? ref.mime_type==="model/gltf-binary" ? "glb" : "spz" : undefined;
-  try {
+
+    // Read the private bytes before an optional share request can exhaust the deadline.
+    const inline=kind==="image" && ref.size_bytes<=8*1024*1024 && ["image/png","image/jpeg","image/webp"].includes(ref.mime_type);
+    const chunks=part || args.byte_offset!==undefined || args.chunk_bytes!==undefined;
+    const offset=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-4*1024*1024).parse(args.byte_offset ?? 0);
+    if(offset>=ref.size_bytes) throw new DeliveryError("range_out_of_bounds");
+    let length=inline ? ref.size_bytes : kind==="audio" || kind==="video" ? 16 : 0;
+    if(chunks) length=part ? kind==="3d" ? THREE_PART_BYTES : kind==="audio" ? AUDIO_PART_BYTES : VIDEO_PART_BYTES :
+      z.number().int().min(1).max(4*1024*1024).parse(args.chunk_bytes ?? 4*1024*1024);
+    const bytes=length ? await adapter.read(ref,offset,length) : new Uint8Array();
+
+    // Pinned reads never need to create or renew a share.
+    const link=await linkFields(adapter,ready ?? ref,!!ready);
+    const metadata={...file,...(prompt_id ? {prompt_id,index} : {}),
+      ...(count ? {[kind+"_count"]:count} : {}),mimeType:ref.mime_type,size:ref.size_bytes,
+      ...link,etag:ref.etag,delivery_status:"ready",delivery_ref:ref};
+    const linkLabel=link.url ? (adapter.sharing ? "24-hour share link: " : "open or save after website login: ")+link.url :
+      link.share_error ? `Private Media copy only. No share link (${link.share_error}).` : "Private Media copy only.";
+    const format=kind==="3d" ? ref.mime_type==="model/gltf-binary" ? "glb" : "spz" : undefined;
+    const originalHint="原本が必要な場合は「原本を開く（Modal）」を選ぶか、チャットで原本の取得を依頼してください。";
     if(kind==="image") {
-      const inline=ref.size_bytes<=8*1024*1024 && ["image/png","image/jpeg","image/webp"].includes(ref.mime_type);
-      const content:CallToolResult["content"]=[{type:"text",text:`${file.filename} — ${linkLabel}: ${metadata.url}`}];
-      if(inline) content.unshift({type:"image",mimeType:ref.mime_type,data:base64(await adapter.read(ref,0,ref.size_bytes))});
+      if(!inline && !link.url) return {structuredContent:{...metadata,delivery:"metadata"},
+        content:[{type:"text",text:`${file.filename} は 8 MiB を超え、共有リンクも作成できませんでした（${link.share_error}）。画像本体は含まれていません。${originalHint}`}]};
+      const content:CallToolResult["content"]=[{type:"text",text:`${file.filename} — ${linkLabel}`}];
+      if(inline) content.unshift({type:"image",mimeType:ref.mime_type,data:base64(bytes)});
       return {structuredContent:{...metadata,delivery:inline ? "inline" : "link"},content};
     }
-    const chunks=part || args.byte_offset!==undefined || args.chunk_bytes!==undefined;
     if(!chunks) {
-      if(kind!=="3d") await adapter.read(ref,0,16);
+      let text=`${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}`;
+      if(kind==="3d" && !link.url)
+        text=`${file.filename} の共有リンクはありません。対応ビューアーで読み込んだ後は「ファイルを保存」を使えます。${originalHint}`;
+      if(kind==="audio" && ref.size_bytes>64*1024**2) {
+        const hint=link.url ? linkLabel : `再生リンクはありません。CLI では本人用コピーを分割取得できます。${originalHint}`;
+        text=`${file.filename} は 64 MiB を超えるため、チャット内で再生できません。${hint}`;
+      }
       return {structuredContent:{...metadata,...(format ? {format} : {}),delivery:kind==="3d" ? "viewer" : "player"},
-        content:[{type:"text",text:`${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}: ${metadata.url}`}]};
+        content:[{type:"text",text}]};
     }
-    const offset=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-4*1024*1024).parse(args.byte_offset ?? 0);
-    const length=part ? kind==="3d" ? THREE_PART_BYTES : kind==="audio" ? AUDIO_PART_BYTES : VIDEO_PART_BYTES :
-      z.number().int().min(1).max(4*1024*1024).parse(args.chunk_bytes ?? 4*1024*1024);
-    if(offset>=ref.size_bytes) throw new DeliveryError("range_out_of_bounds");
-    const bytes=await adapter.read(ref,offset,length),blob=base64(bytes),next=offset+bytes.length;
+    const blob=base64(bytes),next=offset+bytes.length;
     const complete=offset===0 && next===ref.size_bytes;
     const info={...metadata,...(format ? {format} : {}),delivery:part ? "chunk" : complete ? "inline" : "chunk",
       byte_offset:offset,byte_length:bytes.length,next_offset:next<ref.size_bytes ? next : null};
     if(part) return {structuredContent:info,content:[],_meta:{[`split/${kind}Part`]:blob}};
     return {structuredContent:info,content:[{type:"text",text:JSON.stringify(info)},
       complete && kind==="audio" ? {type:"audio",mimeType:ref.mime_type,data:blob} :
-      {type:"resource",annotations:{audience:["user"]},resource:{uri:metadata.url+(complete ? "" : `#bytes=${offset}-${next-1}`),
+      {type:"resource",annotations:{audience:["user"]},resource:{uri:(link.url ?? "urn:uuid:"+ref.media_id)+(complete ? "" : `#bytes=${offset}-${next-1}`),
         mimeType:complete ? ref.mime_type : "application/octet-stream",blob}}]};
-  } catch(e) {
-    // No copy bytes have been returned by an initial get_* call yet.
-    if(args.delivery_ref===undefined && !part && !adapter.sharing) return original(e);
-    return failure(e); // Never switch an explicitly selected copy mid-read.
-  }
+  } catch(e) {return failure(e);}
 }
 
 const outputPageSchema=z.object({items:z.array(z.object({filename:z.string(),subfolder:z.string().default(""),index:z.number().int().nonnegative(),
   kind:z.enum(["image","audio","video","3d"])}).passthrough()),
   next_offset:z.number().int().nonnegative().nullable(),total:z.number().int().nonnegative()}).passthrough();
-export async function deliveryOutputs(adapter:MediaDelivery,send:MediaSend,value:unknown,prepare:boolean,origin:string,promptId?:string) {
+export async function deliveryOutputs(adapter:MediaDelivery,send:MediaSend,value:unknown,prepare:boolean,promptId?:string) {
   const page=outputPageSchema.parse(value);
-  const items:Record<string,unknown>[]=page.items.map(file=>{
-    const item:Record<string,unknown>={...file};
-    if(adapter.sharing) delete item.url;
-    else item.url=new URL(outputPath(file),origin).href;
-    return item;
-  });
+  const items:Record<string,unknown>[]=page.items.map(({url:_,...file})=>file);
   const inspected:Array<{source:SourceMedia;position:number}>=[];
-  const failed=(position:number,e:unknown)=>{
-    const item=items[position],file=page.items[position];
-    Object.assign(item,unavailable(e));
-    if(prepare && adapter.sharing && file.kind==="video" && /\.mp4$/i.test(file.filename) && sizeLimit(e)) {
-      item.delivery_route="original";
-      item.url=new URL(outputPath(file),origin).href;
-    }
-  };
   // Bound open connections while avoiding up to 32 sequential HEAD round trips.
   for(let offset=0;offset<items.length;offset+=6) {
     const batch=await Promise.all(page.items.slice(offset,offset+6).map(async(file,j)=>{
       const position=offset+j;
       try {return {source:await adapter.inspect(send,outputFileSchema.parse(file)),position};}
-      catch(e) {failed(position,e);return undefined;}
+      catch(e) {Object.assign(items[position],unavailable(e));return undefined;}
     }));
     for(const entry of batch) if(entry) inspected.push(entry);
   }
@@ -166,13 +153,10 @@ export async function deliveryOutputs(adapter:MediaDelivery,send:MediaSend,value
         try {
           const ref=promptId ? {prompt_id:promptId,index:page.items[position].index} : undefined;
           const state=prepare ? await adapter.prepareSource(send,source,states[i],ref) : states[i];
-          if(adapter.sharing && state.status==="ready") {
-            const link=state.share ?? (prepare ? await adapter.link(state.media_id,state.etag,true) : undefined);
-            if(link) Object.assign(items[position],summary(state),{url:link.url,share_expires_at:link.expires_at});
-            else Object.assign(items[position],{delivery_status:"unavailable",delivery_reason:"share_not_prepared"});
-          } else Object.assign(items[position],summary(state));
+          Object.assign(items[position],summary(state));
+          if(state.status==="ready") Object.assign(items[position],await linkFields(adapter,state,prepare));
         }
-        catch(e) {failed(position,e);}
+        catch(e) {Object.assign(items[position],unavailable(e));}
       }
     } catch(e) {for(const {position} of inspected) Object.assign(items[position],unavailable(e));}
   }

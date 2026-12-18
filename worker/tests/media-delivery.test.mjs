@@ -130,13 +130,13 @@ test('expiring links validate the source ID, version, lifetime and exact share p
   }
 });
 
-test('original-route CLI chunks continue after fallback, and CPU readiness is checked only once per call',async()=>{
+test('explicit original-route CLI chunks continue when a copy appears, and CPU readiness is checked only once per call',async()=>{
   for(const separate of [true,false]) {
     const f=fixture();Object.assign(f.files[0],{kind:'audio',filename:'clip.wav',mime:'audio/wav',bytes:mediaBytes('audio/wav',6*1024*1024)});
     let startups=0,external=0;
     const control=async(p,i)=>p==='/split/startup'?(startups++,Response.json({ready:true})):f.send(p,i);
     const adapter=()=>new MediaDelivery(config,async()=>{external++;return new Response(null,{status:503});});
-    const first=await callSplit(control,'get_audio',{prompt_id:job,byte_offset:0},browser,undefined,separate?f.send:undefined,adapter());
+    const first=await callSplit(control,'get_audio',{prompt_id:job,byte_offset:0,delivery_route:'original'},browser,undefined,separate?f.send:undefined,adapter());
     assert.equal(first.isError,undefined,first.content[0].text);assert.equal(first.structuredContent.next_offset,4*1024*1024);
     assert.equal(first.structuredContent.delivery_ref,undefined);assert.equal(startups,separate?0:1);
     assert.equal(first.structuredContent.delivery_route,'original');
@@ -145,7 +145,7 @@ test('original-route CLI chunks continue after fallback, and CPU readiness is ch
     Object.assign([...f.records.values()][0],{bytes:mediaBytes('audio/wav',5*1024*1024,2),cleansed:true});
     const next=await callSplit(control,'get_audio',{prompt_id:job,byte_offset:first.structuredContent.next_offset,delivery_route:first.structuredContent.delivery_route},browser,undefined,separate?f.send:undefined,adapter());
     assert.equal(next.isError,undefined);assert.equal(next.structuredContent.next_offset,null);
-    assert.equal(startups,separate?0:2);assert.equal(external,1);
+    assert.equal(startups,separate?0:2);assert.equal(external,0);
     assert.deepEqual(Buffer.from(next.content[1].resource.blob,'base64'),f.files[0].bytes.subarray(4*1024*1024));
   }
 });
@@ -162,18 +162,19 @@ test('copy references cannot be reused for another audio output or job',async()=
   assert.equal(f.calls.length,0);assert.equal(f.original.length,0);
 });
 
-test('source paths outside the service contract fall back individually without a retry loop',async()=>{
+test('source paths outside the service contract fail individually without reading originals',async()=>{
   const f=fixture(3);f.files[1].subfolder=Array(4).fill('a'.repeat(200)).join('/');
   for(const prepare of [false,true]) {
-    const out=await deliveryOutputs(f.adapter(),f.send,{items:f.files,total:3,next_offset:null},prepare,browser);
+    const out=await deliveryOutputs(f.adapter(),f.send,{items:f.files,total:3,next_offset:null},prepare);
     assert.equal(out.items.length,3);assert.equal(out.items[1].delivery_status,'unavailable');
     assert.equal(out.items[1].delivery_reason,'invalid_media_reference');assert.equal(out.items[1].retry_after_seconds,undefined);
     assert.equal(out.items[0].delivery_status,prepare?'ready':'unavailable');
-    assert.equal(new URL(out.items[1].url).origin,browser);
+    assert.equal(out.items[1].url,undefined);
   }
   Object.assign(f.files[0],{kind:'audio',filename:'clip.wav',mime:'audio/wav',subfolder:'.hidden',bytes:mediaBytes('audio/wav',32)});
   const result=await callSplit(noGeneration,'get_audio',{prompt_id:job},browser,undefined,f.send,f.adapter());
-  assert.equal(result.isError,undefined);assert.equal(result.structuredContent.delivery_reason,'invalid_media_reference');assert.equal(result._meta,undefined);
+  assert.equal(result.isError,true);assert.match(result.content[0].text,/invalid_media_reference/);assert.equal(result._meta,undefined);
+  assert.equal(f.original.some(r=>r.method==='GET' && r.path.includes('.hidden')),false);
 });
 
 test('source WAV aliases and normalized copy Content-Type preserve format validation',async()=>{
@@ -189,16 +190,16 @@ test('source WAV aliases and normalized copy Content-Type preserve format valida
   for(const [kind,filename,mime] of [['image','image0.png','image/png'],['audio','clip.wav','audio/wav'],['video','clip.mp4','video/mp4']]) {
     const broken=fixture();Object.assign(broken.files[0],{kind,filename,mime,bytes:kind==='image'?png:mediaBytes(mime,32)});
     await broken.adapter().prepare(broken.send,broken.files[0]);
-    [...broken.records.values()][0].bytes.fill(0);
+    [...broken.records.values()][0].bytes.fill(0);broken.original.length=0;
     for(let attempt=0;attempt<2;attempt++) {
       const out=await callSplit(noGeneration,'get_'+kind,kind==='image'?{filename}:{prompt_id:job},browser,undefined,broken.send,broken.adapter());
-      assert.equal(out.isError,undefined);assert.equal(out.structuredContent.delivery_reason,'invalid_media_content');
-      assert.equal(out.structuredContent.delivery_route,'original');assert.equal(new URL(out.structuredContent.url).origin,browser);
+      assert.equal(out.isError,true);assert.match(out.content[0].text,/invalid_media_content/);
+      assert.equal(broken.original.some(r=>r.method==='GET' && r.path.startsWith('/view')),false);
     }
   }
 });
 
-test('legacy player parts without delivery references always read original audio, video and 3D bytes',async()=>{
+test('legacy parts require reopening on Media, standalone and explicit original reads still work',async()=>{
   for(const [kind,mime,filename,length] of [
     ['audio','audio/wav','clip.wav',AUDIO_PART_BYTES],
     ['video','video/mp4','clip.mp4',VIDEO_PART_BYTES],
@@ -212,8 +213,15 @@ test('legacy player parts without delivery references always read original audio
     for(const enabled of [false,true]) {
       const chunks=[];let offset=0,etag;
       do {
-        // Cached players know neither delivery_ref nor delivery_route. 3D still pins its source ETag.
         const args={...(kind==='3d'?{filename,etag}:{prompt_id:job,index:0}),byte_offset:offset};
+        if(enabled){
+          const before=f.original.length;
+          const legacy=await callSplit(noGeneration,`read_${kind}_part`,args,browser,undefined,f.send,f.adapter());
+          assert.equal(legacy.isError,true);
+          assert.match(legacy.content[0].text,/delivery_reference_required.*最新のプレイヤー/);
+          assert.equal(f.original.length,before);
+          args.delivery_route='original';
+        }
         const result=await callSplit(noGeneration,`read_${kind}_part`,args,browser,undefined,f.send,enabled?f.adapter():undefined);
         assert.equal(result.isError,undefined,JSON.stringify(result.content));
         const info=result.structuredContent;
@@ -246,14 +254,15 @@ test('a missing copy reference never splices original bytes into a CLI audio or 
   }
 });
 
-test('missing ready content falls back only before selecting a copy and explicit copy reads never fall back',async()=>{
+test('missing ready content fails both initial and pinned reads without original bytes',async()=>{
   const f=fixture();Object.assign(f.files[0],{kind:'audio',mime:'audio/wav',filename:'clip.wav',bytes:mediaBytes('audio/wav',64)});
   const ready=await f.adapter().prepare(f.send,f.files[0]);
+  f.original.length=0;
   const adapter=()=>new MediaDelivery(config,req=>req.method==='GET'?Promise.resolve(new Response(null,{status:404})):f.fetcher(req));
   for(const chunk of [false,true]) {
     const result=await callSplit(noGeneration,'get_audio',{prompt_id:job,...(chunk?{byte_offset:0}:{})},browser,undefined,f.send,adapter());
-    assert.equal(result.isError,undefined);assert.equal(result.structuredContent.delivery_route,'original');
-    assert.equal(result.structuredContent.delivery_reason,'copy_changed_or_unavailable');
+    assert.equal(result.isError,true);assert.match(result.content[0].text,/copy_changed_or_unavailable/);
+    assert.equal(f.original.some(r=>r.method==='GET' && r.path.startsWith('/view')),false);
   }
   const ref={...ready,filename:'clip.wav',subfolder:'',prompt_id:job,index:0};
   for(const offset of [0,16]) {
@@ -273,6 +282,7 @@ test('completed output lookup and HEAD failures preserve retry information witho
     const result=await callSplit(control,'get_job_progress',{prompt_id:job},browser,undefined,source,adapter);
     assert.equal(result.structuredContent.status,'completed');
     const [retry,unsupported]=result.structuredContent.outputs;
+    assert.equal(retry.url,undefined);assert.equal(unsupported.url,undefined);
     assert.equal(retry.delivery_status,'unavailable');assert.equal(retry.retry_after_seconds,failed==='lookup'?17:60);
     assert.equal(unsupported.delivery_reason,'unsupported_media');assert.equal(unsupported.retry_after_seconds,undefined);
     assert.equal(result.structuredContent.outputs_next_offset,null);
@@ -373,7 +383,7 @@ test('pending transfer does not start another PUT or return a premature URL',asy
   assert.equal(f.original.filter(x=>x.method==='GET').length,0);
 });
 
-test('oversized MP4 shares keep completed outputs, playback and downloads on the authenticated original',async()=>{
+test('oversized MP4 shares keep playback and downloads on the private Media copy',async()=>{
   const f=fixture(1,'/admin/media/');
   const size=25*1024*1024+1;
   const bytes={length:size,subarray:(start,end)=>start===0 ? mediaBytes('video/mp4',end) : Buffer.alloc(end-start,1)};
@@ -394,23 +404,65 @@ test('oversized MP4 shares keep completed outputs, playback and downloads on the
   const player=await call('get_video');
   assert.equal(player.isError,undefined);
   assert.equal(player.structuredContent.delivery,'player');
-  for (const info of [progress.outputs[0],player.structuredContent]) {
-    assert.equal(info.delivery_reason,'cleansing_required');
-    assert.equal(info.delivery_route,'original');
-    assert.equal(info.url,browser+'/view?type=output&filename=upscaled.mp4&subfolder=');
-    assert.equal(info.share_expires_at,undefined);
-    assert.equal(info.delivery_ref,undefined);
-  }
+  const list=JSON.parse((await call('list_outputs')).content[0].text);
+  assert.equal(list.items[0].delivery_status,'ready');
+  assert.equal(list.items[0].url,undefined);
   const first=await call('get_video',{byte_offset:0,chunk_bytes:16});
+  for (const info of [progress.outputs[0],player.structuredContent,first.structuredContent]) {
+    assert.equal(info.delivery_status,'ready');
+    assert.equal(info.share_error,'cleansing_required');
+    assert.equal(info.delivery_route,undefined);
+    assert.equal(info.url,undefined);
+    assert.equal(info.share_expires_at,undefined);
+  }
+  assert.doesNotMatch(player.content[0].text,/undefined|https?:/);
+  const ref=player.structuredContent.delivery_ref;
+  assert.equal(ref.media_id,progress.outputs[0].media_id);
+  assert.deepEqual(first.structuredContent.delivery_ref,ref);
+  assert.equal(first.content[1].resource.uri,`urn:uuid:${ref.media_id}#bytes=0-15`);
   assert.equal(first.structuredContent.next_offset,16);
-  const tail=await call('get_video',{byte_offset:size-1,delivery_route:first.structuredContent.delivery_route});
+  const tail=await call('get_video',{byte_offset:size-1,delivery_ref:ref});
   assert.equal(tail.structuredContent.next_offset,null);
   assert.equal(Buffer.from(tail.content[1].resource.blob,'base64').length,1);
+  const part=await call('read_video_part',{byte_offset:size-1,delivery_ref:ref});
+  assert.equal(Buffer.from(part._meta['split/videoPart'],'base64').length,1);
   assert.equal(shares,3);
-  const pinned=await call('get_video',{delivery_ref:{filename:'upscaled.mp4',prompt_id:job,index:0,
-    media_id:[...f.records.values()][0].id,etag:'"large"',mime_type:'video/mp4',size_bytes:size}});
-  assert.equal(pinned.isError,true);
-  assert.match(pinned.content[0].text,/cleansing_required/);
+  assert.equal(f.original.some(r=>r.path.startsWith('/view')&&r.method==='GET'),false);
+  assert.equal(f.calls.some(c=>c.method==='PUT'||c.path==='/v1/media'),false);
+});
+
+test('a failed upload reads the original only for transfer, with no playback retry or original URL',async()=>{
+  for(const name of ['get_video','get_job_progress']){
+    const f=fixture();
+    Object.assign(f.files[0],{kind:'video',filename:'clip.mp4',mime:'video/mp4',bytes:mediaBytes('video/mp4',128)});
+    const adapter=new MediaDelivery(config,async req=>req.method==='PUT' ?
+      Response.json({error:{code:'service_unavailable',retry_after_seconds:12}},{status:503}):f.fetcher(req));
+    const control=async path=>path==='/split/startup'?Response.json({ready:true}):Response.json({status:'completed'});
+    const result=await callSplit(control,name,{prompt_id:job},browser,undefined,f.send,adapter);
+    if(name==='get_video'){
+      assert.equal(result.isError,true);assert.equal(result._meta.retry_after_seconds,12);
+    }else{
+      assert.equal(result.structuredContent.status,'completed');
+      assert.equal(result.structuredContent.outputs[0].delivery_reason,'service_unavailable');
+    }
+    assert.doesNotMatch(JSON.stringify(result),/\/view\?/);
+    assert.equal(f.original.filter(r=>r.path.startsWith('/view')&&r.method==='GET').length,1);
+  }
+});
+
+test('cold playback resolves a Media copy on retry and never starts with a bare player part',async()=>{
+  const f=fixture();
+  Object.assign(f.files[0],{kind:'video',filename:'clip.mp4',mime:'video/mp4',bytes:mediaBytes('video/mp4',128)});
+  const prepared=await f.adapter().prepare(f.send,f.files[0]);
+  f.original.length=0;
+  let ready=false;
+  const control=async(path,init)=>path==='/split/startup'?Response.json({ready}):f.send(path,init);
+  const call=name=>callSplit(control,name,{prompt_id:job,...(name==='read_video_part'?{byte_offset:0}:{})},browser,undefined,undefined,f.adapter());
+  assert.equal((await call('get_video')).structuredContent.delivery,'starting');
+  ready=true;
+  assert.equal((await call('read_video_part')).isError,true);
+  assert.equal((await call('get_video')).structuredContent.delivery_ref.media_id,prepared.media_id);
+  assert.equal(f.original.some(r=>r.method==='GET'&&r.path.startsWith('/view')),false);
 });
 
 test('large R2 videos support lookup and range playback without fetching the original body',async()=>{
@@ -427,16 +479,17 @@ test('large R2 videos support lookup and range playback without fetching the ori
   assert.equal(f.original.some(r=>r.path.startsWith('/view')&&r.method==='GET'),false);
 });
 
-test('size limits, service errors and redirects retain the authenticated original without leaking response secrets',async()=>{
+test('size limits, service errors and redirects fail without reading originals or leaking secrets',async()=>{
   for(const response of [()=>new Response('TOP_SECRET',{status:503}),()=>new Response(null,{status:302,headers:{Location:'https://attacker.example'}}),()=>Response.json({results:[{status:'ready',media_id:job,url:'https://attacker.example',mime_type:'image/png',size_bytes:16,etag:'"copy"',expires_at:null,cleansed:false}]})]){
     const f=fixture(),adapter=new MediaDelivery(config,async()=>response());
     const result=await callSplit(noGeneration,'get_image',{filename:f.files[0].filename},browser,undefined,f.send,adapter);
-    assert.equal(result.isError,undefined);assert.equal(result.structuredContent.delivery_status,'unavailable');
-    assert.equal(new URL(result.structuredContent.url).origin,browser);assert.ok(!JSON.stringify(result).includes('TOP_SECRET'));
+    assert.equal(result.isError,true);assert.ok(!JSON.stringify(result).includes('TOP_SECRET'));
+    assert.equal(f.original.some(r=>r.method==='GET'),false);
   }
   const f=fixture();const send=(path,init)=>init.method==='HEAD'?Promise.resolve(new Response(null,{headers:{'Content-Length':String(100_000_001)}})):f.send(path,init);
   const result=await callSplit(noGeneration,'get_image',{filename:f.files[0].filename},browser,undefined,send,f.adapter());
-  assert.equal(result.structuredContent.delivery_reason,'file_too_large');assert.equal(f.calls.length,0);
+  assert.equal(result.isError,true);assert.match(result.content[0].text,/file_too_large/);assert.equal(f.calls.length,0);
+  assert.equal(f.original.length,0);
 });
 
 test('source replacement between HEAD and GET is rejected before uploading bytes',async()=>{
@@ -485,7 +538,7 @@ test('configured tool annotations, output schemas and completion paging expose t
     const {tools}=await rpc('tools/list',{},enabled?f.adapter():undefined);
     for(const name of ['get_image','get_audio','get_video','get_3d','get_job_progress'])assert.equal(tools.find(t=>t.name===name).annotations.readOnlyHint,!enabled);
     assert.equal('outputs_offset' in tools.find(t=>t.name==='get_job_progress').inputSchema.properties,enabled);
-    for(const name of ['get_audio','get_video','read_audio_part','read_video_part','read_3d_part'])
+    for(const name of ['get_image','get_3d','get_audio','get_video','read_audio_part','read_video_part','read_3d_part'])
       assert.equal('delivery_route' in tools.find(t=>t.name===name).inputSchema.properties,enabled);
     assert.equal(tools.find(t=>t.name==='visualize_workflow').annotations.readOnlyHint,true);
   }
@@ -496,6 +549,38 @@ test('configured tool annotations, output schemas and completion paging expose t
   const original=await rpc('tools/call',{name:'get_audio',arguments:{prompt_id:job,byte_offset:16,delivery_route:'original'}},f.adapter());
   assert.equal(original.isError,undefined);assert.equal(original.structuredContent.delivery_route,'original');
   assert.equal(original.structuredContent.byte_offset,16);assert.equal(f.calls.length,before);
+});
+
+test('MCP reports only the content available to each viewer without sharing permission',async()=>{
+  for(const [kind,filename,mime,bytes] of [['image','test.png','image/png',png],
+    ['image','large.png','image/png',Buffer.concat([png],8*1024*1024+1)],['3d','test.glb','model/gltf-binary'],
+    ['audio','test.wav','audio/wav'],['video','test.mp4','video/mp4']]){
+    const f=fixture(1,'/admin/media/');
+    Object.assign(f.files[0],{kind,filename,mime,bytes:bytes??mediaBytes(mime,32)});
+    const delivery=new MediaDelivery(config,async req=>{
+      if(req.url.endsWith('/share') || req.url.endsWith('/lookup') && (await req.clone().json()).shared_links)
+        return Response.json({error:{code:'sharing_not_allowed'}},{status:403});
+      return f.fetcher(req);
+    },origin+'/s/');
+    const args=kind==='image'||kind==='3d'?{filename}:{prompt_id:job};
+    const response=await remoteMcp(new Request(browser+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'get_'+kind,arguments:args}})}),noGeneration,browser,undefined,f.send,delivery);
+    const {result}=await response.json();
+    assert.equal(result.isError,undefined,JSON.stringify(result));
+    assert.equal(result.structuredContent.delivery_status,'ready');
+    assert.equal(result.structuredContent.share_error,'sharing_not_allowed');
+    assert.equal(result.structuredContent.url,undefined);
+    if(kind==='image'){
+      const large=bytes.length>8*1024*1024;
+      assert.equal(result.structuredContent.delivery,large?'metadata':'inline');
+      assert.equal(result.content.some(c=>c.type==='image'),!large);
+      assert.equal(f.original.filter(c=>c.method==='GET').length,1); // transfer only
+    }
+    if(kind==='3d'){
+      assert.equal(result.structuredContent.delivery,'viewer');
+      assert.ok(result.structuredContent.delivery_ref);
+    }
+  }
 });
 
 
@@ -658,7 +743,7 @@ test('registrations use the job for direct audio/video and the global index for 
     assert.deepEqual(registration.registration.remix_origin,timed?{prompt_id:job}:undefined);
   }
   const f=fixture(2);
-  await deliveryOutputs(f.adapter(),f.send,{items:[{...f.files[1],index:7}],total:8,next_offset:null},true,browser,job);
+  await deliveryOutputs(f.adapter(),f.send,{items:[{...f.files[1],index:7}],total:8,next_offset:null},true,job);
   assert.deepEqual(f.calls.find(c=>c.registration).registration.remix_origin,{prompt_id:job,index:7});
 });
 

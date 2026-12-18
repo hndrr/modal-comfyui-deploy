@@ -131,14 +131,14 @@ Modal側の状態は反映が遅れる場合があります。割り当ての原
 | ツール | 主な引数 | できること・返るもの | 実行先 |
 | --- | --- | --- | --- |
 | `list_outputs` | `prompt_id`、任意で `offset`・`limit` | 通常保存された出力の `filename`・`subfolder`・種類・検査／対応素材の再利用用 `index`。GLB/SPZは `kind: "3d"`。一時出力と `.split-temp` は除外 | 配信用 CPU |
-| `get_image` | `filename`、任意で `subfolder` | 8 MiB以下のPNG・JPEG・WebPをMCP認証でチャット内表示。サイトへの追加ログインは不要。上限超過・表示不可・保存時だけ認証付き閲覧リンクを案内 | 配信用 CPU。ビューアHTML自体はWorker |
-| `get_audio` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | MP3・WAV・FLAC・Ogg・OpusをMCP認証でチャット内再生。サイトへの追加ログインは不要。上限超過・再生不可・保存時だけ認証付きリンクを案内。明示的な部分取得では音声データ | 配信用 CPU。プレイヤーHTML自体はWorker |
-| `get_video` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大128 MiBのMP4をMCP認証の非公開分割取得で再生。サイトへの追加ログインは不要。上限超過・Range非対応時はブラウザ認証付き配信を使う。バイナリ取得は `byte_offset: 0` から | 配信用 CPU。プレイヤーHTML自体はWorker |
-| `get_3d` | `filename`、任意で `subfolder` | 通常保存されたGLBメッシュ／SPZ Gaussian splatのメタデータ（形式・MIME・サイズ・閲覧URL）と3Dビューアー。チャット内表示は最大128 MiB | 配信用 CPU。ビューアーHTML自体はWorker。生成しない |
+| `get_image` | `filename`、任意で `subfolder` | 8 MiB 以下の PNG・JPEG・WebP を MCP 認証でチャット内表示。上限超過時は閲覧リンクがあれば返し、なければファイル情報だけを返す | 配信用 CPU。ビューアHTML自体はWorker |
+| `get_audio` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大 64 MiB の MP3・WAV・FLAC・Ogg・Opus を MCP 認証でチャット内再生。再生・保存用のリンクは応答に `url` がある場合にだけ案内。上限を超えても本人用コピーはリンクなしで分割取得可能 | 配信用 CPU。プレイヤーHTML自体はWorker |
+| `get_video` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大128 MiBのMP4をMCP認証の非公開分割取得で再生。サイトへの追加ログインは不要。上限超過・Range非対応の原本は明示的に開いてブラウザ認証で取得する。バイナリ取得は `byte_offset: 0` から | 配信用 CPU。プレイヤーHTML自体はWorker |
+| `get_3d` | `filename`、任意で `subfolder` | 通常保存された GLB メッシュ／SPZ Gaussian splat の形式・MIME・サイズと 3D ビューアー。閲覧 URL は取得できた場合のみ。チャット内表示は最大 128 MiB | 配信用 CPU。ビューアーHTML自体はWorker。生成しない |
 
 3D対応前に控えた `list_outputs` のindexは再利用せず、一覧を取得し直してください。3D出力が追加されたジョブでは、画像・音声・動画のindexが変わる場合があります。
 
-`get_3d` には `list_outputs` のファイル名とサブフォルダを渡します。一時出力・`.split-temp` は対象外です。ビューアーはMCP認証で分割取得し、Accessのブラウザ用URLを直接fetchしません。ホストのCSP・WebGL制約やツール取得の非対応時は、ブラウザ認証付きの閲覧・保存リンクを案内します。ブラウザでも自動表示は128 MiBまでとし、超過時は取得を中止して元ファイルの保存リンクを残します。ツールの成功だけで表示成功とは判断しません。
+`get_3d` には `list_outputs` のファイル名とサブフォルダを渡します。一時出力・`.split-temp` は対象外です。ビューアーは MCP 認証で分割取得し、読み込み後は URL がなくても「ファイルを保存」を使えます。ホストの CSP・WebGL 制約などで表示できない場合は、応答に `url` があるときだけリンクを案内します。ブラウザでの自動表示も 128 MiB までです。ツールの成功だけで表示成功とは判断しません。
 
 `get_audio` の `index` は再生に対応した音声だけ、`get_video` の `index` はMP4だけを数えた0始まりの番号です。`list_outputs` が音声・動画の行に返す `media_index` をプレイヤーに渡します。`null` は、その出力をプレイヤー番号で特定できなかったことを示します。行の `index` は全種類を通した番号で、`reuse_output` と `inspect_media` に渡します。
 
@@ -146,7 +146,7 @@ CLIで音声・動画の全バイトを取る場合は `byte_offset: 0` から�
 
 `prompt_id` による取得はジョブ記録の保持期間に従います。記録が期限切れでも通常保存された原本が残っていれば、ファイル名を指定した `get_image`・`get_3d` やブラウザの `/view` では取得できます。
 
-プレイヤーを表示できず再生リンクも見えない場合は、同じ `prompt_id` の `list_outputs` からファイル名を取得し、`https://<SPLIT_PUBLIC_HOST>/view?type=output&filename=…&subfolder=…` を案内します。`filename` と `subfolder` はそれぞれ URL エンコードします。ブラウザでログインすると再生・保存できます。動画から音声だけを抽出する機能はありません。
+本人が原本の取得を希望し、プレイヤーを表示できず再生リンクも見えない場合は、同じ `prompt_id` の `list_outputs` からファイル名を取得し、`https://<SPLIT_PUBLIC_HOST>/view?type=output&filename=…&subfolder=…` を案内します。`filename` と `subfolder` はそれぞれ URL エンコードします。ブラウザでログインすると再生・保存できます。動画から音声だけを抽出する機能はありません。
 
 GLB/SPZも、ブラウザからの `/view` への通常のページ遷移では認証付きビューアーを返し、`/api/view` は原本バイトを返します。重みの取得や推論環境の追加設定は不要です。
 
@@ -211,15 +211,19 @@ ComfyUIのLoRA選択肢を確認する例：
 | `read_video_part` | `prompt_id`・`byte_offset`、任意で `index` | 動画プレイヤーが検証付き512 KiB分割データを読む。配信用 CPU。アプリ専用で、本体はモデル向け本文に含めない |
 | `read_3d_part` | `filename`・`byte_offset`、任意で `subfolder`・`etag`（継続時は必須） | 最大512 KiBずつ取得。最初のETagを全取得のIf-Rangeに使い、版が変われば中止。配信用 CPU。アプリ専用で、Base64は `_meta["split/3dPart"]` のみ。`next_offset` で継続 |
 
-プレイヤー・ビューアーのHTML取得はMCPリソースで、ツール数には含めません。HTMLだけならWorkerで応答し、データの要求時に配信用CPUを使います。クライアントの表示機能によってプレイヤーが使えない場合も、`get_audio`・`get_video` のリンクまたは部分取得、`get_3d` のブラウザ用リンクを利用できます。
+プレイヤー・ビューアーのHTML取得はMCPリソースで、ツール数には含めません。HTMLだけならWorkerで応答します。プレイヤーが使えない場合も、`get_audio`・`get_video` はリンクの有無にかかわらず部分取得を利用できます。
 
 ## 任意の外部配信が有効な場合
 
 `MEDIA_DELIVERY` 設定時、`get_image`・`get_audio`・`get_video`・`get_3d` は本人用コピーを照会し、欠落時だけ作成します。`get_job_progress` はcompleted時に最大4出力の `outputs` と `outputs_next_offset` を返し、続きは `outputs_offset` を渡します。pendingの項目は同じページを再試行し、生成を再投入しません。`list_outputs` は準備済みコピーの情報を加えるだけで転送しません。
 
-音声・動画をCLIで分割取得する時は、初回がコピーなら `delivery_ref`、原本へのフォールバックなら `delivery_route: "original"` を、次回の `get_audio` / `get_video` に変更せず渡してください。参照・取得経路を失った場合は `byte_offset: 0` からやり直します。コピーのETagが変わった場合も初回取得からやり直します。
+共有リンクの作成に失敗しても、本人用コピーを取得できれば `delivery_status: "ready"` と `share_error` を返します。このとき `url` と `share_expires_at` はありません。コピーを取得できない場合は理由と、再試行できる場合は待ち時間を返します。通常の閲覧から原本へ自動で切り替えません。
 
-内部プレイヤーの3つの `read_*_part` も同じ参照・取得経路を引き継ぎます。旧プレイヤーとの互換性のため、どちらもないパーツ取得は全offsetで原本経路を使います。`read_3d_part` は原本の継続取得時にも `etag` が必要です。`delivery_status`、`delivery_reason`、`retry_after_seconds` で準備・失敗を区別します。詳細は[アダプタ契約](../design/media-delivery-adapter-plan.md)を参照してください。
+8 MiB を超える画像で共有リンクを発行できなかった場合、`get_image` は `delivery: "metadata"` を返します。応答に画像本体は含まれず、画像の分割取得もできません。この場合や、音声プレイヤー・3D ビューアーが使えず URL もない場合は、本人に原本の取得を希望するか確認します。
+
+本人が原本を指定したときだけ、上記4ツールに `delivery_route: "original"` を渡します。CLI で音声・動画を分割取得する場合は、初回の `delivery_ref` または `delivery_route` を変更せず引き継ぎます。両方を同時には指定できません。コピーの版が変わった場合や参照を失った場合は `byte_offset: 0` からやり直します。
+
+内部プレイヤーの `read_audio_part`、`read_video_part`、`read_3d_part` は先頭から参照または経路が必要です。指定のない旧プレイヤーには `delivery_reference_required` を返します。最新のプレイヤーで作品を開き直してください。3D 原本の継続取得には `etag` も必要です。詳細は[アダプタ契約](../design/media-delivery-adapter-plan.md)を参照してください。
 
 外部配信が有効な `list_outputs` は1ページ最大32件に制限し、`next_offset` で続ける。原本HEAD、24件ずつのlookup、認証・起動確認を合わせて [Workers Freeのサブリクエスト上限](https://developers.cloudflare.com/workers/platform/limits/#subrequests) に収めるための上限であり、登録・転送は行わない。
 
@@ -227,6 +231,8 @@ ComfyUIのLoRA選択肢を確認する例：
 ### 動画の赤入れ
 
 ChatGPT で動画の赤入れを頼むと、`open_split_video_review` が Split の原本を開きます。`prompt_id` と `get_video` の動画番号 `index`（既定0）、または `list_outputs` の全種類共通番号 `output_index` を指定できます。WebM は `output_index` で選べます。赤入れ画面は Split Worker に同梱されています。時間範囲・図形・コメントを付けて、選んだ指示と参照フレームを現在の会話に送れます。
+
+Media 未設定のダッシュボードでは、WebM や動画番号を特定できない MP4 を選ぶと、従来どおり赤入れ画面でプレビューします。Media を設定した場合は、設定不備があるときも「動画に赤入れ」を押すまで赤入れ画面を開きません。
 
 動画は既存の Split 認証を使って読み込みます。128 MiB 超や Range 非対応の原本では、ブラウザーの Split ログインとストリーム再生を使用します。赤入れを開いた時点の ETag を各読み込みで照合します。同名の動画が差し替わった場合は赤入れを開き直してください。ブラウザーがフレームの取得を制限する場合は、時間・図形・コメントを会話に送れます。
 

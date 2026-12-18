@@ -107,6 +107,10 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   assert.ok(degraded.result.tools.some(t=>t.name==="open_split_video_review"));
   assert.ok(degraded.result.tools.some(t=>t.name==="enqueue_workflow"));
   assert.ok(!degraded.result.tools.some(t=>t.name==="open_split_review_share"));
+  const denied=await (await request(jwt,'tools/call',{name:'get_image',arguments:{filename:'example.png'}})).json();
+  assert.equal(denied.result.isError,true);
+  assert.match(denied.result.content[0].text,/invalid_delivery_configuration/);
+  assert.equal(hits.length,0);
   delete cfg.MEDIA_DELIVERY;
   const init=await (await request(jwt,'initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}})).json();
   assert.equal(init.result.serverInfo.name,'comfyui-split');
@@ -138,8 +142,11 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const upload=list.result.tools.find(t=>t.name==='upload_media');
   const image=list.result.tools.find(t=>t.name==='get_image');
   assert.equal(image._meta['openai/outputTemplate'],image._meta.ui.resourceUri);
+  assert.equal(image._meta.ui.resourceUri,'ui://split/dashboard-v3/get_image.html');
   assert.deepEqual(image.outputSchema.required.sort(),['delivery','filename','mimeType','url']);
   const viewer=await (await request(jwt,'resources/read',{uri:image._meta.ui.resourceUri})).json();
+  const previous=await (await request(jwt,'resources/read',{uri:'ui://split/dashboard-v2/get_image.html'})).json();
+  assert.equal(previous.result.contents[0].text,viewer.result.contents[0].text);
   assert.match(viewer.result.contents[0].mimeType,/profile=mcp-app/);
   assert.ok(viewer.result.contents[0].text.includes('"tool":"get_image"'));
   const video=list.result.tools.find(t=>t.name==="get_video");

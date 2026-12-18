@@ -86,7 +86,7 @@
 
 1. **Worker のデプロイ**: テストおよび型検査を完了させた後、`worker/` ディレクトリで `npm run deploy` を実行します。
 2. **Modal アプリのデプロイ**: リポジトリのルートで `scripts/modal.sh deploy splitapp.py` を実行します（`mcp/remote-call.mjs` と `mcp/surface.json` は CPU イメージに組み込まれるため、Worker の反映だけでは更新されません）。
-3. **クライアントでの確認**: ChatGPT の接続設定でツールを更新し、生成済みファイルを `get_image` で取得します。画像ビューアと、ログイン後に開ける閲覧リンクが正常に表示されることを確認します。
+3. **クライアントでの確認**: ChatGPT の接続設定でツールを更新し、8 MiB 以下の生成済み画像を `get_image` で取得します。ビューアーで画像を表示できることを確認します。閲覧リンクが返った場合は、リンク先も確認します。
 
 ---
 
@@ -122,7 +122,9 @@
 
 ## 保存済みメディア配信用 CPU（mediaapp）の設定
 
-過去の生成画像・音声・動画・通常保存されたGLB/SPZの参照を独立した配信用 CPU（`comfy_split/mediaapp.py`）へ分離することで、ComfyUI 本体の CPU を起動させずにメディアを高速配信できます。
+軽量 CPU（`comfy_split/mediaapp.py`）は、保存済みの出力・モデル・ワークフロー・履歴の参照、MCP の画像サムネイル生成、原本の版確認と転送用の読み出しを担当します。これらの処理では ComfyUI を起動しません。実行環境のモデル照会や UI 形式から API 形式への変換には ComfyUI が必要です。
+
+外部配信を有効にすると、MCP は通常の閲覧・再生に Media のコピーを使います。生成完了時の自動転送は Split の CPU コントローラーが実行します。
 
 `<MEDIA_MODAL_ORIGIN>` は `comfy_split/mediaapp.py` のデプロイ出力に表示される Web URL です（パスと末尾の `/` は除きます）。
 
@@ -168,10 +170,25 @@
 - 24時間共有を使う場合は、同じ設定に `https://<SHARE_HOST>/s/` を指定します。取得時に共有用のコピーだけから埋め込みメタデータを除去します。応答の `url` と `share_expires_at` が共有先と有効期限です。期限内の再取得では同じリンクを返します。共有の準備に失敗した場合は理由を返します。
 - ローカルではgit管理外の `.dev.vars`、本番反映時は `worker/` で `npx wrangler secret put MEDIA_DELIVERY` の標準入力に登録します。トークンをコマンド引数に含めません。
 - 原本の配信用CPU `SPLIT_MEDIA_ORIGIN` を併用すると、保存済み作品の取得でComfyUIを起動せずに済みます。
-- 設定後はMCPツール一覧を読み直します。画像・音声・動画・GLB/SPZの取得と、生成completed時の最大4出力に配信用コピーを準備します。R2 を使う配信先には1ファイル100 MB（100,000,000 バイト）まで転送します。KV のみの配信先は25 MiBまでです。本人用リンクの設定ではサイズ超過・非対応形式は原本経路を使います。
+- 設定後はMCPツール一覧を読み直します。画像・音声・動画・GLB/SPZの取得と、生成completed時の最大4出力に配信用コピーを準備します。R2 を使う配信先には1ファイル100 MB（100,000,000 バイト）まで転送します。KV のみの配信先は25 MiBまでです。上限超過や非対応形式では理由を返します。原本が必要な場合は「原本を開く（Modal）」を選びます。
 - 本人用URLは配信側へのログインが必要です。MCP内の表示データは本体Workerがサービス認証で取得します。利用者のCookieやModal認証は配信側へ渡しません。
-- 切り戻しは `MEDIA_DELIVERY` の削除です。新しい応答は既存経路に戻り、外部への通信も止まります。配信側のコピー・リンクは残ります。
-- **ブラウザ UI からの分離モード生成も自動転送する場合**: Worker の `MEDIA_DELIVERY` と同じ JSON を `MEDIA_DELIVERY` キー（API オリジンを分ける場合は任意の `MEDIA_DELIVERY_API_ORIGIN` キーも同居）に入れた Modal Secret を作成し、`.env` に `SPLIT_MEDIA_DELIVERY_SECRET=<Secret名>` を設定して `splitapp.py` を再デプロイします。Worker の `SPLIT_MEDIA_ORIGIN`（配信用CPU）と併用してください。未設定では MCP の取得が ComfyUI 経由の別 ETag で照合するため、自動転送とは別のコピーを登録します。この Secret は CPU コントローラーだけに割り当て、GPU ワーカーには渡さず、ComfyUI サブプロセスの環境変数からも除きます。ただし同じ CPU コンテナで動くカスタムノード（CPU 実行・候補環境）からは隔離されません。分離モードのジョブ完了時に対応形式で100 MB 以下の全出力をバックグラウンドで登録・転送し、転送失敗時も ComfyUI の生成結果は維持します。切り戻しは `SPLIT_MEDIA_DELIVERY_SECRET` を空にして再デプロイします。
+- **ブラウザ UI からの分離モード生成も自動転送する場合**: Worker の `MEDIA_DELIVERY` と同じ JSON を `MEDIA_DELIVERY` キー（API オリジンを分ける場合は任意の `MEDIA_DELIVERY_API_ORIGIN` キーも同居）に入れた Modal Secret を作成し、`.env` に `SPLIT_MEDIA_DELIVERY_SECRET=<Secret名>` を設定して `splitapp.py` を再デプロイします。Worker の `SPLIT_MEDIA_ORIGIN`（配信用CPU）と併用してください。未設定では MCP の取得が ComfyUI 経由の別 ETag で照合するため、自動転送とは別のコピーを登録します。この Secret は CPU コントローラーだけに割り当て、GPU ワーカーには渡さず、ComfyUI サブプロセスの環境変数からも除きます。ただし同じ CPU コンテナで動くカスタムノード（CPU 実行・候補環境）からは隔離されません。分離モードのジョブ完了時に対応形式で100 MB 以下の全出力をバックグラウンドで登録・転送し、転送失敗時も ComfyUI の生成結果は維持します。
+
+### 動作確認と切り戻し
+
+Worker の設定名は `worker/` で `npx wrangler secret list` を使って確認します。`MEDIA_DELIVERY_LINK_BASE` のリンク種別を確認し、`MEDIA_DELIVERY_API_ORIGIN` を含む接続先と `source_id` を自動転送側の設定と照合します。Modal 側はデプロイ済みの CPU コントローラーに Secret が割り当てられていることを確認します。秘密値や接続先は記録しません。
+
+自動転送済みのテスト出力を MCP で取得し、同じ `media_id` を再利用して追加の登録・PUT が発生しないことを確認します。原本の履歴照会と HEAD、転送用の GET、再生用の GET を区別してください。共有リンクを作れない場合も、コピーを読めれば `delivery_status: "ready"` と `share_error` が返ります。
+
+| 操作 | 影響 | 復旧 |
+| --- | --- | --- |
+| Worker の `MEDIA_DELIVERY` を削除 | MCP の新規取得は原本経路に戻り、Studio の Media 一覧は無効になります。Modal の自動転送は続きます。 | Secret を再登録し、MCP のツール一覧を更新して作品を開き直します。 |
+| Worker の `SPLIT_MEDIA_ORIGIN` を削除 | 保存済みデータの参照は Split CPU に戻り、MCP のサムネイルは使えません。Media が有効なままだと、異なる ETag で同じ原本を二重登録するおそれがあります。 | 軽量 CPU の稼働と認証を確認してから設定を戻し、既存コピーの再利用を確認します。 |
+| `SPLIT_MEDIA_DELIVERY_SECRET` を空にして `splitapp.py` を再デプロイ | 新規生成時の自動転送が止まります。MCP での取得時や完了照会時の転送は続きます。 | Secret 名を戻して再デプロイし、新規出力の自動転送を確認します。 |
+
+軽量 CPU を停止する場合、二重登録を防ぐため、先に Worker の外部配信を解除してから `SPLIT_MEDIA_ORIGIN` を外します。接続設定が残った状態でアプリだけ停止すると、保存済みデータの参照が失敗します。いずれの操作でも Volume や既存のコピー、共有リンクは削除しません。
+
+Worker のコードを `dashboard-v3` 導入前の版に戻すと、新版で開いたチャットから旧版の Worker に同じ画面を要求しても表示できません。MCP のツール一覧を更新し、同じ作品の取得ツールを再実行して旧版の画面で開き直してください。再生成やコピーの削除は不要です。現行版のまま `MEDIA_DELIVERY` だけを解除する場合は、引き続き `dashboard-v3` を利用できます。
 
 [API契約と失敗時の動作](../design/media-delivery-adapter-plan.md)、[独立したローカル検証](../../tests/README.md#外部配信アダプタのローカル連携確認)を参照してください。
 
