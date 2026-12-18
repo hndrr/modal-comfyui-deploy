@@ -132,7 +132,7 @@ Modal側の状態は反映が遅れる場合があります。割り当ての原
 | --- | --- | --- | --- |
 | `list_outputs` | `prompt_id`、任意で `offset`・`limit` | 通常保存された出力の `filename`・`subfolder`・種類・検査／対応素材の再利用用 `index`。GLB/SPZは `kind: "3d"`。一時出力と `.split-temp` は除外 | 配信用 CPU |
 | `get_image` | `filename`、任意で `subfolder` | 8 MiB 以下の PNG・JPEG・WebP を MCP 認証でチャット内表示。上限超過時は閲覧リンクがあれば返し、なければファイル情報だけを返す | 配信用 CPU。ビューアHTML自体はWorker |
-| `get_audio` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | MP3・WAV・FLAC・Ogg・OpusをMCP認証でチャット内再生。サイトへの追加ログインは不要。上限超過・再生不可・保存時だけ認証付きリンクを案内。明示的な部分取得では音声データ | 配信用 CPU。プレイヤーHTML自体はWorker |
+| `get_audio` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大 64 MiB の MP3・WAV・FLAC・Ogg・Opus を MCP 認証でチャット内再生。再生・保存用のリンクは応答に `url` がある場合にだけ案内。上限を超えても本人用コピーはリンクなしで分割取得可能 | 配信用 CPU。プレイヤーHTML自体はWorker |
 | `get_video` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大128 MiBのMP4をMCP認証の非公開分割取得で再生。サイトへの追加ログインは不要。上限超過・Range非対応の原本は明示的に開いてブラウザ認証で取得する。バイナリ取得は `byte_offset: 0` から | 配信用 CPU。プレイヤーHTML自体はWorker |
 | `get_3d` | `filename`、任意で `subfolder` | 通常保存された GLB メッシュ／SPZ Gaussian splat の形式・MIME・サイズと 3D ビューアー。閲覧 URL は取得できた場合のみ。チャット内表示は最大 128 MiB | 配信用 CPU。ビューアーHTML自体はWorker。生成しない |
 
@@ -219,7 +219,7 @@ ComfyUIのLoRA選択肢を確認する例：
 
 共有リンクの作成に失敗しても、本人用コピーを取得できれば `delivery_status: "ready"` と `share_error` を返します。このとき `url` と `share_expires_at` はありません。コピーを取得できない場合は理由と、再試行できる場合は待ち時間を返します。通常の閲覧から原本へ自動で切り替えません。
 
-8 MiB を超える画像で共有リンクを発行できなかった場合、`get_image` は `delivery: "metadata"` を返します。応答に画像本体は含まれず、画像の分割取得もできません。この場合や、3D ビューアーが使えず URL もない場合は、本人に原本の取得を希望するか確認します。
+8 MiB を超える画像で共有リンクを発行できなかった場合、`get_image` は `delivery: "metadata"` を返します。応答に画像本体は含まれず、画像の分割取得もできません。この場合や、音声プレイヤー・3D ビューアーが使えず URL もない場合は、本人に原本の取得を希望するか確認します。
 
 本人が原本を指定したときだけ、上記4ツールに `delivery_route: "original"` を渡します。CLI で音声・動画を分割取得する場合は、初回の `delivery_ref` または `delivery_route` を変更せず引き継ぎます。両方を同時には指定できません。コピーの版が変わった場合や参照を失った場合は `byte_offset: 0` からやり直します。
 

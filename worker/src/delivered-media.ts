@@ -108,9 +108,13 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
       return {structuredContent:{...metadata,delivery:inline ? "inline" : "link"},content};
     }
     if(!chunks) {
-      const text=kind==="3d" && !link.url ?
-        `${file.filename} の共有リンクはありません。対応ビューアーで読み込んだ後は「ファイルを保存」を使えます。${originalHint}` :
-        `${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}`;
+      let text=`${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}`;
+      if(kind==="3d" && !link.url)
+        text=`${file.filename} の共有リンクはありません。対応ビューアーで読み込んだ後は「ファイルを保存」を使えます。${originalHint}`;
+      if(kind==="audio" && ref.size_bytes>64*1024**2) {
+        const hint=link.url ? linkLabel : `再生リンクはありません。CLI では本人用コピーを分割取得できます。${originalHint}`;
+        text=`${file.filename} は 64 MiB を超えるため、チャット内で再生できません。${hint}`;
+      }
       return {structuredContent:{...metadata,...(format ? {format} : {}),delivery:kind==="3d" ? "viewer" : "player"},
         content:[{type:"text",text}]};
     }

@@ -145,7 +145,8 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
             const u=new URL(link);u.pathname="/api/view";
             if(kind==="open_split_video_review"&&current.etag)u.searchParams.set("split_review_version",current.etag);
             setSrc(u.href);msg("");
-          }else msg(link?"このファイルは保存ページから開けます。":"プレビューに使えるファイルのサイズを超えています。");
+          }else if(audio&&privateRead&&!link&&current.size>limit)msg("64 MiB を超える音声はチャット内で再生できません。原本が必要な場合は「原本を開く（Modal）」を選択してください。");
+          else msg(link?"このファイルは保存ページから開けます。":"プレビューに使えるファイルのサイズを超えています。");
           return false;
         }
         if(audio&&current.size>4*1024**2&&!manual){msg("再生するには音声を読み込んでください。");return false}
