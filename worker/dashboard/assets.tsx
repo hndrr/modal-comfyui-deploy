@@ -50,6 +50,8 @@ function jobFiles(job:HistoryJob):File_[] {
 function targetFor(r:Row,id:string):Target|undefined {
   const file={filename:r.filename,subfolder:r.subfolder??""}, ref=r.delivery_ref?{delivery_ref:r.delivery_ref}:{};
   if(r.kind==="video" && /\.mp4$/i.test(r.filename) && r.media_index!=null)return {tool:"get_video",args:{prompt_id:id,index:r.media_index,...ref},label:r.filename};
+  if(window.splitDashboardConfig.linkBase===undefined && r.kind==="video" && /\.(mp4|webm)$/i.test(r.filename))
+    return {tool:"open_split_video_review",args:{prompt_id:id,output_index:r.index},label:r.filename};
   if(r.kind==="3d"||r.kind==="image"&&/\.(png|jpe?g|webp)$/i.test(r.filename))return {tool:r.kind==="3d"?"get_3d":"get_image",args:{...file,...(r.kind==="3d"?ref:{})},label:r.filename};
   if(r.kind==="audio"&&r.media_index!=null)return {tool:"get_audio",args:{prompt_id:id,index:r.media_index,...ref},label:r.filename};
 }

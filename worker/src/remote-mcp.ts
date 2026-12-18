@@ -272,6 +272,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     : {delivery_ref:z.never().optional()};
   const deliveryFields: z.ZodRawShape=delivery!==undefined ? deliveryOutput : {};
   const optionalLink=delivery?.sharing ? {url:z.url().optional()} : {};
+  const imageDelivery=delivery?.sharing ? imageOutput.delivery.or(z.literal("metadata")) : imageOutput.delivery;
   const appOnly = {ui:{visibility:["app" as const]},"openai/visibility":"private","openai/widgetAccessible":true};
   function dashboard(tool: string, aliases: string[] = []) {
     const opensView = viewerTools.has(tool);
@@ -321,7 +322,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     _meta:{...dashboard("upload_media"),"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
   server.registerTool("list_models",{_meta:dashboard("list_models"),description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
   server.registerTool("get_job_progress",{_meta:dashboard("get_job_progress"),description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max; H3 video generation reports unit=percent and max=100), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : "")+
-      (delivery?.sharing ? " A ready output with share_error remains available privately via the corresponding get tool." : ""),annotations:deliveryRead,
+      (delivery?.sharing ? " A ready output with share_error has a private copy but no share URL. Viewer size limits still apply." : ""),annotations:deliveryRead,
     inputSchema:{prompt_id:z.uuid(),...(delivery ? {outputs_offset:z.number().int().nonnegative().optional()} : {})}}, a=>call("get_job_progress",a));
   server.registerTool("cancel_job",{_meta:dashboard("cancel_job"),description:"Cancel exactly one queued or running split prompt_id. cancel_requested means interruption is pending; check queue status. Finished outputs are retained.",
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
@@ -455,11 +456,11 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     inputSchema:{action:z.enum(["list","diagnose"]),prompt_id:z.string().optional(),limit:z.number().int().min(1).max(100).optional()}},
     a=>call("get_history",a));
   server.registerTool("get_image",{title:"View a generated image",
-    description:"View a saved PNG, JPEG or WebP using its history filename. Images up to 8 MiB display in chat using MCP authentication, without a separate website login. Prefer the inline viewer. Include the website link only if the viewer is unavailable, the image exceeds the limit, or the user asks to open or save it. Do not claim the image is displayed from tool success alone. Does not generate."+deliveryNote,annotations:deliveryRead,
+    description:"View a saved PNG, JPEG or WebP using its history filename. Images up to 8 MiB display in chat using MCP authentication, without a separate website login. Prefer the inline viewer. Only offer a returned URL if the viewer is unavailable, the image exceeds the limit, or the user asks to open or save it. A metadata-only result has no image bytes or URL. Explain the limit and ask whether the owner wants the original. Do not claim the image is displayed from tool success alone. Does not generate."+deliveryNote,annotations:deliveryRead,
     _meta:dashboard("get_image", [IMAGE_VIEWER_URI, ...PREVIOUS_IMAGE_VIEWER_URIS]),
-    inputSchema:{filename:relative,subfolder:relative.optional(),...routeInput},outputSchema:{...imageOutput,...deliveryFields,...optionalLink}},a=>call("get_image",a));
+    inputSchema:{filename:relative,subfolder:relative.optional(),...routeInput},outputSchema:{...imageOutput,...deliveryFields,...optionalLink,delivery:imageDelivery}},a=>call("get_image",a));
   server.registerTool("get_3d",{title:"View a saved 3D model",
-    description:"View a saved GLB mesh or SPZ Gaussian splat by filename and optional subfolder from list_outputs. Models up to 128 MiB load through MCP authentication. Prefer the inline viewer; if the host blocks 3D rendering or opening/saving is requested, give the returned website link. Files over 128 MiB cannot be previewed in chat or browser; direct the user to sign in and save the original file from the browser page. Does not generate. Tool success alone does not confirm that the model is displayed."+deliveryNote,
+    description:"View a saved GLB mesh or SPZ Gaussian splat by filename and optional subfolder from list_outputs. Models up to 128 MiB load through MCP authentication. Prefer the inline viewer, which can save the loaded file even without a URL. If the viewer is unavailable, offer the returned URL only if present. Otherwise ask whether the owner wants the original. Files over 128 MiB require a browser download. Does not generate. Tool success alone does not confirm that the model is displayed."+deliveryNote,
     annotations:deliveryRead,inputSchema:{...threeInputs,...routeInput},outputSchema:{...threeOutput,...deliveryFields,...optionalLink},
     _meta:dashboard("get_3d", [THREE_VIEWER_URI, ...PREVIOUS_THREE_VIEWER_URIS])},
     a=>call("get_3d",a,browserOrigin));

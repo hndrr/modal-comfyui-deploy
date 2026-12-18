@@ -551,11 +551,12 @@ test('configured tool annotations, output schemas and completion paging expose t
   assert.equal(original.structuredContent.byte_offset,16);assert.equal(f.calls.length,before);
 });
 
-test('all four MCP viewers keep private copies available without sharing permission',async()=>{
-  for(const [kind,filename,mime] of [['image','test.png','image/png'],['3d','test.glb','model/gltf-binary'],
+test('MCP reports only the content available to each viewer without sharing permission',async()=>{
+  for(const [kind,filename,mime,bytes] of [['image','test.png','image/png',png],
+    ['image','large.png','image/png',Buffer.concat([png],8*1024*1024+1)],['3d','test.glb','model/gltf-binary'],
     ['audio','test.wav','audio/wav'],['video','test.mp4','video/mp4']]){
     const f=fixture(1,'/admin/media/');
-    Object.assign(f.files[0],{kind,filename,mime,bytes:kind==='image'?png:mediaBytes(mime,32)});
+    Object.assign(f.files[0],{kind,filename,mime,bytes:bytes??mediaBytes(mime,32)});
     const delivery=new MediaDelivery(config,async req=>{
       if(req.url.endsWith('/share') || req.url.endsWith('/lookup') && (await req.clone().json()).shared_links)
         return Response.json({error:{code:'sharing_not_allowed'}},{status:403});
@@ -569,6 +570,16 @@ test('all four MCP viewers keep private copies available without sharing permiss
     assert.equal(result.structuredContent.delivery_status,'ready');
     assert.equal(result.structuredContent.share_error,'sharing_not_allowed');
     assert.equal(result.structuredContent.url,undefined);
+    if(kind==='image'){
+      const large=bytes.length>8*1024*1024;
+      assert.equal(result.structuredContent.delivery,large?'metadata':'inline');
+      assert.equal(result.content.some(c=>c.type==='image'),!large);
+      assert.equal(f.original.filter(c=>c.method==='GET').length,1); // transfer only
+    }
+    if(kind==='3d'){
+      assert.equal(result.structuredContent.delivery,'viewer');
+      assert.ok(result.structuredContent.delivery_ref);
+    }
   }
 });
 

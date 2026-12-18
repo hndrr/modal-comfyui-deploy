@@ -130,7 +130,7 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
       if(kind==="get_image"){const image=res.content?.find(x=>x.type==="image");
         if(image&&["image/png","image/jpeg","image/webp"].includes(image.mimeType)&&image.data.length<=4*Math.ceil(8*1024**2/3)){
           setSrc("data:"+image.mimeType+";base64,"+image.data);msg("");return}
-        msg(i.url?"保存ページから画像を開けます。":"画像がプレビュー上限の8 MiBを超えています。");return}
+        msg(i.url?"保存ページから画像を開けます。":"画像がプレビュー上限の 8 MiB を超えています。原本が必要な場合は「原本を開く（Modal）」を選択してください。");return}
       const audio=kind==="get_audio",video=kind==="get_video"||kind==="open_split_video_review";
       const limit=(audio?64:128)*1024**2;
       function onMetadata(current:Info){
@@ -178,7 +178,7 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
     {src&&kind==="open_split_video_review"&&r&&<ReviewVideo src={src} r={r} onError={()=>playbackError("動画を再生できません。版を再確認してください。")}/>}
     {blob&&kind==="get_audio"&&<AudioPlayer blob={blob}/>}
     {blob&&kind==="get_3d"&&info&&<Model blob={blob} format={info.format} onError={playbackError}/>}
-    {info?.share_error&&<p role="status">共有リンクを作成できませんでした（{info.share_error}）。本人用のコピーは利用できます。</p>}
+    {info?.share_error&&<p role="status">共有リンクを作成できませんでした（{info.share_error}）。本人用のコピーは Media に保存されています。</p>}
     {status&&<p role="status">{status}</p>}<footer className="toolbar">
       {failed&&<button onClick={()=>retry(x=>x+1)}>再取得</button>}
       {kind==="get_audio"&&r&&info&&info.delivery!=="link"&&!manual&&!src&&info.size>4*1024**2&&info.size<=64*1024**2&&<button onClick={()=>setManual({result:r,attempt})}>音声を読み込む</button>}

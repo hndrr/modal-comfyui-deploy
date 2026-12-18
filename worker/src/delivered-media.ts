@@ -99,14 +99,20 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
     const linkLabel=link.url ? (adapter.sharing ? "24-hour share link: " : "open or save after website login: ")+link.url :
       link.share_error ? `Private Media copy only. No share link (${link.share_error}).` : "Private Media copy only.";
     const format=kind==="3d" ? ref.mime_type==="model/gltf-binary" ? "glb" : "spz" : undefined;
+    const originalHint="原本が必要な場合は「原本を開く（Modal）」を選ぶか、チャットで原本の取得を依頼してください。";
     if(kind==="image") {
+      if(!inline && !link.url) return {structuredContent:{...metadata,delivery:"metadata"},
+        content:[{type:"text",text:`${file.filename} は 8 MiB を超え、共有リンクも作成できませんでした（${link.share_error}）。画像本体は含まれていません。${originalHint}`}]};
       const content:CallToolResult["content"]=[{type:"text",text:`${file.filename} — ${linkLabel}`}];
       if(inline) content.unshift({type:"image",mimeType:ref.mime_type,data:base64(bytes)});
       return {structuredContent:{...metadata,delivery:inline ? "inline" : "link"},content};
     }
     if(!chunks) {
+      const text=kind==="3d" && !link.url ?
+        `${file.filename} の共有リンクはありません。対応ビューアーで読み込んだ後は「ファイルを保存」を使えます。${originalHint}` :
+        `${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}`;
       return {structuredContent:{...metadata,...(format ? {format} : {}),delivery:kind==="3d" ? "viewer" : "player"},
-        content:[{type:"text",text:`${file.filename} — use the inline ${kind} viewer. Retrieval alone does not confirm playback. ${linkLabel}`}]};
+        content:[{type:"text",text}]};
     }
     const blob=base64(bytes),next=offset+bytes.length;
     const complete=offset===0 && next===ref.size_bytes;
