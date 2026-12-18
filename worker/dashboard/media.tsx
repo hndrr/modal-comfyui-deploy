@@ -12,7 +12,7 @@ export function mediaLink(value:unknown) {
   const u=new URL(value), config=window.splitDashboardConfig;
   if(!u.username&&!u.password&&((u.origin===config.browserOrigin&&u.pathname==="/view")||isDeliveryLink(u,config.linkBase))) return u.href;
 }
-type Info={prompt_id?:string;index?:number;filename:string;subfolder:string;format:"glb"|"spz";size:number;mimeType:string;url:string;delivery:string;etag?:string;delivery_ref?:{media_id:string;etag:string};delivery_route?:string};
+type Info={prompt_id?:string;index?:number;filename:string;subfolder:string;format:"glb"|"spz";size:number;mimeType:string;url?:string;delivery:string;share_error?:string;etag?:string;delivery_ref?:{media_id:string;etag:string};delivery_route?:string};
 function raise(r:Result) {if(r.isError)throw Error(String(r.content?.find(x=>x.type==="text")?.text??"取得できませんでした。"))}
 async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:(n:string)=>void, onMetadata:(info:Info)=>boolean) {
   const three=kind==="get_3d",audio=kind==="get_audio",review=kind==="open_split_video_review";
@@ -102,17 +102,35 @@ function Model({blob,format,onError}:{blob:Blob;format:"glb"|"spz";onError:(msg:
 export function Preview({target,initial,onReview}:{target:Target;initial?:Result;onReview?:(info:Info)=>void}) {
   const [attempt,retry]=useState(0),[r,setR]=useState<Result>(),[src,setSrc]=useState(""),[blob,setBlob]=useState<Blob>(),[status,msg]=useState(""),[failed,fail]=useState(false);
   const [manual,setManual]=useState<{result:Result;attempt:number}>();
-  const identity=JSON.stringify(target.args),kind=target.tool, info=r?.structuredContent as Info|undefined;
+  const [original,setOriginal]=useState<Args>();
+  const identity=JSON.stringify(original??target.args);
+  const kind=target.tool,info=r?.structuredContent as Info|undefined;
+  const media=window.splitDashboardConfig.linkBase!==undefined&&kind!=="open_split_video_review";
+  const privateRead=media&&!original&&target.args.delivery_route!=="original";
   useEffect(()=>{
     const abort=new AbortController();let url="";
     setSrc("");setBlob(undefined);fail(false);setR(undefined);msg("読み込み中…");
     void(async()=>{try{
-      const res=manual?.attempt===attempt ? manual.result : initial && !attempt ? initial : await callRaw(kind,JSON.parse(identity));
-      abort.signal.throwIfAborted();raise(res);const i=res.structuredContent as Info|undefined;if(!i)throw Error(String(payload(res)??"ファイル情報がありません。"));setR(res);
+      const args=JSON.parse(identity);
+      let res=manual?.attempt===attempt ? manual.result : initial && !attempt && !original ? initial : await callRaw(kind,args);
+      // A cold controller hasn't selected a copy yet. Retry the initial read, never an unpinned part.
+      const until=Date.now()+110000;
+      while(privateRead && res.structuredContent?.delivery==="starting"){
+        if(Date.now()>=until)throw Error("起動に時間がかかっています。しばらく待ってから再取得してください。");
+        msg("サーバーを起動中…");
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        abort.signal.throwIfAborted();
+        res=await callRaw(kind,{prompt_id:res.structuredContent.prompt_id,index:res.structuredContent.index,...args});
+      }
+      abort.signal.throwIfAborted();raise(res);
+      const i=res.structuredContent as Info|undefined;
+      if(!i)throw Error(String(payload(res)??"ファイル情報がありません。"));
+      if(privateRead&&!i.delivery_ref)throw Error("配信元を確認できません。最新のプレイヤーで開き直してください。");
+      setR(res);
       if(kind==="get_image"){const image=res.content?.find(x=>x.type==="image");
         if(image&&["image/png","image/jpeg","image/webp"].includes(image.mimeType)&&image.data.length<=4*Math.ceil(8*1024**2/3)){
           setSrc("data:"+image.mimeType+";base64,"+image.data);msg("");return}
-        msg("保存ページから画像を開けます。");return}
+        msg(i.url?"保存ページから画像を開けます。":"画像がプレビュー上限の8 MiBを超えています。");return}
       const audio=kind==="get_audio",video=kind==="get_video"||kind==="open_split_video_review";
       const limit=(audio?64:128)*1024**2;
       function onMetadata(current:Info){
@@ -143,8 +161,15 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
       if(loaded){setBlob(loaded);url=URL.createObjectURL(loaded);setSrc(url);msg("")}
     }catch(e){if(!abort.signal.aborted){msg(e instanceof Error?e.message:String(e));fail(true)}}})();
     return()=>{abort.abort();if(url)URL.revokeObjectURL(url)};
-  },[identity,kind,initial,attempt,manual]);
+  },[identity,kind,initial,attempt,manual,original,privateRead]);
   function playbackError(s:string){msg(s);fail(true)}
+  function openOriginal(){
+    const file=info??initial?.structuredContent;
+    const selection=kind==="get_image"||kind==="get_3d" ? {filename:file?.filename,subfolder:file?.subfolder}
+      : {prompt_id:file?.prompt_id,index:file?.index};
+    setManual(undefined);
+    setOriginal({...selection,...target.args,delivery_ref:undefined,delivery_route:"original"});
+  }
   const link=mediaLink(info?.url);
   return <section className="preview" aria-label="プレビュー"><header><h2>{info?.filename??target.label??"プレビュー"}</h2>
     {kind==="open_split_video_review"&&getLaunch().fullscreen&&<button onClick={()=>void expand()}>全画面</button>}</header>
@@ -153,10 +178,12 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
     {src&&kind==="open_split_video_review"&&r&&<ReviewVideo src={src} r={r} onError={()=>playbackError("動画を再生できません。版を再確認してください。")}/>}
     {blob&&kind==="get_audio"&&<AudioPlayer blob={blob}/>}
     {blob&&kind==="get_3d"&&info&&<Model blob={blob} format={info.format} onError={playbackError}/>}
+    {info?.share_error&&<p role="status">共有リンクを作成できませんでした（{info.share_error}）。本人用のコピーは利用できます。</p>}
     {status&&<p role="status">{status}</p>}<footer className="toolbar">
       {failed&&<button onClick={()=>retry(x=>x+1)}>再取得</button>}
       {kind==="get_audio"&&r&&info&&info.delivery!=="link"&&!manual&&!src&&info.size>4*1024**2&&info.size<=64*1024**2&&<button onClick={()=>setManual({result:r,attempt})}>音声を読み込む</button>}
       {src&&/^(blob:|data:)/.test(src)&&<a download={info?.filename} href={src}>ファイルを保存</a>}
+      {privateRead&&(failed||info)&&<button onClick={openOriginal}>原本を開く（Modal）</button>}
       {link&&<button onClick={()=>void openLink(link)}>保存ページを開く</button>}
       {kind==="get_video"&&info&&onReview&&<button onClick={()=>onReview(info)}>動画に赤入れ</button>}
     </footer></section>

@@ -14,7 +14,7 @@ interface LegacyHost {
 }
 declare global {
   interface Window {
-    splitDashboardConfig:{tool:string;browserOrigin:string;linkBase?:string};
+    splitDashboardConfig:{tool:string;browserOrigin:string;linkBase?:string|null};
   }
 }
 const legacy = ():LegacyHost|undefined => (window as unknown as {openai?:LegacyHost}).openai;

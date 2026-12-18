@@ -133,7 +133,7 @@ Modal側の状態は反映が遅れる場合があります。割り当ての原
 | `list_outputs` | `prompt_id`、任意で `offset`・`limit` | 通常保存された出力の `filename`・`subfolder`・種類・検査／対応素材の再利用用 `index`。GLB/SPZは `kind: "3d"`。一時出力と `.split-temp` は除外 | 配信用 CPU |
 | `get_image` | `filename`、任意で `subfolder` | 8 MiB以下のPNG・JPEG・WebPをMCP認証でチャット内表示。サイトへの追加ログインは不要。上限超過・表示不可・保存時だけ認証付き閲覧リンクを案内 | 配信用 CPU。ビューアHTML自体はWorker |
 | `get_audio` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | MP3・WAV・FLAC・Ogg・OpusをMCP認証でチャット内再生。サイトへの追加ログインは不要。上限超過・再生不可・保存時だけ認証付きリンクを案内。明示的な部分取得では音声データ | 配信用 CPU。プレイヤーHTML自体はWorker |
-| `get_video` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大128 MiBのMP4をMCP認証の非公開分割取得で再生。サイトへの追加ログインは不要。上限超過・Range非対応時はブラウザ認証付き配信を使う。バイナリ取得は `byte_offset: 0` から | 配信用 CPU。プレイヤーHTML自体はWorker |
+| `get_video` | `prompt_id`、任意で `index`・`byte_offset`・`chunk_bytes` | 最大128 MiBのMP4をMCP認証の非公開分割取得で再生。サイトへの追加ログインは不要。上限超過・Range非対応の原本は明示的に開いてブラウザ認証で取得する。バイナリ取得は `byte_offset: 0` から | 配信用 CPU。プレイヤーHTML自体はWorker |
 | `get_3d` | `filename`、任意で `subfolder` | 通常保存されたGLBメッシュ／SPZ Gaussian splatのメタデータ（形式・MIME・サイズ・閲覧URL）と3Dビューアー。チャット内表示は最大128 MiB | 配信用 CPU。ビューアーHTML自体はWorker。生成しない |
 
 3D対応前に控えた `list_outputs` のindexは再利用せず、一覧を取得し直してください。3D出力が追加されたジョブでは、画像・音声・動画のindexが変わる場合があります。
@@ -146,7 +146,7 @@ CLIで音声・動画の全バイトを取る場合は `byte_offset: 0` から�
 
 `prompt_id` による取得はジョブ記録の保持期間に従います。記録が期限切れでも通常保存された原本が残っていれば、ファイル名を指定した `get_image`・`get_3d` やブラウザの `/view` では取得できます。
 
-プレイヤーを表示できず再生リンクも見えない場合は、同じ `prompt_id` の `list_outputs` からファイル名を取得し、`https://<SPLIT_PUBLIC_HOST>/view?type=output&filename=…&subfolder=…` を案内します。`filename` と `subfolder` はそれぞれ URL エンコードします。ブラウザでログインすると再生・保存できます。動画から音声だけを抽出する機能はありません。
+本人が原本の取得を希望し、プレイヤーを表示できず再生リンクも見えない場合は、同じ `prompt_id` の `list_outputs` からファイル名を取得し、`https://<SPLIT_PUBLIC_HOST>/view?type=output&filename=…&subfolder=…` を案内します。`filename` と `subfolder` はそれぞれ URL エンコードします。ブラウザでログインすると再生・保存できます。動画から音声だけを抽出する機能はありません。
 
 GLB/SPZも、ブラウザからの `/view` への通常のページ遷移では認証付きビューアーを返し、`/api/view` は原本バイトを返します。重みの取得や推論環境の追加設定は不要です。
 
@@ -217,9 +217,11 @@ ComfyUIのLoRA選択肢を確認する例：
 
 `MEDIA_DELIVERY` 設定時、`get_image`・`get_audio`・`get_video`・`get_3d` は本人用コピーを照会し、欠落時だけ作成します。`get_job_progress` はcompleted時に最大4出力の `outputs` と `outputs_next_offset` を返し、続きは `outputs_offset` を渡します。pendingの項目は同じページを再試行し、生成を再投入しません。`list_outputs` は準備済みコピーの情報を加えるだけで転送しません。
 
-音声・動画をCLIで分割取得する時は、初回がコピーなら `delivery_ref`、原本へのフォールバックなら `delivery_route: "original"` を、次回の `get_audio` / `get_video` に変更せず渡してください。参照・取得経路を失った場合は `byte_offset: 0` からやり直します。コピーのETagが変わった場合も初回取得からやり直します。
+共有リンクの作成に失敗しても、本人用コピーを取得できれば `delivery_status: "ready"` と `share_error` を返します。このとき `url` と `share_expires_at` はありません。コピーを取得できない場合は理由と、再試行できる場合は待ち時間を返します。通常の閲覧から原本へ自動で切り替えません。
 
-内部プレイヤーの3つの `read_*_part` も同じ参照・取得経路を引き継ぎます。旧プレイヤーとの互換性のため、どちらもないパーツ取得は全offsetで原本経路を使います。`read_3d_part` は原本の継続取得時にも `etag` が必要です。`delivery_status`、`delivery_reason`、`retry_after_seconds` で準備・失敗を区別します。詳細は[アダプタ契約](../design/media-delivery-adapter-plan.md)を参照してください。
+本人が原本を指定したときだけ、上記4ツールに `delivery_route: "original"` を渡します。CLI で音声・動画を分割取得する場合は、初回の `delivery_ref` または `delivery_route` を変更せず引き継ぎます。両方を同時には指定できません。コピーの版が変わった場合や参照を失った場合は `byte_offset: 0` からやり直します。
+
+内部プレイヤーの `read_audio_part`、`read_video_part`、`read_3d_part` は先頭から参照または経路が必要です。指定のない旧プレイヤーには `delivery_reference_required` を返します。最新のプレイヤーで作品を開き直してください。3D 原本の継続取得には `etag` も必要です。詳細は[アダプタ契約](../design/media-delivery-adapter-plan.md)を参照してください。
 
 外部配信が有効な `list_outputs` は1ページ最大32件に制限し、`next_offset` で続ける。原本HEAD、24件ずつのlookup、認証・起動確認を合わせて [Workers Freeのサブリクエスト上限](https://developers.cloudflare.com/workers/platform/limits/#subrequests) に収めるための上限であり、登録・転送は行わない。
 

@@ -50,7 +50,6 @@ function jobFiles(job:HistoryJob):File_[] {
 function targetFor(r:Row,id:string):Target|undefined {
   const file={filename:r.filename,subfolder:r.subfolder??""}, ref=r.delivery_ref?{delivery_ref:r.delivery_ref}:{};
   if(r.kind==="video" && /\.mp4$/i.test(r.filename) && r.media_index!=null)return {tool:"get_video",args:{prompt_id:id,index:r.media_index,...ref},label:r.filename};
-  if(r.kind==="video"&&/\.(mp4|webm)$/i.test(r.filename))return {tool:"open_split_video_review",args:{prompt_id:id,output_index:r.index},label:r.filename};
   if(r.kind==="3d"||r.kind==="image"&&/\.(png|jpe?g|webp)$/i.test(r.filename))return {tool:r.kind==="3d"?"get_3d":"get_image",args:{...file,...(r.kind==="3d"?ref:{})},label:r.filename};
   if(r.kind==="audio"&&r.media_index!=null)return {tool:"get_audio",args:{prompt_id:id,index:r.media_index,...ref},label:r.filename};
 }
@@ -149,7 +148,6 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
   }
   const target=directTarget??(selected&&mode==="outputs"?(annotating?.job===job&&annotating.index===selected.index?{tool:"open_split_video_review",args:{prompt_id:job,output_index:selected.index},label:selected.filename}:targetFor(selected,job)):undefined);
   async function openReview(prompt_id:string, mediaIndex:number, filename:string){
-    if(!directTarget&&selected){annotate({job,index:selected.index});return}
     let offset:number|null=0;
     const version=++selectionVersion.current;
     try{
@@ -163,7 +161,11 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
       throw Error("この動画の出力番号を確認できません。");
     }catch(error){if(selectionVersion.current===version)setReport({tone:"error",text:errorText(error)})}
   }
-  const fallback=selected&&new URL("/view?"+new URLSearchParams({type:"output",filename:selected.filename,subfolder:selected.subfolder??""}),window.splitDashboardConfig.browserOrigin).href;
+  const pageLink=mediaLink(selected?.url);
+  function openOriginal(){
+    const params=new URLSearchParams({type:"output",filename:selected.filename,subfolder:selected.subfolder??""});
+    void openLink(new URL("/view?"+params,window.splitDashboardConfig.browserOrigin).href);
+  }
   const current=history.find(h=>h.prompt_id===job);
   const choosing=mode==="outputs"&&!job&&!directTarget;
   return <section className="assets">
@@ -205,9 +207,13 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
       <div className="asset-detail">{(directTarget||selected)&&<div className="toolbar"><button className={directTarget?"":"mobile-only"} onClick={back}>一覧に戻る</button>
         {!directTarget&&mode==="outputs"&&<><button aria-label="前の出力" disabled={index===0} onClick={()=>move(-1)}>←</button><span>{index+1} / {rows.length}{next!=null?"＋":""}</span><button aria-label="次の出力" disabled={index+1>=rows.length&&next===null} onClick={()=>move(1)}>→</button></>}</div>}
         {target&&<Preview key={target.tool+JSON.stringify(target.args)} target={target} initial={directTarget?.tool===tool?initial:undefined}
-          onReview={i=>{if(i.prompt_id)void openReview(i.prompt_id,i.index??0,i.filename)}}/>}
-        {selected&&!target&&<div className="preview"><h2>{selected.filename}</h2>{mode==="outputs"&&fallback&&<button onClick={()=>void openLink(mediaLink(selected.url)??fallback)}>保存ページを開く</button>}</div>}
+          onReview={directTarget?i=>{if(i.prompt_id)void openReview(i.prompt_id,i.index??0,i.filename)}:undefined}/>}
+        {selected&&!target&&<div className="preview"><h2>{selected.filename}</h2>{mode==="outputs"&&<div className="toolbar">
+          {pageLink&&new URL(pageLink).pathname!=="/view"&&<button onClick={()=>void openLink(pageLink)}>保存ページを開く</button>}
+          <button onClick={openOriginal}>原本を開く（Modal）</button>
+        </div>}</div>}
         {!directTarget&&selected?.kind==="video"&&kindOf(selected.filename)==="video"&&<div className="toolbar">
+          {mode==="outputs"&&target?.tool!=="open_split_video_review"&&/\.(mp4|webm)$/i.test(selected.filename)&&<button onClick={()=>annotate({job,index:selected.index})}>動画に赤入れ</button>}
           <label>アップスケールモデル <select value={upscaleModel} disabled={busy} onChange={e=>setUpscaleModel(e.target.value)}>
             <option value="flashvsr">FlashVSR+ Turbo</option><option value="relayvsr">RelayVSR X2</option><option value="relayvsr4">RelayVSR X4</option>
           </select></label>

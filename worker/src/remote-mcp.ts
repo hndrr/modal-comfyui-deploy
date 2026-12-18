@@ -50,12 +50,22 @@ async function rejected(response: Response): Promise<CallToolResult> {
 }
 
 // Only a tool invocation may call send(). No polling survives this invocation.
-export async function callSplit(send:Send, name:string, args:Record<string,unknown>, browserOrigin?:string, blobHosts?:string, mediaSend?:Send, delivery?:MediaDelivery): Promise<CallToolResult> {
+export async function callSplit(send:Send, name:string, args:Record<string,unknown>, browserOrigin?:string, blobHosts?:string, mediaSend?:Send, delivery?:MediaDelivery|null): Promise<CallToolResult> {
   // Leave room under Workers Free's subrequest limit for authentication and CPU readiness.
   if(delivery && name==="list_outputs" && (args.limit===undefined || typeof args.limit==="number" && args.limit>32))
     args={...args,limit:32};
-  if(delivery && browserOrigin && deliveredTools.has(name) && (mediaSend || args.delivery_ref!==undefined || name.includes("3d")))
-    return callDeliveredMedia(delivery,mediaSend || send,name,args,()=>callSplit(send,name,args,browserOrigin,blobHosts,mediaSend));
+  // undefined is a standalone Split installation. null is a broken Media configuration.
+  if(delivery!==undefined && deliveredTools.has(name)) {
+    if(args.delivery_route!==undefined) {
+      if(args.delivery_route!=="original" || args.delivery_ref!==undefined) return failure("invalid_delivery_reference");
+      const result=await callSplit(send,name,args,browserOrigin,blobHosts,mediaSend);
+      if(result.structuredContent) result.structuredContent.delivery_route="original";
+      return result;
+    }
+    if(!delivery) return failure("Media delivery: invalid_delivery_configuration. Check the Worker configuration and retry this read.");
+    if(mediaSend || args.delivery_ref!==undefined || name.startsWith("read_") || name==="get_3d")
+      return callDeliveredMedia(delivery,mediaSend || send,name,args);
+  }
   if (name === "read_split_thumbnails") {
     // Small previews come from the saved-media app only. Missing ones fall back to a type badge.
     if (!mediaSend) return failure("Thumbnails need the saved-media endpoint.");
@@ -80,7 +90,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
     if(result!==null)return result;
   }
   if (mediaSend && savedMediaTools.has(name))
-    return callSavedMedia(mediaSend,name,args,browserOrigin || "https://split.invalid",delivery);
+    return callSavedMedia(mediaSend,name,args,browserOrigin || "https://split.invalid",delivery ?? undefined);
   if (name === "get_workflow" && !libraryRequest(args)) return failure("Invalid workflow operation or library filename.");
   // The gateway can be ready a minute before ComfyUI. Only probe the lazy runtime
   // after saved reads have had a chance to return without starting it.
@@ -115,8 +125,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         const operationMs = needsComfy ? startedAt + 55_000 - now : 55_000;
         if (name==="open_split_video_review" || name==="read_split_review_part")
           return callSavedMedia(send,name,args,browserOrigin!);
-        if(delivery && browserOrigin && deliveredTools.has(name))
-          return callDeliveredMedia(delivery,send,name,args,()=>callSavedMedia(send,name,args,browserOrigin));
+        if(delivery && deliveredTools.has(name)) return callDeliveredMedia(delivery,send,name,args);
         if (name === "get_image") {
           if (!browserOrigin) return failure("Missing split browser origin.");
           return callSavedMedia(send,name,args,browserOrigin);
@@ -139,7 +148,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
               if(!outputs.ok) {await outputs.body?.cancel();throw new Error("Missing outputs");}
               const bytes=await readAtMost(outputs,1024*1024);
               if(!bytes) throw new Error("Oversized outputs");
-              const page=await deliveryOutputs(delivery,source,JSON.parse(new TextDecoder().decode(bytes)),true,browserOrigin!,prompt_id);
+              const page=await deliveryOutputs(delivery,source,JSON.parse(new TextDecoder().decode(bytes)),true,prompt_id);
               Object.assign(progress,{outputs:page.items,outputs_next_offset:page.next_offset});
             } catch {Object.assign(progress,{delivery_status:"unavailable",delivery_reason:"output_delivery_unavailable"});}
           }
@@ -153,7 +162,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           if(!bytes) return failure("Response too large; narrow the request.");
           let result=JSON.parse(new TextDecoder().decode(bytes));
           if(delivery && name==="list_outputs" && r.ok)
-            result=await deliveryOutputs(delivery,send,result,false,browserOrigin!);
+            result=await deliveryOutputs(delivery,send,result,false);
           return {isError:!r.ok || (Object.hasOwn(adminTools,name) && ["failed","unknown"].includes(result?.status)),
             ...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(result)}]};
         }
@@ -218,7 +227,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
   }
 }
 
-export async function remoteMcp(request:Request,send:Send, browserOrigin:string, blobHosts?:string, mediaSend?:Send, delivery?:MediaDelivery) {
+export async function remoteMcp(request:Request,send:Send, browserOrigin:string, blobHosts?:string, mediaSend?:Send, delivery?:MediaDelivery|null) {
   const u = new URL(request.url);
   if (request.headers.has("Origin") && request.headers.get("Origin") !== u.origin)
     return new Response("Invalid origin",{status:403});
@@ -254,22 +263,27 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   };
   const read = {readOnlyHint:true,destructiveHint:false,openWorldHint:false};
   const deliveryRead=delivery ? {...read,readOnlyHint:false,idempotentHint:true,openWorldHint:true} : read;
-  const deliveryNote=delivery?.sharing ? " Returns an expiring share link to a separate metadata-cleaned copy. Anyone with the link can view it without a website login for up to 24 hours. Private MCP reads use the original copy. Forward delivery_ref on subsequent parts." : delivery ? " Prepares a private external delivery copy on demand. Forward delivery_ref unchanged when reading subsequent parts, or delivery_route: original when returned by a fallback. Never omit the returned route/reference on continuation; restart at byte_offset 0 if lost." : "";
+  const deliveryNote=delivery===undefined ? "" :
+    " Private playback uses Media. Forward delivery_ref unchanged for subsequent parts. Only set delivery_route to original when the owner explicitly requests the Modal original, and keep that route for all parts."+
+    (delivery?.sharing ? " Anyone with the returned share link can view a metadata-cleaned copy for up to 24 hours. A share_error leaves the private copy available without a URL." : "");
   // Even when the integration goes away, reject a pinned copy instead of reading original bytes.
-  const deliveryInput: z.ZodRawShape=delivery ? {delivery_ref:deliveryRefSchema.optional(),delivery_route:deliveryOutput.delivery_route}
+  const routeInput: z.ZodRawShape=delivery!==undefined ? {delivery_route:deliveryOutput.delivery_route} : {};
+  const deliveryInput: z.ZodRawShape=delivery!==undefined ? {delivery_ref:deliveryRefSchema.optional(),...routeInput}
     : {delivery_ref:z.never().optional()};
-  const deliveryFields: z.ZodRawShape=delivery ? deliveryOutput : {};
+  const deliveryFields: z.ZodRawShape=delivery!==undefined ? deliveryOutput : {};
+  const optionalLink=delivery?.sharing ? {url:z.url().optional()} : {};
   const appOnly = {ui:{visibility:["app" as const]},"openai/visibility":"private","openai/widgetAccessible":true};
   function dashboard(tool: string, aliases: string[] = []) {
     const opensView = viewerTools.has(tool);
     const previous = "ui://split/dashboard-v1/" + tool + ".html";
-    const uri = "ui://split/dashboard-v2/" + tool + ".html";
+    const v2 = "ui://split/dashboard-v2/" + tool + ".html";
+    const uri = "ui://split/dashboard-v3/" + tool + ".html";
     const connectDomains = ["blob:", "data:", ...(delivery ? [delivery.origin] : [])];
     const resourceDomains = [browserOrigin, "blob:", "data:"];
     // Previously opened chats can still request their original resource.
-    for (const address of [...(opensView ? [uri] : []), previous, ...aliases]) {
+    for (const address of [...(opensView ? [uri,v2] : []), previous, ...aliases]) {
       server.registerResource(address, address, {mimeType:PLAYER_MIME}, async () => ({
-        contents: [{uri:address, mimeType:PLAYER_MIME, text:dashboardHtml(tool, browserOrigin, delivery?.viewerLinkBase), _meta:{
+        contents: [{uri:address, mimeType:PLAYER_MIME, text:dashboardHtml(tool, browserOrigin, delivery===null ? null : delivery?.viewerLinkBase), _meta:{
           ui:{csp:{connectDomains, resourceDomains}},
           "openai/widgetCSP":{connect_domains:connectDomains, resource_domains:resourceDomains},
         }}],
@@ -307,7 +321,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     _meta:{...dashboard("upload_media"),"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
   server.registerTool("list_models",{_meta:dashboard("list_models"),description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
   server.registerTool("get_job_progress",{_meta:dashboard("get_job_progress"),description:"Inspect one split prompt_id: status, observed phase (queued, dispatching, waiting_for_gpu, initializing, executing, saving, finished or unknown), selected CPU/GPU and reason, current node and reported units (value/max; H3 video generation reports unit=percent and max=100), wall and execution time, and failure details. Does not start a job or subscribe."+(delivery ? " When completed, prepares at most four outputs. Follow outputs_next_offset with outputs_offset in the same request; retry pending delivery without resubmitting the job." : "")+
-      (delivery?.sharing ? " For MP4 outputs with delivery_route original, the URL requires website login. Use get_video with that route for private playback or download." : ""),annotations:deliveryRead,
+      (delivery?.sharing ? " A ready output with share_error remains available privately via the corresponding get tool." : ""),annotations:deliveryRead,
     inputSchema:{prompt_id:z.uuid(),...(delivery ? {outputs_offset:z.number().int().nonnegative().optional()} : {})}}, a=>call("get_job_progress",a));
   server.registerTool("cancel_job",{_meta:dashboard("cancel_job"),description:"Cancel exactly one queued or running split prompt_id. cancel_requested means interruption is pending; check queue status. Finished outputs are retained.",
     annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true,openWorldHint:false},
@@ -443,14 +457,14 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   server.registerTool("get_image",{title:"View a generated image",
     description:"View a saved PNG, JPEG or WebP using its history filename. Images up to 8 MiB display in chat using MCP authentication, without a separate website login. Prefer the inline viewer. Include the website link only if the viewer is unavailable, the image exceeds the limit, or the user asks to open or save it. Do not claim the image is displayed from tool success alone. Does not generate."+deliveryNote,annotations:deliveryRead,
     _meta:dashboard("get_image", [IMAGE_VIEWER_URI, ...PREVIOUS_IMAGE_VIEWER_URIS]),
-    inputSchema:{filename:relative,subfolder:relative.optional()},outputSchema:{...imageOutput,...deliveryFields}},a=>call("get_image",a));
+    inputSchema:{filename:relative,subfolder:relative.optional(),...routeInput},outputSchema:{...imageOutput,...deliveryFields,...optionalLink}},a=>call("get_image",a));
   server.registerTool("get_3d",{title:"View a saved 3D model",
     description:"View a saved GLB mesh or SPZ Gaussian splat by filename and optional subfolder from list_outputs. Models up to 128 MiB load through MCP authentication. Prefer the inline viewer; if the host blocks 3D rendering or opening/saving is requested, give the returned website link. Files over 128 MiB cannot be previewed in chat or browser; direct the user to sign in and save the original file from the browser page. Does not generate. Tool success alone does not confirm that the model is displayed."+deliveryNote,
-    annotations:deliveryRead,inputSchema:threeInputs,outputSchema:{...threeOutput,...deliveryFields},
+    annotations:deliveryRead,inputSchema:{...threeInputs,...routeInput},outputSchema:{...threeOutput,...deliveryFields,...optionalLink},
     _meta:dashboard("get_3d", [THREE_VIEWER_URI, ...PREVIOUS_THREE_VIEWER_URIS])},
     a=>call("get_3d",a,browserOrigin));
   server.registerTool("read_3d_part",{description:"Read the next bounded private chunk for the 3D viewer.",
-    annotations:read,inputSchema:{...threePartInputs,...deliveryInput},outputSchema:{...threeOutput,...deliveryFields,...(delivery?.sharing ? {url:threeOutput.url.optional()} : {})},
+    annotations:read,inputSchema:{...threePartInputs,...deliveryInput},outputSchema:{...threeOutput,...deliveryFields,...optionalLink},
     _meta:{ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true}},
     a=>call("read_3d_part",a,browserOrigin));
   const index=z.number().int().nonnegative();
@@ -496,8 +510,8 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       });
   }
   server.registerTool("get_video",{title:"Show the video player",
-    description:"Show the inline player for a saved MP4. Call with only prompt_id and optional index for playback, without binary chunks. Up to 128 MiB, the player uses private MCP reads without a separate website login. Larger or range-unsupported files use the authenticated website stream. Prefer the player unless the host cannot display it or the user wants to save the file. Do not claim playback is visible based only on tool success. For binary download set byte_offset:0 and follow next_offset until null. Does not generate."+
-      (delivery?.sharing ? " Anyone can view the metadata-cleaned share link for up to 24 hours. If the video exceeds sharing limits, the original URL requires website login. For private MCP downloads pass the returned delivery_ref or delivery_route unchanged on every subsequent call." : deliveryNote),
+    description:"Show the inline player for a saved MP4. Call with only prompt_id and optional index for playback, without binary chunks. Up to 128 MiB, the player uses private MCP reads without a separate website login. Only standalone Split or explicit original reads can stream a large or range-unsupported file from the authenticated Split website. Prefer the player unless the host cannot display it or the user wants to save the file. Do not claim playback is visible based only on tool success. For binary download set byte_offset:0 and follow next_offset until null. Does not generate."+
+      deliveryNote,
     _meta:dashboard("get_video", [PLAYER_URI, ...PREVIOUS_PLAYER_URIS]),
     annotations:deliveryRead,inputSchema:{...videoInputs,...deliveryInput},outputSchema:{...videoOutput,...deliveryFields}}, a=>call("get_video",a,browserOrigin));
   server.registerTool("read_video_part",{description:"Read the next verified chunk for the video player.",

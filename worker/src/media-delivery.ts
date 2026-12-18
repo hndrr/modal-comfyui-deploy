@@ -33,13 +33,13 @@ export const deliveryRefSchema = outputFileSchema.extend({
 });
 export type DeliveryRef = z.infer<typeof deliveryRefSchema>;
 export const deliveryOutput = {share_expires_at:z.iso.datetime().optional(),delivery_ref:deliveryRefSchema.optional(),
-  delivery_route:z.literal("original").optional(),
+  delivery_route:z.literal("original").optional(),share_error:z.string().optional(),
   delivery_status:z.enum(["ready","pending","unavailable"]).optional(),
   delivery_reason:z.string().optional(), retry_after_seconds:z.number().int().positive().optional()};
 const shareSchema = z.object({url:z.url(), expires_at:z.iso.datetime()});
 const readySchema = z.object({status:z.literal("ready"),media_id:z.uuid(),url:z.url(),
   etag:etagSchema,mime_type:mimeSchema,size_bytes:z.number().int().positive().max(MAX_BYTES),
-  expires_at:z.iso.datetime().nullable(),cleansed:z.boolean(),share:shareSchema.optional()});
+  expires_at:z.iso.datetime().nullable(),cleansed:z.boolean(),share:shareSchema.optional().catch(undefined)});
 const stateSchema = z.discriminatedUnion("status",[
   readySchema,
   z.object({status:z.literal("missing"),reason:z.enum(["not_found","expired","upload_failed"]),media_id:z.uuid().optional()}),
@@ -91,7 +91,7 @@ export class MediaDelivery {
     const expected = this.origin + "/s/";
     const token = value.url.slice(expected.length);
     if (!value.url.startsWith(expected) || !/^[a-f0-9]{64}$/.test(token) || Date.parse(value.expires_at) <= Date.now())
-      throw new DeliveryError("invalid_share_link");
+      return undefined;
     return {url:this.viewerLinkBase + token, expires_at:value.expires_at};
   }
   async link(id:string, etag:string, create:boolean):Promise<{url:string;expires_at?:string}> {
@@ -100,7 +100,9 @@ export class MediaDelivery {
     const result = shareSchema.extend({media_id:z.uuid(),etag:etagSchema}).safeParse(value);
     if (!result.success || result.data.media_id !== id || result.data.etag !== etag)
       throw new DeliveryError("invalid_share_response");
-    return this.shareLink(result.data);
+    const link=this.shareLink(result.data);
+    if(!link) throw new DeliveryError("invalid_share_link");
+    return link;
   }
   private signal() {return AbortSignal.timeout(Math.max(0,this.deadline-Date.now()));}
   private async request(path:string, init:RequestInit = {}) {
@@ -113,15 +115,16 @@ export class MediaDelivery {
   }
   private async json(path:string, init:RequestInit):Promise<unknown> {
     const response=await this.request(path,init);
+    const retryDefault=response.status===429 || response.status>=500 ? 60 : 0;
     const bytes=await readAtMost(response,64*1024);
-    if(!bytes) throw new DeliveryError("invalid_service_response");
+    if(!bytes) throw new DeliveryError("invalid_service_response",retryDefault);
     let data;
     try {data=JSON.parse(new TextDecoder().decode(bytes));}
-    catch {throw new DeliveryError("invalid_service_response");}
+    catch {throw new DeliveryError("invalid_service_response",retryDefault);}
     if(!response.ok) {
-      const code=z.string().max(64).regex(/^[a-z_]+$/).safeParse(data?.error?.code);
+      const code=z.string().max(64).regex(/^[a-z][a-z0-9_]*$/).safeParse(data?.error?.code);
       const retry=z.number().int().positive().max(86400).safeParse(data?.error?.retry_after_seconds);
-      throw new DeliveryError(code.success ? code.data : "service_rejected",retry.success ? retry.data : 0,response.status);
+      throw new DeliveryError(code.success ? code.data : "service_rejected",retry.success ? retry.data : retryDefault,response.status);
     }
     return data;
   }
@@ -200,8 +203,16 @@ export class MediaDelivery {
     const limit=this.sharing ? 12 : 24;
     for(let offset=0;offset<sources.length;offset+=limit) {
       const page=sources.slice(offset,offset+limit);
-      const body={source_id:this.source,...(this.sharing ? {shared_links:true} : {}),references:page.map(({output_path,source_etag})=>({output_path,source_etag}))};
-      const data=await this.json("/v1/media/lookup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      const references=page.map(({output_path,source_etag})=>({output_path,source_etag}));
+      const lookup=(shared:boolean)=>this.json("/v1/media/lookup",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({source_id:this.source,references,...(shared ? {shared_links:true} : {})})});
+      let data;
+      try {data=await lookup(this.sharing);}
+      catch(e) {
+        // A token may still read private copies after its sharing permission is revoked.
+        if(!this.sharing || !(e instanceof DeliveryError) || e.status!==403 || e.code!=="sharing_not_allowed") throw e;
+        data=await lookup(false);
+      }
       const parsed=z.object({results:z.array(z.unknown()).length(page.length)}).safeParse(data);
       if(!parsed.success) throw new DeliveryError("invalid_service_response");
       for(const [i,item] of parsed.data.results.entries()) {
