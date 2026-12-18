@@ -18,9 +18,17 @@ const track=z.object({
 const level=z.number().min(0).max(1).optional();
 const clip=z.object({id,source:id,track:id,start:time,offset:time,length:time.positive(),fadeIn:time,fadeOut:time,
   startGain:level,peakGain:level,endGain:level});
+const text=z.string().max(16384);
+const cue=z.strictObject({start:time,end:time,text});
+const shot=cue.extend({id,prompt:text,refs:z.array(id),takes:z.array(id),take:id.optional(),offset:time,sing:z.boolean()});
+const mv=z.strictObject({
+  song:id,from:time,to:time,sections:z.array(cue),lyrics:z.array(cue),shots:z.array(shot),
+  style:text,common:z.array(id),roles:z.record(id,z.enum(["人物","背景","素材"])),
+  positions:z.record(id,z.strictObject({x:z.number(),y:z.number()}))
+});
 export const projectSchema=z.object({name:z.string().trim().min(1).max(120),timeline:z.object({
   sources:z.array(source),tracks:z.array(track),clips:z.array(clip),master:z.number().min(0).max(2),
-  from:time,to:time
+  from:time,to:time,mv:mv.optional()
 })}).refine(({timeline:t})=>{
   const sources=new Map(t.sources.map(s=>[s.id,s.kind])),tracks=new Set(t.tracks.map(s=>s.id));
   const video=t.clips.filter(c=>c.track==="video").sort((a,b)=>a.start-b.start);
@@ -32,6 +40,27 @@ export const projectSchema=z.object({name:z.string().trim().min(1).max(120),time
   return sources.size===t.sources.length && tracks.size===t.tracks.length && !tracks.has("video") &&
     new Set(t.clips.map(c=>c.id)).size===t.clips.length &&
     t.clips.every(c=>sources.has(c.source)&&(c.track==="video"?sources.get(c.source)!=="audio":tracks.has(c.track)&&sources.get(c.source)!=="image"));
+}).superRefine(({timeline:t},ctx)=>{
+  const b=t.mv;
+  if(!b)return;
+  const kinds=new Map(t.sources.map(s=>[s.id,s.kind]));
+  const image=(key:string)=>kinds.get(key)==="image";
+  const visual=(key:string)=>image(key)||kinds.get(key)==="video";
+  const invalid=(message:string)=>ctx.addIssue({code:"custom",path:["timeline","mv"],message});
+  if(kinds.get(b.song)!=="audio")return invalid("MVの対象音源を確認してください。");
+  if(b.from>=b.to)return invalid("MVの使用区間を確認してください。");
+  // Changing the selected range keeps the cues outside it for later editing.
+  for(const rows of [b.sections,b.lyrics,b.shots]){
+    if(rows.some((row,i)=>row.end<=row.start||(i>0&&row.start<rows[i-1].end-1e-8)))
+      return invalid("曲構成・歌詞・ショットの時刻や重複を確認してください。");
+  }
+  if(new Set(b.shots.map(s=>s.id)).size!==b.shots.length)return invalid("ショットIDが重複しています。");
+  if(!b.common.every(image)||!Object.keys(b.roles).every(image)||!Object.keys(b.positions).every(k=>k==="timeline"||visual(k)))
+    return invalid("MVの共通素材・役割・ノード配置の参照先を確認してください。");
+  for(const s of b.shots){
+    if(!s.refs.every(image)||!s.takes.every(visual)||s.take!==undefined&&!s.takes.includes(s.take))
+      return invalid("ショットの参照素材・採用テイクを確認してください。");
+  }
 });
 export type Timeline=z.infer<typeof projectSchema>["timeline"];
 export type Source=Timeline["sources"][number];

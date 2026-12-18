@@ -185,7 +185,10 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         let value:unknown;
         try{value=JSON.parse(new TextDecoder().decode(bytes))}catch{return json({error:"Invalid project JSON"},400)}
         const parsed=projectSchema.safeParse(value);
-        if(!parsed.success)return json({error:"Invalid project"},400);
+        if(!parsed.success){
+          const issue=parsed.error.issues.find(i=>i.path[1]==="mv");
+          return json({error:issue?.code==="custom"?issue.message:issue?"Invalid timeline.mv":"Invalid project"},400);
+        }
         payload={action:"save",id,project:parsed.data};
       }else return json({error:"Not found"},404);
       const r=await send("/_remote_mcp/studio",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
@@ -201,6 +204,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
         await r.body?.cancel();
         return json({error:r.status===404?"素材またはプロジェクトが見つかりません":"Studioの保存先に接続できません"},r.status===503?503:r.status===404?404:502);
       }
+      if(payload.action==="projects")return json({...await r.json<{items:unknown[]}>(),capabilities:{timeline_mv:true}});
       if(payload.action==="output")return await serveMedia(request,mediaSend??send,await r.json<{filename:string;subfolder:string}>(),"output");
       return new Response(r.body,{headers:{"Content-Type":"application/json","Cache-Control":"private, no-store"}});
     }
