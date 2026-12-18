@@ -44,6 +44,9 @@ async function setup(t, bindings={}) {
       if(data.action==="library"&&data.kind==="video")return Response.json({error:"This client requires split mode."},{status:409});
       if(data.action==="library"&&data.kind==="image")return new Response("Invalid query",{status:400});
       if(data.action==="output")return Response.json({filename:"take.wav",subfolder:"saved"});
+      if(data.action==="scenes_status")return Response.json({enabled:true});
+      if(data.action==="scenes")return data.filename==="slow.mp4"
+        ?Response.json({error:"Timed out"},{status:504}):Response.json({cuts:[1,2]});
       return Response.json(data);
     }
     if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
@@ -122,6 +125,26 @@ test("retired Studio pages return 404 and the API still requires authorized same
     assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers, body})).status, 403);
   assert.equal(hits.length, 0);
   assert.equal((await call("/studio/api/v1/jobs/h3", owner, {method:"POST", headers:{Origin:"https://" + host}, body})).status, 200);
+});
+
+test("only the owner can explicitly request cuts for an uploaded video",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const path="/studio/api/v1/inputs/scenes";
+  const post=(filename,request_id=TELA)=>({method:"POST",headers:{Origin:"https://"+host},body:JSON.stringify({filename,request_id})});
+  for(const token of ["",await sign({sub:"",common_name:"studio.access"}),await sign({sub:"x",email:"other@example.com"})]){
+    assert.equal((await call(path,token)).status,403);
+    assert.equal((await call(path,token,post("file.mp4"))).status,403);
+  }
+  for(const file of ["../bad.mp4","https://example.com/movie.mp4","file.m3u8","a.mp3","file:movie.mp4"])
+    assert.equal((await call(path,owner,post(file))).status,400);
+  assert.equal((await call(path,owner,post("ok.mp4","bad"))).status,400);
+  assert.equal(hits.length,0);
+  assert.deepEqual(await (await call(path,owner)).json(),{enabled:true});
+  assert.deepEqual(await hits.at(-1).json(),{action:"scenes_status"});
+  assert.deepEqual(await (await call(path,owner,post("clip.mp4"))).json(),{cuts:[1,2]});
+  assert.deepEqual(await hits.at(-1).json(),{action:"scenes",filename:"clip.mp4",request_id:TELA});
+  assert.equal((await call(path,owner,post("slow.mp4",SD))).status,504);
 });
 
 test("Studio inspects only the selected input video and passes H3 audio settings unchanged", async t => {

@@ -200,6 +200,41 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["arguments"], {**args, "gpu": body["gpu"]})
         self.assertIsNone(job_workflow_payload({"body": saved["body"]}))
 
+    async def test_scene_analysis_is_explicit_bounded_and_replayable(self):
+        from comfy_split import scenes
+        path = "/_remote_mcp/studio"
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"}
+        args = {"action": "scenes", "filename": "demo.mp4", "request_id": "12345678-1111-4111-8111-000000000000"}
+        async def post(**changes):
+            return await self.client.post(path, headers=headers, json={**args, **changes})
+
+        started, release = asyncio.Event(), asyncio.Event()
+        async def analyze(*_):
+            started.set()
+            await release.wait()
+            return 200, {"cuts": [1, 2]}
+
+        mock = self.enterContext(patch.object(scenes, "analyze", side_effect=analyze))
+        self.assertEqual((await self.client.post(path, json=args)).status, 403)
+        self.assertEqual((await post(action="scenes_status")).status, 200)
+        for name in ("../demo.mp4", "file:demo.mp4", "x/demo.mp4", "x.m3u8"):
+            self.assertEqual((await post(filename=name)).status, 400)
+        mock.assert_not_awaited()
+        first = asyncio.create_task(post())
+        await asyncio.wait_for(started.wait(), 2)
+        again = asyncio.create_task(post())
+        other = "12345678-1111-4111-8111-000000000001"
+        self.assertEqual((await post(request_id=other)).status, 429)
+        self.assertEqual((await post(filename="other.mp4")).status, 409)
+        release.set()
+        for response in [await first, await again, await post()]:
+            self.assertEqual(await response.json(), {"cuts": [1, 2]})
+        mock.assert_awaited_once()
+        mock.side_effect = TimeoutError()
+        self.assertEqual((await post(request_id=other)).status, 504)
+        self.assertFalse(self.control.journal.data["jobs"])
+        self.worker.spawn.aio.assert_not_awaited()
+
     async def test_music_submission_preflight_retry_and_archive(self):
         from comfy_split import music, storage
         headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",

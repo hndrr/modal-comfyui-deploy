@@ -255,6 +255,23 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (!/^\d{1,9}$/.test(offset)) return json({error:"Invalid offset."},400);
       return reply(await run("list_models",{source:"storage",category:parts[1],query:".safetensors",offset:Number(offset),limit:200}));
     }
+    if (parts.join("/") === "inputs/scenes" && (method === "GET" || method === "POST")) {
+      const args = method === "POST" ? await body(request) : null;
+      if (method === "POST" && (!args || !UUID.test(String(args.request_id)) || Object.keys(args).length !== 2 ||
+          typeof args.filename !== "string" || args.filename.length > 255 ||
+          !/^[^./\\:\x00-\x1f][^/\\:\x00-\x1f]*\.(mp4|mov|mkv|webm)$/i.test(args.filename)))
+        return json({error:"Expected an input video filename and request_id UUID."},400);
+      const r = await send("/_remote_mcp/studio",{method:"POST",headers:{"X-Split-Remote-Tool":"1","Content-Type":"application/json"},
+        body:JSON.stringify(args ? {action:"scenes",filename:args.filename,request_id:args.request_id} : {action:"scenes_status"}),
+        signal:AbortSignal.timeout(90_000)});
+      const bytes=await readAtMost(r,JSON_LIMIT);
+      if(!bytes)return json({error:"Video analysis response too large."},502);
+      if(r.status===503)return json({error:"Split CPU is starting."},503,{"Retry-After":"2"});
+      if(r.headers.get("Content-Type")?.includes("application/json"))
+        return json(JSON.parse(new TextDecoder().decode(bytes)),r.status);
+      if([400,404,409,429].includes(r.status))return json({error:new TextDecoder().decode(bytes)},r.status);
+      return json({error:"Video analysis unavailable."},502);
+    }
     if (parts.join("/") === "inputs/inspect" && method === "GET") {
       const filename = q.get("filename") ?? "";
       if (!filename || filename.length > 512 || !/\.(mp4|mov|mkv|webm)$/i.test(filename))
@@ -299,7 +316,9 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       }
     }
     return json({error:"Not found."}, 404);
-  } catch {
+  } catch (error) {
+    if(parts.join("/")==="inputs/scenes" && error instanceof Error && error.name==="TimeoutError")
+      return json({error:"Video analysis timed out."},504);
     if (parts[0] === "prompt") return json({error:"強化のリクエストを処理できませんでした。"}, 502);
     // A cold start can exceed the fetch deadline before Modal sends its first 503.
     // Each upload step can be replayed with the same upload ID and offset.

@@ -49,6 +49,7 @@ class Controller:
         self.tela_workers = dict(tela_workers or {})
         self.upscale_workers = dict(upscale_workers or {})
         self.music_workers = dict(music_workers or {})
+        self.scene_analysis = None
         self.sdcpp_workers = dict(sdcpp_workers or {})
         self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values(),
                                   *self.music_workers.values(), *self.sdcpp_workers.values()]
