@@ -250,6 +250,21 @@ class RemoteOperations(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(web.HTTPBadRequest):
             await read("reuse_output", index=0)
 
+    def test_input_sizes_are_read_only_for_the_sorted_filtered_page(self):
+        entries = []
+        for name in ("c.wav", "b.WAV", "a.wav", ".hidden.wav", "d.png"):
+            entry = Mock()
+            entry.name = name
+            entry.stat.return_value.st_size = 42
+            entries.append(entry)
+        with patch.object(media.os, "scandir") as scan:
+            scan.return_value.__enter__.return_value = entries
+            page = media.production("list_inputs", {"query": "WAV", "offset": 1, "limit": 1}, {})
+        self.assertEqual(page, {"items": [{"filename": "b.WAV", "kind": "audio", "size_bytes": 42}],
+                                "total": 3, "next_offset": 2})
+        entries[1].stat.assert_called_once_with(follow_symlinks=False)
+        self.assertEqual(sum(e.stat.call_count for e in entries), 1)
+
     async def test_3d_uploads_and_input_listing_remain_unsupported(self):
         for name in ("mesh.GLB", "points.spz", "existing.gif", "existing.wav", "existing.mp4"):
             (self.dirs["input"] / name).write_bytes(b"fixture")

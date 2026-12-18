@@ -21,7 +21,7 @@ import { IMAGE_VIEWER_URI, PREVIOUS_IMAGE_VIEWER_URIS } from "./image-viewer.ts"
 import {THREE_VIEWER_URI, PREVIOUS_THREE_VIEWER_URIS} from "./three-viewer.ts";
 import {threeInputs, threeOutput, threePartInputs} from "./three-media.ts";
 import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts";
-import { AUDIO_PART_BYTES, audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedia, outputsOfKind, VIDEO_PART_BYTES, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
+import { audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedia, outputsOfKind, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
 const dedicatedRoutes = new Map([
   ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
@@ -169,9 +169,9 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         if (name === "get_video" || name === "get_audio" || name === "read_audio_part" || name === "read_video_part") {
           if (!browserOrigin) return failure("Missing split browser origin.");
           if (name === "read_audio_part") return await getMedia("audio", send, browserOrigin,
-            {...z.object(audioPartInputs).parse(args), chunk_bytes:AUDIO_PART_BYTES}, true);
+            z.object(audioPartInputs).parse(args), true);
           if (name === "read_video_part") return await getMedia("video", send, browserOrigin,
-            {...z.object(videoPartInputs).parse(args), chunk_bytes:VIDEO_PART_BYTES}, true);
+            z.object(videoPartInputs).parse(args), true);
           return name === "get_audio"
             ? await getMedia("audio", send, browserOrigin, audioSchema.parse(args))
             : await getMedia("video", send, browserOrigin, videoSchema.parse(args));
@@ -278,11 +278,12 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     const opensView = viewerTools.has(tool);
     const previous = "ui://split/dashboard-v1/" + tool + ".html";
     const v2 = "ui://split/dashboard-v2/" + tool + ".html";
-    const uri = "ui://split/dashboard-v3/" + tool + ".html";
+    const v3 = "ui://split/dashboard-v3/" + tool + ".html";
+    const uri = "ui://split/dashboard-v4/" + tool + ".html";
     const connectDomains = ["blob:", "data:", ...(delivery ? [delivery.origin] : [])];
     const resourceDomains = [browserOrigin, "blob:", "data:"];
     // Previously opened chats can still request their original resource.
-    for (const address of [...(opensView ? [uri,v2] : []), previous, ...aliases]) {
+    for (const address of [...(opensView ? [uri,v3,v2] : []), previous, ...aliases]) {
       server.registerResource(address, address, {mimeType:PLAYER_MIME}, async () => ({
         contents: [{uri:address, mimeType:PLAYER_MIME, text:dashboardHtml(tool, browserOrigin, delivery===null ? null : delivery?.viewerLinkBase), _meta:{
           ui:{csp:{connectDomains, resourceDomains}},

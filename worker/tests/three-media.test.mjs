@@ -3,6 +3,7 @@ import {test} from "node:test";
 import {gzipSync, zstdCompressSync} from "node:zlib";
 import {z} from "zod";
 import {callSavedMedia} from "../src/saved-media.ts";
+import {MAX_PLAYER_PART} from "../src/media.ts";
 import {get3D, threeInputs, threePartInputs, threeOutput, THREE_PART_BYTES, THREE_INLINE_LIMIT} from "../src/three-media.ts";
 
 const origin = "https://split.example.com";
@@ -101,7 +102,7 @@ test("path schemas reject traversal, hidden components, controls and unsafe byte
     assert.equal(z.object(threeInputs).safeParse(input).success, false);
     failed(await get3D(send, origin, input), /Invalid/);
   }
-  for (const byte_offset of [undefined, -1, 0.5, NaN, Infinity, "0", Number.MAX_SAFE_INTEGER - THREE_PART_BYTES + 1]) {
+  for (const byte_offset of [undefined, -1, 0.5, NaN, Infinity, "0", Number.MAX_SAFE_INTEGER - MAX_PLAYER_PART + 1]) {
     const input = {...args, byte_offset};
     assert.equal(z.object(threePartInputs).safeParse(input).success, false);
     failed(await get3D(send, origin, input, true), /Invalid/);
@@ -110,7 +111,8 @@ test("path schemas reject traversal, hidden components, controls and unsafe byte
   assert.equal(longest.length, 1024);
   assert.ok(z.object(threeInputs).safeParse({...args, subfolder:longest}).success);
   assert.equal(z.object(threeInputs).safeParse({...args, subfolder:longest + "e"}).success, false);
-  assert.ok(z.object(threePartInputs).safeParse({...args, byte_offset:Number.MAX_SAFE_INTEGER - THREE_PART_BYTES}).success);
+  assert.ok(z.object(threePartInputs).safeParse({...args, byte_offset:Number.MAX_SAFE_INTEGER - MAX_PLAYER_PART}).success);
+  failed(await get3D(send, origin, {...args, byte_offset:0, chunk_bytes:MAX_PLAYER_PART+1}, true), /Invalid/);
   for (const filename of ["a.ply", "a.obj", "a.gltf", "glb"])
     failed(await get3D(send, origin, {filename}), /GLB and SPZ/);
 });

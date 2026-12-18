@@ -142,11 +142,13 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const upload=list.result.tools.find(t=>t.name==='upload_media');
   const image=list.result.tools.find(t=>t.name==='get_image');
   assert.equal(image._meta['openai/outputTemplate'],image._meta.ui.resourceUri);
-  assert.equal(image._meta.ui.resourceUri,'ui://split/dashboard-v3/get_image.html');
+  assert.equal(image._meta.ui.resourceUri,'ui://split/dashboard-v4/get_image.html');
   assert.deepEqual(image.outputSchema.required.sort(),['delivery','filename','mimeType','url']);
   const viewer=await (await request(jwt,'resources/read',{uri:image._meta.ui.resourceUri})).json();
-  const previous=await (await request(jwt,'resources/read',{uri:'ui://split/dashboard-v2/get_image.html'})).json();
-  assert.equal(previous.result.contents[0].text,viewer.result.contents[0].text);
+  for(const v of [2,3]){
+    const previous=await (await request(jwt,'resources/read',{uri:`ui://split/dashboard-v${v}/get_image.html`})).json();
+    assert.equal(previous.result.contents[0].text,viewer.result.contents[0].text);
+  }
   assert.match(viewer.result.contents[0].mimeType,/profile=mcp-app/);
   assert.ok(viewer.result.contents[0].text.includes('"tool":"get_image"'));
   const video=list.result.tools.find(t=>t.name==="get_video");
@@ -173,6 +175,10 @@ test('OAuth audience and owner guard discovery; discovery and ping never contact
   const audio=list.result.tools.find(t=>t.name==="get_audio"),
     part=list.result.tools.find(t=>t.name==="read_audio_part");
   assert.deepEqual(part._meta.ui.visibility,["app"]);
+  for(const tool of [part,videoPart,threePart]){
+    assert.equal(tool.inputSchema.properties.chunk_bytes.maximum,1048576);
+    assert.ok(!tool.inputSchema.required.includes("chunk_bytes"));
+  }
   assert.ok(audio.outputSchema.properties.delivery && part.outputSchema.properties.size);
   const resource=await (await request(jwt,"resources/read",{uri:audio._meta.ui.resourceUri})).json();
   assert.match(resource.result.contents[0].mimeType,/profile=mcp-app/);

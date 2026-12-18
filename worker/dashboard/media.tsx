@@ -5,57 +5,13 @@ import {audioBudget} from "../viewer/audio-budget.js";
 import {mountReview} from "../viewer/redline-editor.js";
 import {reviewMarkup} from "../src/generated/video-redline";
 import {callRaw,expand,getLaunch,openLink,payload,sendReview,supportsMessages,type Args,type Result} from "./host";
+import {mediaBytes,raise,type Info} from "./media-bytes";
 
 export type Target = {tool:string; args:Args; label?:string};
 export function mediaLink(value:unknown) {
   if(typeof value!=="string" || !URL.canParse(value)) return;
   const u=new URL(value), config=window.splitDashboardConfig;
   if(!u.username&&!u.password&&((u.origin===config.browserOrigin&&u.pathname==="/view")||isDeliveryLink(u,config.linkBase))) return u.href;
-}
-type Info={prompt_id?:string;index?:number;filename:string;subfolder:string;format:"glb"|"spz";size:number;mimeType:string;url?:string;delivery:string;share_error?:string;etag?:string;delivery_ref?:{media_id:string;etag:string};delivery_route?:string};
-function raise(r:Result) {if(r.isError)throw Error(String(r.content?.find(x=>x.type==="text")?.text??"取得できませんでした。"))}
-async function mediaBytes(kind:string, start:Info, signal:AbortSignal, progress:(n:string)=>void, onMetadata:(info:Info)=>boolean) {
-  const three=kind==="get_3d",audio=kind==="get_audio",review=kind==="open_split_video_review";
-  const part=audio?128*1024:512*1024,limit=(audio?64:128)*1024**2;
-  const tool=three?"read_3d_part":audio?"read_audio_part":review?"read_split_review_part":"read_video_part";
-  const key=three?"split/3dPart":audio?"split/audioPart":"split/videoPart";
-  const parts:Uint8Array<ArrayBuffer>[]=[];
-  let info={...start},offset=0;
-  const until=Date.now()+110000;
-  do{
-    signal.throwIfAborted();
-    if(info.delivery!=="starting"&&(!Number.isSafeInteger(info.size)||info.size<=0||info.size>limit))throw Error("プレビューのサイズ上限を超えています。保存リンクから開いてください。");
-    const args:Args=three?{filename:info.filename,subfolder:info.subfolder,etag:info.etag}:{prompt_id:info.prompt_id,index:info.index??0};
-    if(review&&info.etag)args.version=info.etag;
-    if(info.delivery_ref)args.delivery_ref=info.delivery_ref;
-    if(info.delivery_route)args.delivery_route=info.delivery_route;
-    const r=await callRaw(tool,{...args,byte_offset:offset});
-    signal.throwIfAborted();
-    if(r.isError && r._meta?.["split/starting"] && Date.now()<until){
-      progress("サーバーを起動中…"); await new Promise(resolve=>setTimeout(resolve,2000));continue;
-    }
-    raise(r);
-    const m=r.structuredContent as (Info&{byte_offset:number;byte_length:number;next_offset:number|null})|undefined;
-    if(!m || (three ? m.format!==info.format || m.subfolder!==info.subfolder || m.etag!==info.etag
-        : m.prompt_id!==info.prompt_id || m.index!==(info.index??0)) ||
-        info.delivery_ref && (m.delivery_ref?.media_id!==info.delivery_ref.media_id || m.delivery_ref?.etag!==info.delivery_ref.etag))
-      throw Error("選択した出力と取得したデータが一致しません。");
-    if(review&&(!m.etag||info.etag&&m.etag!==info.etag))throw Error("動画の版を確認できません。赤入れを開き直してください。");
-    if(info.delivery==="starting"){
-      if(!Number.isSafeInteger(m.size)||m.size<=0||m.byte_offset!==0)throw Error("ファイル情報を確認できません。");
-      info={...info,...m,delivery:"player"};
-      if(!onMetadata(info))return;
-    }
-    if(!offset&&m.delivery_route==="original")info.delivery_route="original";
-    const data=r._meta?.[key];
-    if(!Number.isSafeInteger(info.size)||info.size<=0||info.size>limit||m.size!==info.size||m.filename!==info.filename||
-      m.mimeType!==info.mimeType||m.byte_offset!==offset||typeof data!=="string"||data.length>4*Math.ceil(part/3))throw Error("ファイルの版またはサイズが一致しません。");
-    const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
-    offset+=bytes.length;
-    if(!bytes.length||m.byte_length!==bytes.length||offset>info.size||m.next_offset!==(offset<info.size?offset:null))throw Error("ファイルの一部を取得できませんでした。");
-    parts.push(bytes);progress("読み込み中 "+Math.round(100*offset/info.size)+"%");
-  }while(info.delivery==="starting"||offset<info.size);
-  return new Blob(parts,{type:info.mimeType||"application/octet-stream"});
 }
 const reviewDrafts=new Map<string,unknown>();
 function AudioPlayer({blob}:{blob:Blob}) {
@@ -157,10 +113,14 @@ export function Preview({target,initial,onReview}:{target:Target;initial?:Result
       const inlineData=kind==="get_audio"&&inline?.type==="audio"?inline.data:typeof oldVideo==="string"?oldVideo:undefined;
       const loaded=i.delivery==="inline" && inlineData && i.size>0&&i.size<=limit&&inlineData.length===4*Math.ceil(i.size/3)
         ? new Blob([Uint8Array.from(atob(inlineData),c=>c.charCodeAt(0))],{type:i.mimeType})
-        : await mediaBytes(kind,i,abort.signal,msg,onMetadata);
+        : await mediaBytes(callRaw,kind,i,abort.signal,msg,onMetadata);
       abort.signal.throwIfAborted();
       if(loaded){setBlob(loaded);url=URL.createObjectURL(loaded);setSrc(url);msg("")}
-    }catch(e){if(!abort.signal.aborted){msg(e instanceof Error?e.message:String(e));fail(true)}}})();
+    }catch(e){
+      if(abort.signal.aborted)return;
+      abort.abort(); // Stop pending startup retries in the rest of this batch.
+      msg(e instanceof Error?e.message:String(e));fail(true);
+    }})();
     return()=>{abort.abort();if(url)URL.revokeObjectURL(url)};
   },[identity,kind,initial,attempt,manual,original,privateRead]);
   function playbackError(s:string){msg(s);fail(true)}

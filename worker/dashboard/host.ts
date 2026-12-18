@@ -71,7 +71,27 @@ export function payload(result:Result):unknown {
 export function startingComfy(result?:Result) {
   return !result?.isError && result?.structuredContent?.service==="comfyui" && result.structuredContent.status==="starting";
 }
+// Keep input metadata in this dashboard only. Never cache playback data or output links.
+const inputPages=new Map<string,{expires:number,page:Promise<unknown>}>();
+export function clearInputPages(){inputPages.clear()}
 export async function call(name:string,args:Args={}):Promise<unknown> {
+  if(name!=="list_inputs")return request(name,args);
+  const key=JSON.stringify([args.kind,args.query??"",args.offset??0,args.limit??50]);
+  const now=Date.now();
+  for(const [id,entry] of inputPages)if(entry.expires<=now)inputPages.delete(id);
+  const cached=inputPages.get(key);
+  if(cached)return cached.page;
+  const page=request(name,args).then(data=>{
+    if(!Array.isArray((data as Args)?.items))throw Error("ファイル一覧の形式を確認できません。");
+    return data;
+  });
+  inputPages.set(key,{expires:now+30_000,page});
+  page.catch(()=>{
+    if(inputPages.get(key)?.page===page)inputPages.delete(key);
+  });
+  return page;
+}
+async function request(name:string,args:Args):Promise<unknown> {
   let result=await callRaw(name,args);
   // Only the readiness probe ran. A lost receipt or a tool error must never trigger a resend.
   if(startingComfy(result)){
@@ -81,6 +101,7 @@ export async function call(name:string,args:Args={}):Promise<unknown> {
   }
   const data=payload(result);
   if(result.isError) throw Error(typeof data==="string"?data:JSON.stringify(data));
+  if(name==="reuse_output"||name==="upload_media"&&args.total_bytes!==undefined)clearInputPages();
   return data;
 }
 export function openLink(url:string) {

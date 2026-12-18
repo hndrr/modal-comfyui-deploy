@@ -156,6 +156,7 @@ def production(name, a, jobs):
         kind, query = a.get("kind"), a.get("query", "")
         require(kind is None or kind in INPUT_KINDS.values(), "Unknown media kind")
         require(isinstance(query, str), "Invalid search")
+        query = query.casefold()
         rows = []
         with os.scandir(root) as entries:
             for e in entries:
@@ -164,17 +165,18 @@ def production(name, a, jobs):
                     k
                     and (not kind or k == kind)
                     and not e.name.startswith(".")
-                    and query.casefold() in e.name.casefold()
+                    and query in e.name.casefold()
                     and e.is_file(follow_symlinks=False)
                 ):
-                    rows.append(
-                        {
-                            "filename": e.name,
-                            "kind": k,
-                            "size_bytes": e.stat(follow_symlinks=False).st_size,
-                        }
-                    )
-        return page(sorted(rows, key=lambda x: x["filename"]), a)
+                    rows.append((e, k))
+        # Only request file sizes from the Volume for the visible page.
+        rows.sort(key=lambda row: row[0].name)
+        result = page(rows, a)
+        result["items"] = [
+            {"filename": e.name, "kind": k, "size_bytes": e.stat(follow_symlinks=False).st_size}
+            for e, k in result["items"]
+        ]
+        return result
     if name == "inspect_media" and "filename" in a:
         require(not ({"index", "prompt_id"} & a.keys()), "Choose input or job output")
         with regular(root, a["filename"]) as file:

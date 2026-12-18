@@ -76,6 +76,8 @@ ChatGPT Web・Claude Code・Codex が同じ HTTPS `/mcp` で使うツールと�
 | `inspect_media` | 入力は `filename`、出力は `prompt_id` と `index` | 画像の寸法、音声・動画の再生時間やストリーム情報。動画は取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` も返す。GLB/SPZはファイル名・種類・形式・サイズのみ（ffprobe不使用） | ComfyUI CPU。出力の検査は完了済みジョブが対象 |
 | `reuse_output` | `prompt_id`、`index` | 対応する画像・音声・動画の完了済み出力1件を入力へコピーし、ローダー用 `filename` を返す。最大256 MiB。3Dは非対応 | ComfyUI CPU。再生成・クライアントへのダウンロードは不要 |
 
+制作画面では、同じ条件の入力素材一覧を最大30秒間再利用します。アップロードが完了したときや「入力素材に追加」を実行したときに一覧のキャッシュを破棄します。別の画面で追加した素材をすぐに表示するには「素材・出力」→「入力素材」→「一覧を更新」を選びます。
+
 ChatGPT 添付はクライアントが `file` を渡します。CLI では[ファイル転送ヘルパー](usage.md#手元のファイルを送る)を使います。会話に大きな Base64 やローカルパスを貼る必要はありません。
 
 CLI の転送は、`upload_id + filename` で開始・再開位置を確認し、`upload_id + offset + data` で1 MiB以内の部分を送り、`upload_id + total_bytes` で確定します。同じ転送の再試行では `upload_id` を維持します。対応する入力形式は[利用ガイド](usage.md#手元のファイルを送る)を参照してください。
@@ -207,9 +209,11 @@ ComfyUIのLoRA選択肢を確認する例：
 
 | ツール | 引数 | 用途・実行先 |
 | --- | --- | --- |
-| `read_audio_part` | `prompt_id`・`byte_offset`、任意で `index` | 音声プレイヤーが検証付き128 KiB分割データを読む。配信用 CPU。エージェント向けではなくアプリ向けとして登録 |
-| `read_video_part` | `prompt_id`・`byte_offset`、任意で `index` | 動画プレイヤーが検証付き512 KiB分割データを読む。配信用 CPU。アプリ専用で、本体はモデル向け本文に含めない |
-| `read_3d_part` | `filename`・`byte_offset`、任意で `subfolder`・`etag`（継続時は必須） | 最大512 KiBずつ取得。最初のETagを全取得のIf-Rangeに使い、版が変われば中止。配信用 CPU。アプリ専用で、Base64は `_meta["split/3dPart"]` のみ。`next_offset` で継続 |
+| `read_audio_part` | `prompt_id`・`byte_offset`、任意で `index`・`chunk_bytes` | 音声プレイヤー用。サイズ指定を省略すると128 KiBずつ取得 |
+| `read_video_part` | `prompt_id`・`byte_offset`、任意で `index`・`chunk_bytes` | 動画プレイヤー用。サイズ指定を省略すると512 KiBずつ取得 |
+| `read_3d_part` | `filename`・`byte_offset`、任意で `subfolder`・`etag`（継続時は必須）・`chunk_bytes` | 3Dビューアー用。サイズ指定を省略すると512 KiBずつ取得。最初のETagを全取得のIf-Rangeに使い、版が変われば中止 |
+
+制作画面は先頭のデータでサイズと配信元を確認してから、残りを1回最大1 MiB、同時に最大4件取得します。取得位置と長さを検証し、元の順に結合します。バイト列はアプリ専用の `_meta` にだけ格納します。動画の赤入れ用の `read_split_review_part` も同じ上限で原本を読みます。
 
 プレイヤー・ビューアーのHTML取得はMCPリソースで、ツール数には含めません。HTMLだけならWorkerで応答します。プレイヤーが使えない場合も、`get_audio`・`get_video` はリンクの有無にかかわらず部分取得を利用できます。
 

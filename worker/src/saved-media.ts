@@ -1,7 +1,7 @@
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {z} from "zod";
 import {readAtMost} from "./bounded-response.ts";
-import {AUDIO_PART_BYTES, audioPartInputs, audioSchema, base64, getMedia, mediaHeaderValid, savedOutputFileSchema, VIDEO_PART_BYTES, videoPartInputs, videoSchema} from "./media.ts";
+import {audioPartInputs, audioSchema, base64, getMedia, mediaHeaderValid, savedOutputFileSchema, videoPartInputs, videoSchema} from "./media.ts";
 import {get3D} from "./three-media.ts";
 import type {MediaDelivery} from "./media-delivery.ts";
 import {deliveryOutputs} from "./delivered-media.ts";
@@ -80,7 +80,7 @@ export async function callSavedMedia(send:Send,name:string,args:Record<string,un
       const part=name==="read_split_review_part";
       if (part) {
         const {version,...values}=z.object(reviewPartInputs).parse(args);
-        return await getMedia("video",send,origin,{...values,chunk_bytes:VIDEO_PART_BYTES},true,{version});
+        return await getMedia("video",send,origin,values,true,{version});
       }
       const selector=savedOutputFileSchema.optional().safeParse(args.file);
       if (!selector.success) return failure("Invalid saved video reference.");
@@ -98,9 +98,9 @@ export async function callSavedMedia(send:Send,name:string,args:Record<string,un
       return {isError:!r.ok,...(r.ok ? {} : {_meta:{"split/http_status":r.status}}),content:[{type:"text",text:JSON.stringify(result)}]};
     }
     if (name==="read_audio_part") return await getMedia("audio",send,origin,
-      {...z.object(audioPartInputs).parse(args),chunk_bytes:AUDIO_PART_BYTES},true);
+      z.object(audioPartInputs).parse(args),true);
     if (name==="read_video_part") return await getMedia("video",send,origin,
-      {...z.object(videoPartInputs).parse(args),chunk_bytes:VIDEO_PART_BYTES},true);
+      z.object(videoPartInputs).parse(args),true);
     return name==="get_audio" ? await getMedia("audio",send,origin,audioSchema.parse(args)) :
       await getMedia("video",send,origin,videoSchema.parse(args));
   } catch {
