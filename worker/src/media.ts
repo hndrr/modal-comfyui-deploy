@@ -26,9 +26,11 @@ const mediaOutput = {
 };
 export const audioOutput = {...mediaOutput, audio_count:z.number().int().positive().optional()};
 export const videoOutput = {...mediaOutput, video_count:z.number().int().positive().optional()};
-// A bounded read for the audio widget. Its payload goes only to the app.
+// Only newer dashboards opt in. Cached players still enforce the old response sizes.
+export const MAX_PLAYER_PART = 1024 * 1024;
+export const playerChunkBytes = z.number().int().min(16).max(MAX_PLAYER_PART).optional();
 export const audioPartInputs = {prompt_id:commonInputs.prompt_id, index:outputIndex,
-  byte_offset:commonInputs.byte_offset.unwrap()};
+  byte_offset:commonInputs.byte_offset.unwrap(), chunk_bytes:playerChunkBytes};
 export const AUDIO_PART_BYTES = 128 * 1024;
 export const videoPartInputs = audioPartInputs;
 export const VIDEO_PART_BYTES = 512 * 1024;
@@ -151,7 +153,8 @@ export async function getMedia(kind: Kind, send: Send, publicOrigin: string,
   // Never put media bytes or base64 in a normal chat turn. Check just
   // the file signature and total size; the iframe loads authenticated media.
   const player = !chunks;
-  const offset = byte_offset ?? 0, length = player ? 16 : chunk_bytes ?? MAX_PART;
+  const defaultLength = forPlayer ? (kind === "audio" ? AUDIO_PART_BYTES : VIDEO_PART_BYTES) : MAX_PART;
+  const offset = byte_offset ?? 0, length = player ? 16 : chunk_bytes ?? defaultLength;
   const file = await get(path, {Range:`bytes=${offset}-${offset + length - 1}`, ...(review?.version ? {"If-Range":review.version} : {})});
   const etag = file.headers.get("ETag");
   if (review?.version && etag !== review.version) {

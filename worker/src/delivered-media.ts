@@ -1,6 +1,6 @@
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {z} from "zod";
-import {AUDIO_PART_BYTES, VIDEO_PART_BYTES, audioSchema, videoSchema, base64, outputsOfKind} from "./media.ts";
+import {AUDIO_PART_BYTES, VIDEO_PART_BYTES, audioSchema, videoSchema, base64, outputsOfKind, playerChunkBytes} from "./media.ts";
 import {THREE_PART_BYTES} from "./three-media.ts";
 import {readAtMost} from "./bounded-response.ts";
 import {MediaDelivery, DeliveryError, deliveryRefSchema, outputFileSchema, mediaKind,
@@ -87,8 +87,10 @@ export async function callDeliveredMedia(adapter:MediaDelivery,send:MediaSend,na
     const offset=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER-4*1024*1024).parse(args.byte_offset ?? 0);
     if(offset>=ref.size_bytes) throw new DeliveryError("range_out_of_bounds");
     let length=inline ? ref.size_bytes : kind==="audio" || kind==="video" ? 16 : 0;
-    if(chunks) length=part ? kind==="3d" ? THREE_PART_BYTES : kind==="audio" ? AUDIO_PART_BYTES : VIDEO_PART_BYTES :
-      z.number().int().min(1).max(4*1024*1024).parse(args.chunk_bytes ?? 4*1024*1024);
+    if(part) {
+      const legacySize=kind==="3d" ? THREE_PART_BYTES : kind==="audio" ? AUDIO_PART_BYTES : VIDEO_PART_BYTES;
+      length=playerChunkBytes.parse(args.chunk_bytes) ?? legacySize;
+    } else if(chunks) length=z.number().int().min(1).max(4*1024*1024).parse(args.chunk_bytes ?? 4*1024*1024);
     const bytes=length ? await adapter.read(ref,offset,length) : new Uint8Array();
 
     // Pinned reads never need to create or renew a share.

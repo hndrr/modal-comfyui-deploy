@@ -7,6 +7,7 @@ import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 import {deliveryOutputs} from '../src/delivered-media.ts';
 import {AUDIO_PART_BYTES,VIDEO_PART_BYTES} from '../src/media.ts';
 import {THREE_PART_BYTES} from '../src/three-media.ts';
+import {mediaBytes as loadPreview} from '../dashboard/media-bytes.ts';
 
 const origin='https://media.example.test', browser='https://split.example.test', token='x'.repeat(64);
 const config=JSON.stringify({origin,source_id:'test',token});
@@ -326,6 +327,51 @@ test('expired copies recopy the original without resubmitting generation',async(
   assert.equal(f.records.size,1);assert.equal(f.calls.filter(c=>c.method==='PUT').length,2);
 });
 
+test('the dashboard assembles out-of-order private ranges and rejects a changed copy',async()=>{
+  const mib=1024*1024,f=fixture(),adapter=f.adapter();
+  const bytes=mediaBytes('video/mp4',5*mib+17);
+  for(let i=1;i<=5;i++)bytes[i*mib]=i;
+  Object.assign(f.files[0],{kind:'video',filename:'clip.mp4',mime:'video/mp4',bytes});
+  const first=await callSplit(noGeneration,'get_video',{prompt_id:job},browser,undefined,f.send,adapter);
+  const info=first.structuredContent;
+  let active=0,peak=0,changed=false;
+  const completed=[];
+  const read=async(name,args)=>{
+    assert.equal(name,'read_video_part');
+    assert.deepEqual(args.delivery_ref,info.delivery_ref);
+    assert.equal(args.chunk_bytes,mib);
+    peak=Math.max(peak,++active);
+    const result=await callSplit(noGeneration,name,args,browser,undefined,noGeneration,adapter);
+    if(args.byte_offset===mib){
+      await new Promise(resolve=>setImmediate(resolve));
+      if(changed)result.structuredContent.delivery_ref.etag='"another-version"';
+    }
+    completed.push(args.byte_offset/mib);
+    active--;
+    return result;
+  };
+  const load=()=>loadPreview(read,'get_video',info,new AbortController().signal,()=>{},()=>true);
+  const blob=await load();
+  assert.equal(peak,4);
+  assert.equal(completed.length,6);
+  assert.ok(completed.indexOf(2)<completed.indexOf(1));
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()),bytes);
+  changed=true;
+  completed.length=0;
+  await assert.rejects(load(),/一致しません/);
+  assert.ok(!completed.includes(5));
+});
+
+test('the dashboard follows the legacy stride when a host omits chunk_bytes',async()=>{
+  const f=fixture(),adapter=f.adapter();
+  const bytes=mediaBytes('audio/wav',2*AUDIO_PART_BYTES+7);
+  Object.assign(f.files[0],{kind:'audio',filename:'clip.wav',mime:'audio/wav',bytes});
+  const first=await callSplit(noGeneration,'get_audio',{prompt_id:job},browser,undefined,f.send,adapter);
+  const read=(name,{chunk_bytes,...args})=>callSplit(noGeneration,name,args,browser,undefined,noGeneration,adapter);
+  const blob=await loadPreview(read,'get_audio',first.structuredContent,new AbortController().signal,()=>{},()=>true);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()),bytes);
+});
+
 test('audio, video, GLB and SPZ parts read only the selected external copy and pin its version',async()=>{
   for(const [kind,filename,mime] of [['audio','clip.wav','audio/wav'],['video','clip.mp4','video/mp4'],['3d','model.glb','model/gltf-binary'],['3d','model.spz','application/octet-stream']]){
     const f=fixture();Object.assign(f.files[0],{kind,filename,mime,bytes:mediaBytes(mime,600000)});
@@ -336,6 +382,10 @@ test('audio, video, GLB and SPZ parts read only the selected external copy and p
     const chunk=await callSplit(noGeneration,`read_${kind}_part`,{...args,byte_offset:0,delivery_ref:first.structuredContent.delivery_ref},browser,undefined,f.send,f.adapter());
     assert.equal(chunk.isError,undefined);assert.deepEqual(chunk.content,[]);assert.equal(f.original.length,0);
     assert.ok(chunk._meta[`split/${kind}Part`]);assert.equal(chunk.structuredContent.etag,'"copy-v1"');
+    assert.ok(chunk.structuredContent.next_offset>0);
+    const larger=await callSplit(noGeneration,`read_${kind}_part`,{...args,byte_offset:0,chunk_bytes:1048576,delivery_ref:first.structuredContent.delivery_ref},browser,undefined,noGeneration,f.adapter());
+    assert.equal(larger.structuredContent.next_offset,null);
+    assert.deepEqual(Buffer.from(larger._meta[`split/${kind}Part`],'base64'),f.files[0].bytes);
     [...f.records.values()][0].etag='"copy-v2"';
     const changed=await callSplit(noGeneration,`read_${kind}_part`,{...args,byte_offset:chunk.structuredContent.next_offset,delivery_ref:first.structuredContent.delivery_ref},browser,undefined,f.send,f.adapter());
     assert.equal(changed.isError,true);assert.match(changed.content[0].text,/changed/);assert.equal(f.original.length,0);

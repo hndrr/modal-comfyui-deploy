@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from "react";
 import {upscaleArgs} from "../src/h3-options.ts";
-import {call,openLink,payload,type Args,type Result} from "./host";
+import {call,clearInputPages,openLink,payload,type Args,type Result} from "./host";
 import {Preview,mediaLink,type Target} from "./media";
 import {Facts,bytes,errorText} from "./facts";
 import {STATUS_LABEL,duration,tone,type Job} from "./jobs";
@@ -192,7 +192,9 @@ export function Assets({tool,args,initial,promptId,onJob}:{tool:string;args:Args
         <input hidden type="file" accept="image/*,audio/*,video/*" ref={picker} onChange={e=>startUpload(e.target.files?.[0])}/>
         {percent!==null&&<span className="upload-progress"><progress max={100} value={percent}/>{percent}%</span>}
       </div>
-      <form className="toolbar" onSubmit={e=>{e.preventDefault();setTerm(query)}}><input type="search" aria-label="素材名" placeholder="素材名で絞り込む" value={query} onChange={e=>setQuery(e.target.value)}/><button>検索</button></form>
+      <form className="toolbar" onSubmit={e=>{e.preventDefault();setTerm(query)}}><input type="search" aria-label="素材名" placeholder="素材名で絞り込む" value={query} onChange={e=>setQuery(e.target.value)}/><button>検索</button>
+        <button type="button" disabled={loading} onClick={()=>{clearInputPages();bump(x=>x+1)}}>一覧を更新</button>
+      </form>
     </>}
     {report&&<div className="msg" data-tone={report.tone} role="status">{report.text}{report.promptId&&<button onClick={()=>onJob(report.promptId!)}>ジョブを開く</button>}{report.facts!==undefined&&<Facts value={report.facts}/>}</div>}
     {failure&&<p className="msg" data-tone="error" role="alert">{failure} <button onClick={()=>bump(x=>x+1)}>再取得</button></p>}

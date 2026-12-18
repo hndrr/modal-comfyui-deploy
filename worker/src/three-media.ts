@@ -1,7 +1,7 @@
 import type {CallToolResult} from "@modelcontextprotocol/sdk/types.js";
 import {z} from "zod";
 import {readAtMost} from "./bounded-response.ts";
-import {base64} from "./media.ts";
+import {base64, MAX_PLAYER_PART, playerChunkBytes} from "./media.ts";
 
 export const THREE_PART_BYTES = 512 * 1024;
 export const THREE_INLINE_LIMIT = 128 * 1024 * 1024;
@@ -15,8 +15,8 @@ export const threeInputs = {
     "Expected slash-separated safe output folders").optional(),
 };
 export const threePartInputs = {...threeInputs,
-  byte_offset:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - THREE_PART_BYTES)
-    .describe("Byte offset of the next private 512 KiB part"),
+  byte_offset:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER - MAX_PLAYER_PART),
+  chunk_bytes:playerChunkBytes,
   etag:strongETag.optional().describe("File version from get_3d or the first part; required after byte offset 0"),
 };
 export const threeOutput = {
@@ -78,8 +78,8 @@ async function readRange(send:Send, path:string, offset:number, length:number, i
 }
 
 export async function get3D(send:Send, origin:string, args:Record<string,unknown>, part = false):Promise<CallToolResult> {
-  const parsed = schema.safeParse(part ? args : {...args, byte_offset:0});
-  if (!parsed.success) return failure("Invalid 3D output filename, subfolder, byte_offset or etag.");
+  const parsed = schema.safeParse(part ? args : {...args, byte_offset:0, chunk_bytes:undefined});
+  if (!parsed.success) return failure("Invalid 3D output filename, subfolder, byte_offset, chunk_bytes or etag.");
   const {filename, subfolder = "", byte_offset:offset, etag:expectedETag} = parsed.data;
   if (part && offset > 0 && !expectedETag)
     return failure("Pass the file etag from get_3d or the first part when continuing a 3D read.");
@@ -89,7 +89,7 @@ export async function get3D(send:Send, origin:string, args:Record<string,unknown
   const url = new URL(path, origin).href;
   // Metadata needs one byte for Content-Range. Each private read fetches only
   // its requested part. GLB/SPZ contents are parsed at the viewer boundary.
-  const chunk = await readRange(send, path, offset, part ? THREE_PART_BYTES : 1, part ? expectedETag : undefined);
+  const chunk = await readRange(send, path, offset, part ? parsed.data.chunk_bytes ?? THREE_PART_BYTES : 1, part ? expectedETag : undefined);
   if ("error" in chunk) return failure(chunk.error);
   const {bytes, size, etag} = chunk;
   const metadata = {filename, subfolder, format, mimeType:format === "glb" ? "model/gltf-binary" : "application/octet-stream",
