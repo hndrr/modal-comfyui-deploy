@@ -547,6 +547,11 @@ export function H3Form({api,onSubmitted}:{api:FormApi;onSubmitted:Submitted}){
     <Choice label="Spectral Tracing" value={spectral.mode} onChange={mode=>setSpectral({...spectral,mode})}
       options={[["off","オフ"],["on","自動"],["custom","自動・詳細設定"],["fixed","手動"]]}/>
     <small className="c-muted">低い解像度から始め、最終ステップで出力サイズに仕上げます。</small>
+    {spectral.mode!=="off"&&<>
+      <Checkbox className="c-checkbox" isSelected={spectral.speed} onChange={speed=>setSpectral({...spectral,speed})}>
+        <span className="c-check" aria-hidden/>参照素材も縮小して高速化（speed）</Checkbox>
+      <small className="c-muted">Tela v0.5.24 以降で、序盤に参照画像やガイド動画も縮小します。参照素材が少ない場合は効果がありません。</small>
+    </>}
     {spectral.mode==="custom"&&<div className="c-grid">
       <Field label="開始倍率" hint="0 で自動" type="number" step="any" min={0} max={1} value={spectral.minScale}
         onChange={minScale=>setSpectral({...spectral,minScale})}/>

@@ -1,24 +1,26 @@
 // Tela uses latent height × width. The editor displays output pixels in width × height order.
 export function spectralSettings(value="off") {
-  const [mode,arg,minScale]=value.split(":");
-  const fixed=mode==="fixed";
+  const [prefix,arg,minScale]=value.split(":");
+  const fixed=arg?.includes("@");
+  const mode=prefix==="off"?"off":fixed?"fixed":arg?"custom":"on";
   const rows=fixed?arg.split(",").map(item=>{
     const [target,step]=item.split("@");
     const [h,w]=target.split("x");
     return {step,scale:w?"":target,width:w?String(Number(w)*16):"",height:w?String(Number(h)*16):""};
   }):[{step:"0",scale:"0.65",width:"",height:""}];
-  return {mode:mode==="on"&&arg?"custom":mode,delta:!fixed&&arg||"0.01",minScale:minScale??"0.65",
+  return {mode,speed:prefix==="speed",delta:mode==="custom"?arg:"0.01",minScale:minScale??(mode==="custom"?"0":"0.65"),
     unit:rows[0].width?"pixels":"scale",rows};
 }
 
 export function spectralOption(settings:ReturnType<typeof spectralSettings>,steps:number|undefined,size:string) {
   const {mode,delta,minScale,unit,rows}=settings;
   if(mode==="off")return {};
-  if(mode==="on")return {value:"on"};
+  const prefix=settings.speed?"speed":"on";
+  if(mode==="on")return {value:prefix};
   if(mode==="custom"){
     if(!(Number(delta)>0&&Number(delta)<1))return {error:"しきい値は 0 より大きく 1 未満にしてください。"};
     if(!minScale||!(Number(minScale)>=0&&Number(minScale)<=1))return {error:"開始倍率は 0〜1 で指定してください。"};
-    return {value:"on:"+Number(delta)+":"+Number(minScale)};
+    return {value:prefix+":"+Number(delta)+":"+Number(minScale)};
   }
   if(steps===undefined)return {error:"このモデルで手動設定を使うには、生成ステップ数を指定してください。"};
   const [width,height]=size.split("x").map(Number);
@@ -40,5 +42,5 @@ export function spectralOption(settings:ReturnType<typeof spectralSettings>,step
     stages.push((pixels?h/16+"x"+w/16:String(w))+"@"+step);
     lastStep=step;lastW=w;lastH=h;
   }
-  return {value:"fixed:"+stages.join(",")};
+  return {value:(settings.speed?"speed:":"fixed:")+stages.join(",")};
 }

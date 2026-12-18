@@ -602,6 +602,26 @@ class TelaValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "v0.5.23"):
                 tela.normalize_request({**base, "spectral": "on"})
 
+    @patch.object(tela, "TELA_VERSION", (0, 5, 24))
+    def test_spectral_translates_saved_schedules_and_gates_speed(self):
+        base = dict(mode="ref2va", refs=["boat.png"], prompt="rain", size="512x384", steps=4)
+        for value in ("fixed:0.65@0,1@2", "on:16x20@0,24x32@2", "speed", "speed:0.01:0.65",
+                      "speed:0.65@0,1@2", "speed:16x20@0,24x32@2"):
+            with self.subTest(value=value):
+                spec = tela.normalize_request(dict(base, spectral=value))[0]
+                payload = tela.build_render_payload(spec, Path("out.mp4"))
+                self.assertEqual(payload["options"], ["spectral=" + value.replace("fixed:", "on:")])
+                self.assertEqual(spec["spectral"], value)
+        for invalid in ("speed:0", "speed:0.01:2", "speed:1@1", "speed:26x32@0", "on:1@4"):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "spectral"):
+                tela.normalize_request(dict(base, spectral=invalid))
+        with patch.object(tela, "TELA_VERSION", (0, 5, 23)):
+            for value in ("speed", "speed:0.5@0"):
+                with self.assertRaisesRegex(ValueError, "v0.5.24"):
+                    tela.normalize_request(dict(base, spectral=value))
+            spec = tela.normalize_request(dict(base, spectral="on:0.5@0"))[0]
+            self.assertEqual(tela.build_render_payload(spec, Path("out.mp4"))["options"], ["spectral=fixed:0.5@0"])
+
     @patch.object(tela, "TELA_VERSION", (0, 5, 23))
     def test_fixed_spectral_uses_effective_step_count_and_requires_known_dimensions(self):
         for preset in ({"preset": "ref2va_pika6", "refs": ["ref.png"]}, {"preset": "image_pdd6"}):

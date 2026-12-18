@@ -249,20 +249,23 @@ def _validate_knots(raw) -> str:
 def _validate_spectral(value, steps, width, height):
     """Check Tela's schedule before allocation. Fixed dimensions are latent HxW."""
     if not isinstance(value, str) or len(value) > 2048:
-        raise ValueError("spectral must be on, on:delta[:min_scale], fixed:schedule or off")
+        raise ValueError("spectral must be a string of at most 2048 characters")
+    mode, _, schedule = value.partition(":")
+    if mode == "speed" and TELA_VERSION < (0, 5, 24):
+        raise ValueError("spectral speed requires Tela v0.5.24 or later")
     decimal = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-    if auto := re.fullmatch(rf"on(?::({decimal})(?::({decimal}))?)?", value):
+    if auto := re.fullmatch(rf"(?:on|speed)(?::({decimal})(?::({decimal}))?)?", value):
         delta, scale = auto.groups()
         if (delta and not 0 < float(delta) < 1) or (scale and not 0 <= float(scale) <= 1):
             raise ValueError("spectral needs 0 < delta < 1 and 0 <= min_scale <= 1")
         return
-    if not value.startswith("fixed:"):
-        raise ValueError("spectral must be on, on:delta[:min_scale], fixed:schedule or off")
+    if mode not in ("fixed", "on", "speed") or "@" not in schedule:
+        raise ValueError("spectral must be off, on or speed with optional :delta[:min_scale] or :schedule, or fixed:schedule")
     if steps is None:
         raise ValueError("fixed spectral schedules need steps or knots for a custom checkpoint")
     previous_step = -1
     previous = ()
-    for item in value[6:].split(","):
+    for item in schedule.split(","):
         stage = re.fullmatch(rf"(?:({decimal})|([0-9]+)x([0-9]+))@([0-9]+)", item)
         if not stage:
             raise ValueError("spectral fixed stages must use scale@step or latent_HxW@step")
@@ -1246,7 +1249,12 @@ def build_render_payload(
     # Both endpoints accept creator settings in the per-render options array.
     options = []
     if "spectral" in spec:
-        options.append(f"spectral={spec['spectral']}")
+        # Keep stored jobs intact. Tela renamed fixed schedules in v0.5.24.
+        spectral = spec["spectral"]
+        if spectral.startswith(("fixed:", "on:")) and "@" in spectral:
+            prefix = "on" if TELA_VERSION >= (0, 5, 24) else "fixed"
+            spectral = prefix + ":" + spectral.split(":", 1)[1]
+        options.append(f"spectral={spectral}")
     if "dub" in spec:
         options.append(f"dub={input_root / spec['dub']}")
     for clip in spec.get("extend", ()):

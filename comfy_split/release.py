@@ -15,6 +15,7 @@ TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 TELA_VERIFIED_SHA256 = {
     "v0.5.20": "dab5251d125615d40a5582885b649e90bce7a2dab7bdd65ddb8ecf45065046ca",
     "v0.5.23": "0f7e0c457a3b0cc5cba17e01085990e8bca810f8dfb28a7c32c1dc8df304c917",
+    "v0.5.24": "ad4cf416ee8052405a18fe870737ced2d84da8bf46535bbe07962b94e6ec30a4",
 }
 
 

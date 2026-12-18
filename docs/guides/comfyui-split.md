@@ -78,7 +78,7 @@ Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配�
 
 配布元の SHA-256 に加え、検証済みの版は [`TELA_VERIFIED_SHA256`](../../comfy_split/release.py) とも照合します。未登録の安定版は配布元の値で照合します。
 
-Tela v0.5.22 をまたぐ更新や Spectral Tracing 未対応版への切り戻しでは、新規ジョブの投入を止め、待機中・実行中の H3 ジョブがなくなってから切り替えてください。キューを引き継ぐと、受付時と異なる重みで `int4` が実行されたり、`spectral` が無視されたりする場合があります。
+Tela v0.5.22 をまたぐ更新や、Spectral Tracing または `speed` に未対応の版への切り戻しでは、新規ジョブの投入を止め、待機中・実行中の H3 ジョブがなくなってから切り替えてください。キューを引き継ぐと、受付時と異なる重みで `int4` が実行されたり、`spectral` の指定が無視されたり、生成が失敗したりする場合があります。`speed` は v0.5.24 以降で使えます。
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
