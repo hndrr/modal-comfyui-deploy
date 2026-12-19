@@ -17,7 +17,7 @@ class ReleaseTests(unittest.TestCase):
             release.os.environ.pop(key, None)
 
     def test_tela_uses_selected_release_tag_and_linux_digest(self):
-        for requested, tag, endpoint in [("", "v0.5.24", "latest"), ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
+        for requested, tag, endpoint in [("", "v0.5.25", "latest"), ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
             digest = release.TELA_VERIFIED_SHA256.get(tag, "c" * 64)
             assets = [{"name": "other.zip", "digest": "sha256:" + "d" * 64},
                       {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}]
@@ -37,7 +37,7 @@ class ReleaseTests(unittest.TestCase):
                  self.assertRaises(ValueError):
                 release.tela_release()
 
-        with patch.object(release, "github_json", return_value=dict(data, tag_name="v0.5.23")), \
+        with patch.object(release, "github_json", return_value=dict(data, tag_name="v0.5.25")), \
              self.assertRaisesRegex(ValueError, "differs from the verified SHA-256"):
             release.tela_release()
 
