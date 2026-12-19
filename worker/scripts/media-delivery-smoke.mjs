@@ -39,7 +39,7 @@ const files=[
   {filename:'sample.glb',kind:'3d',mime:'model/gltf-binary',bytes:texturedGLB()},
   {filename:'sample.spz',kind:'3d',mime:'application/octet-stream',bytes:gaussianSPZ()},
 ].map((f,index)=>({...f,index,subfolder:'',etag:'"source-'+index+'"'}));
-let originalGets=0,uploads=0,rpcId=0,mf,server,browser;
+let originalGets=0,registrations=0,uploads=0,rpcId=0,mf,server,browser;
 const send=async(path,init={})=>{
   const url=new URL(path,browserOrigin);
   if(url.pathname==='/history/'+job)return Response.json({[job]:{status:{completed:true,status_str:'success'},outputs:{node:{files:files.map(f=>({...f,bytes:undefined,type:'output'}))}}}});
@@ -62,11 +62,13 @@ try{
   const localOrigin=(await mf.ready).origin,db=await mf.getD1Database('DB');
   for(const migration of await readD1Migrations(join(root,'migrations')))await db.batch(migration.queries.map(sql=>db.prepare(sql)));
   const fetcher=async request=>{
-    assert.equal(new URL(request.url).origin,publicOrigin);
+    const url=new URL(request.url);
+    assert.equal(url.origin,publicOrigin);
     for(const key of ['cookie','cf-access-jwt-assertion','modal-key','modal-secret'])assert.equal(request.headers.get(key),null);
+    if(request.method==='POST' && url.pathname==='/v1/media')registrations++;
     if(request.method==='PUT')uploads++;
     // Only this test transport maps HTTPS to a loopback endpoint. Production config remains strict HTTPS.
-    return fetch(new Request(localOrigin+new URL(request.url).pathname,{method:request.method,headers:request.headers,body:request.body,redirect:'manual',signal:request.signal,duplex:'half'}));
+    return fetch(new Request(localOrigin+url.pathname,{method:request.method,headers:request.headers,body:request.body,redirect:'manual',signal:request.signal,duplex:'half'}));
   };
   const rpc=async(method,params)=>{
     const adapter=new MediaDelivery(JSON.stringify({origin:publicOrigin,source_id:'adapter-smoke',token}),fetcher,values['link-base']);
@@ -92,9 +94,14 @@ try{
       }
     } else assert.equal(info.url,expectedLinkBase+info.delivery_ref.media_id);
     results.push(result);}
-  assert.equal(originalGets,5);assert.equal(uploads,5);
-  for(const [i,s] of selections.entries())assert.equal((await call(s.name,s.args)).structuredContent.url,results[i].structuredContent.url);
-  assert.equal(originalGets,5);assert.equal(uploads,5);
+  assert.equal(originalGets,5);assert.equal(registrations,5);assert.equal(uploads,5);
+  const page=JSON.parse((await call('list_outputs',{prompt_id:job})).content[0].text);
+  assert.deepEqual(page.items.map(item=>item.media_id),results.map(r=>r.structuredContent.delivery_ref.media_id));
+  for(const [i,s] of selections.entries()){
+    const repeated=(await call(s.name,s.args)).structuredContent;
+    assert.equal(repeated.delivery_ref.media_id,page.items[i].media_id);
+    assert.equal(repeated.url,results[i].structuredContent.url);
+  }
   for(let i=1;i<files.length;i++){
     const f=files[i],ref=results[i].structuredContent.delivery_ref,chunks=[];let offset=0;
     do{const r=await call('read_'+f.kind+'_part',{...selections[i].args,byte_offset:offset,delivery_ref:ref});chunks.push(Buffer.from(r._meta['split/'+f.kind+'Part'],'base64'));offset=r.structuredContent.next_offset;}while(offset!==null);
@@ -103,7 +110,7 @@ try{
   const completed=await call('get_job_progress',{prompt_id:job});assert.equal(completed.structuredContent.outputs.length,4);assert.equal(completed.structuredContent.outputs_next_offset,4);
   const next=await call('get_job_progress',{prompt_id:job,outputs_offset:4});assert.equal(next.structuredContent.outputs.length,1);
   assert.equal((await fetch(localOrigin+'/v1/media/'+results[0].structuredContent.delivery_ref.media_id+'/content')).status,401);
-  assert.equal(originalGets,5);assert.equal(uploads,5);
+  assert.equal(originalGets,5);assert.equal(registrations,5);assert.equal(uploads,5);
   const tools=(await rpc('tools/list',{})).tools;
   const templates={};for(const s of selections){if(templates[s.name])continue;const uri=tools.find(t=>t.name===s.name)._meta.ui.resourceUri;templates[s.name]=(await rpc('resources/read',{uri})).contents[0].text;}
   if(values.browser){
@@ -139,6 +146,6 @@ try{
     await page.screenshot({path:join(data,'private-3d-page.png')});
     assert.deepEqual(errors,[]);
   }
-  const report={passed:true,formats:files.map(f=>f.filename),original_body_gets:originalGets,uploads,browser:!!values.browser,artifacts:data};
+  const report={passed:true,formats:files.map(f=>f.filename),original_body_gets:originalGets,registrations,uploads,browser:!!values.browser,artifacts:data};
   await writeFile(join(data,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));
 }finally{await browser?.close();await new Promise(resolve=>server?server.close(resolve):resolve());await mf?.dispose();}

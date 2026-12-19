@@ -153,7 +153,7 @@
 - **履歴読み込みの軽量化**:
   - 保存済み履歴は `data/state/saved-jobs.jsonl` と `data/state/saved-jobs/` を使用してジョブ単位で取得されます。
   - これにより、台帳ファイル `controller.json` が 32 MiB を超えている場合でも安全に取得できます（旧形式の互換読み込み上限は 32 MiB）。
-- **切り戻し**: `SPLIT_MEDIA_ORIGIN` を削除すると、メディア取得時に ComfyUI CPU を使用する旧経路へ戻ります。
+- **切り戻し**は[外部配信との併用時の手順](#動作確認と切り戻し)を参照してください。`SPLIT_MEDIA_ORIGIN` だけを外すと原本の ETag が変わり、同じ作品が二重登録されるおそれがあります。
 
 ---
 
@@ -178,7 +178,12 @@
 
 Worker の設定名は `worker/` で `npx wrangler secret list` を使って確認します。`MEDIA_DELIVERY_LINK_BASE` のリンク種別を確認し、`MEDIA_DELIVERY_API_ORIGIN` を含む接続先と `source_id` を自動転送側の設定と照合します。Modal 側はデプロイ済みの CPU コントローラーに Secret が割り当てられていることを確認します。秘密値や接続先は記録しません。
 
-自動転送済みのテスト出力を MCP で取得し、同じ `media_id` を再利用して追加の登録・PUT が発生しないことを確認します。原本の履歴照会と HEAD、転送用の GET、再生用の GET を区別してください。共有リンクを作れない場合も、コピーを読めれば `delivery_status: "ready"` と `share_error` が返ります。
+自動転送と MCP での初回転送を区別するため、次の順で確認します。
+
+1. 共有してもよい短い MP4 をテスト用に出力し、`get_history` で完了を確認します。`get_job_progress` は完了時にコピーを作ることがあるため、この段階では使いません。
+2. `list_outputs` で対象の `delivery_status` が `ready` になることを確認します。この操作はコピーを作成しません。転送中は時間を置いて一覧を再取得します。
+3. 同じ `prompt_id` で `get_video` を呼びます。`index` には一覧の `media_index` を指定します。応答の `delivery_ref.media_id` が一覧の `media_id` と一致することを確認し、分割取得では初回の `delivery_ref` をそのまま引き継ぎます。共有リンクの発行に失敗しても、本人用コピーを読めれば `delivery_status: "ready"` と `share_error` が返ります。
+4. 再取得時のログで、軽量 CPU への履歴照会と原本の HEAD、Media への照会とコピーの GET を区別します。原本の本体 GET、追加の登録（`POST /v1/media`）、再アップロード（PUT）がないことを確認します。
 
 | 操作 | 影響 | 復旧 |
 | --- | --- | --- |
@@ -188,7 +193,7 @@ Worker の設定名は `worker/` で `npx wrangler secret list` を使って確�
 
 軽量 CPU を停止する場合、二重登録を防ぐため、先に Worker の外部配信を解除してから `SPLIT_MEDIA_ORIGIN` を外します。接続設定が残った状態でアプリだけ停止すると、保存済みデータの参照が失敗します。いずれの操作でも Volume や既存のコピー、共有リンクは削除しません。
 
-Worker のコードを `dashboard-v3` 導入前の版に戻すと、新版で開いたチャットから旧版の Worker に同じ画面を要求しても表示できません。MCP のツール一覧を更新し、同じ作品の取得ツールを再実行して旧版の画面で開き直してください。再生成やコピーの削除は不要です。現行版のまま `MEDIA_DELIVERY` だけを解除する場合は、引き続き `dashboard-v3` を利用できます。
+Worker のコードを `dashboard-v4` 導入前の版に戻すと、旧版の Worker はチャットに残った v4 の画面を返せません。MCP のツール一覧を更新し、同じ作品の取得ツールを再実行して旧版の画面で開き直してください。再生成やコピーの削除は不要です。現行版で `MEDIA_DELIVERY` だけを解除した場合も、取得中のコピーから原本へは自動で切り替わりません。ツール一覧を更新して作品を開き直してください。
 
 [API契約と失敗時の動作](../design/media-delivery-adapter-plan.md)、[独立したローカル検証](../../tests/README.md#外部配信アダプタのローカル連携確認)を参照してください。
 
