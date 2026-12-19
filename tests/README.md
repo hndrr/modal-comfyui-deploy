@@ -124,6 +124,8 @@ node --experimental-strip-types scripts/media-delivery-smoke.mjs --service-root 
 
 `--link-base` には配信APIが返す本人用パスを指定します。上の例では、4種類のビューアーが別ホストの `/admin/media/` リンクを表示することを確認します。省略時は配信APIと同じホストの `/media/` を使います。
 
-`--browser` を省略すると実APIとMCP応答まで確認します。Miniflareはloopbackにだけ接続を受け付け、一意なOS一時ディレクトリにD1・KV・R2を作ります。既存の配信側 `.local` データは使いません。合成PNG/WAV/MP4/GLB/SPZを登録し、初回の5転送、再取得・チャンク・完了ページングで追加転送0件、未認証拒否、ブラウザの画像・音声・動画・3D表示を確認します。結果JSONと画像の保存先を出力し、プロセス終了時にサーバーとブラウザを閉じます。生成は行いません。
+`--browser` を省略すると実APIとMCP応答まで確認します。Miniflareはloopbackにだけ接続を受け付け、一意なOS一時ディレクトリにD1・KV・R2を作ります。既存の配信側 `.local` データは使いません。
+
+合成した PNG・WAV・MP4・GLB・SPZ を各1回登録・転送し、初回取得、`list_outputs`、再取得で同じ `media_id` が返ることを確認します。分割取得と完了ページの取得まで含め、原本の本体 GET（`original_body_gets`）、登録（`registrations`）、アップロード（`uploads`）はそれぞれ初回の5件だけです。未認証アクセスの拒否も確認します。`--browser` を付けると画像・音声・動画・3Dの表示も確認します。結果JSONと画像の保存先を出力し、プロセス終了時にサーバーとブラウザを閉じます。生成は行いません。
 
 本番アダプタのHTTPS検証は緩めず、このスクリプトに注入した通信処理だけが例示originをloopback HTTPへ変換します。生成するサービス間トークンはメモリ内だけで扱います。実際のMCPクライアントのCSP・権限・本番Access連携は、デプロイ後に別途確認します。
