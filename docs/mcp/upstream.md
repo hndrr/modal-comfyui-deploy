@@ -1,6 +1,6 @@
 # 上流と split のツール対応表
 
-artokun/comfyui-mcp 1.0.1 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
+artokun/comfyui-mcp 1.3.0 の全ツール（41件）とそのアクションを示します。実際に接続先で使えるツール・引数・実行先は[リモート MCP のツール一覧](tools.md)、操作の流れは[利用ガイド](usage.md)を参照してください。
 
 「上流を使用」は split の CPU で元の npm パッケージを呼びます。「split で代替」は右欄に記載した範囲の機能を提供します。「未提供」はこの HTTPS 接続では呼べません。クライアントは HTTPS 接続に統一しています。CPU 内で呼ぶ上流パッケージは残します。
 
@@ -27,12 +27,12 @@ artokun/comfyui-mcp 1.0.1 の全ツール（41件）とそのアクションを�
 | `enqueue_workflow` | `run_url`、`template_schema`、`run_template` | 未提供 | 外部 URL や上流テンプレートの直接実行経路は未接続。保存グラフは投入できる。 |
 | `generate_image` | `image`、`audio`、`video`、`3d`、`controlnet`、`ip_adapter`、`regenerate`、`upscale`、`remove_background` | split で代替 | 該当ノード・モデルを持つグラフを明示的に enqueue_workflow。上流のワンクリック自動構築や有料プロバイダーの選択は含まない。 |
 | `get_defaults` | `get`、`set`、`get_ui`、`set_ui` | 未提供 | 上流のローカル設定／UI の個人設定はクライアント間で暗黙共有しない。 |
-| `get_history` | `list`、`diagnose` | split で代替 | 参照用 CPU が保存済み台帳・GPU 完了記録から出力・エラー・時間を返す。ライブ状態ではない。 |
+| `get_history` | `list`、`diagnose` | split で代替 | 配信用 CPU で保存済みの履歴を参照。SPLIT_MEDIA_ORIGIN が未設定の場合は上流を使い、list は最大1件。ids_only と offset は公開しない。 |
 | `get_history` | `stats`、`suggest` | 未提供 | 上流の一時的なプロセス内の生成履歴 DB は split の永続ジョブ台帳とは異なる。 |
 | `get_image` | `get` | split で代替 | 配信用 CPU が共有 output の画像と認証付きリンクを返す。8 MiBまでは画像ビューアにも表示。ComfyUI は起動しない。 |
 | `get_image` | `list_outputs`、`list_assets`、`asset_metadata` | split で代替 | list_outputs は prompt_id 単位、list_inputs は入力置き場、inspect_media は寸法・音声など。上流の asset ID は使わない。 |
 | `get_image` | `list_trash`、`trash_outputs`、`restore_outputs` | 未提供 | 上流パネルの Media Manager が必要。Split の get_image は画像の取得専用。 |
-| `get_image` | `view`、`convert`、`analyze_color` | 未提供 | 任意パスの閲覧・形式変換・色解析は公開していない。取得は get_image。 |
+| `get_image` | `view`、`convert`、`analyze_color` | 未提供 | 上流の asset_ids による一括表示、任意パスの閲覧、形式変換、色解析は未提供。画像は get_image でファイル名を指定して取得。 |
 | `get_system_stats` | `stats`、`health` | split で代替 | get_split_status は実際の GPU 台数と処理状態を返す。ハードウェア全項目を返すものではない。 |
 | `get_system_stats` | `logs` | 未提供 | CPU/GPU の運用ログは Modal 側。ジョブの失敗は get_history(diagnose)。 |
 | `get_workflow` | `list`、`get`、`analyze`、`query`、`slice`、`strip` | 上流を使用 | 保存ライブラリ内の相対名に限定。一覧・元 JSON・保存済み API グラフの取得は参照用 CPU で代替。UI→API 変換と解析には上流と現在のノード定義を使う。 |
