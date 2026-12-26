@@ -170,10 +170,13 @@ class ArtifactScanTests(unittest.TestCase):
             dest = Path(directory) / "custom_nodes" / "pack"
             dest.mkdir(parents=True)
             (dest / "__init__.py").write_text("VALUE = 1")
-            def pull(staged):
-                (Path(staged) / "__init__.py").write_text("VALUE = 2")
-            with patch.object(manager_scan, "require_clean_node", side_effect=ValueError("review node")):
-                with self.assertRaisesRegex(ValueError, "review node"):
-                    with manager_scan.checked_checkout(dest) as staged:
-                        pull(staged)
+            failure = SimpleNamespace(
+                returncode=1,
+                stderr=b"Traceback (most recent call last):\nModuleNotFoundError: No module named 'guarddog'\n",
+            )
+            with patch("subprocess.run", return_value=failure), self.assertRaises(ValueError) as error:
+                with manager_scan.checked_checkout(dest) as staged:
+                    (Path(staged) / "__init__.py").write_text("VALUE = 2")
+            self.assertEqual(str(error.exception).splitlines()[0],
+                             "Node scan failed: ModuleNotFoundError: No module named 'guarddog'")
             self.assertEqual((dest / "__init__.py").read_text(), "VALUE = 1")
