@@ -17,7 +17,8 @@ class ReleaseTests(unittest.TestCase):
             release.os.environ.pop(key, None)
 
     def test_tela_uses_selected_release_tag_and_linux_digest(self):
-        for requested, tag, endpoint in [("", "v0.6.1", "latest"), ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
+        for requested, tag, endpoint in [("", "v0.6.2", "latest"), ("v0.6.1", "v0.6.1", "tags/v0.6.1"),
+                                         ("v0.5.20", "v0.5.20", "tags/v0.5.20")]:
             digest = release.TELA_VERIFIED_SHA256.get(tag, "c" * 64)
             assets = [{"name": "other.zip", "digest": "sha256:" + "d" * 64},
                       {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}]
@@ -28,6 +29,16 @@ class ReleaseTests(unittest.TestCase):
                     f"https://github.com/sfumato-ai/tela/releases/download/{tag}/{release.TELA_TARBALL}", digest, tag))
                 api.assert_called_once_with("releases/" + endpoint, repo="sfumato-ai/tela")
 
+    def test_tela_skips_broken_ref2va_release_and_checks_the_replacement(self):
+        latest = {"tag_name": "v0.6.1", "draft": False, "prerelease": False}
+        digest = release.TELA_VERIFIED_SHA256["v0.6.0"]
+        asset = {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}
+        fallback = dict(latest, tag_name="v0.6.0", assets=[asset])
+        with patch.object(release, "github_json", side_effect=[latest, fallback]) as api:
+            self.assertEqual(release.tela_release()[1:], (digest, "v0.6.0"))
+            self.assertEqual(api.call_args_list, [call("releases/latest", repo=release.TELA_REPO),
+                                                  call("releases/tags/v0.6.0", repo=release.TELA_REPO)])
+
     def test_tela_requires_a_stable_release_with_verifiable_linux_asset(self):
         asset = {"name": release.TELA_TARBALL, "digest": "sha256:" + "a" * 64}
         data = {"tag_name": "v0.5.20", "draft": False, "prerelease": False, "assets": [asset]}
@@ -37,7 +48,7 @@ class ReleaseTests(unittest.TestCase):
                  self.assertRaises(ValueError):
                 release.tela_release()
 
-        with patch.object(release, "github_json", return_value=dict(data, tag_name="v0.6.1")), \
+        with patch.object(release, "github_json", return_value=dict(data, tag_name="v0.6.0")), \
              self.assertRaisesRegex(ValueError, "differs from the verified SHA-256"):
             release.tela_release()
 

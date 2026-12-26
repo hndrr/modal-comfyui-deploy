@@ -76,9 +76,11 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配布物の SHA-256 を照合して H3 と RelayVSR X2/X4 のワーカーを構築します。両方に同じ版を使います。使用したタグはデプロイログの `Split Tela release` に表示されます。RelayVSR X4 と C API のため、過去の安定版に戻す場合も v0.5.20 以降を選んでください。特定の版で再デプロイするには `SPLIT_TELA_VERSION=<リリースタグ> ./scripts/modal.sh deploy splitapp.py` を実行します。
 
+最新安定版が v0.6.1 の場合に限り、v0.6.0 を選びます。v0.6.1 では画像を参照する Ref2VA が `cannot upgrade shared ledger gate` で失敗するためです。`SPLIT_TELA_VERSION` で明示したタグはそのまま使います。
+
 配布元の SHA-256 に加え、検証済みの版は [`TELA_VERIFIED_SHA256`](../../comfy_split/release.py) とも照合します。未登録の安定版は配布元の値で照合します。
 
-Tela v0.5.22 をまたぐ更新や、Spectral Tracing または `speed` に未対応の版への切り戻しでは、新規ジョブの投入を止め、待機中・実行中の H3 ジョブがなくなってから切り替えてください。キューを引き継ぐと、受付時と異なる重みで `int4` が実行されたり、`spectral` の指定が無視されたり、生成が失敗したりする場合があります。`speed` は v0.5.24 以降で使えます。
+Tela v0.5.22 をまたぐ更新や、Spectral Tracing、`speed`、`prefix_noise_aug` のいずれかに未対応の版への切り戻しでは、新規ジョブの投入を止め、待機中・実行中の H3 ジョブがなくなってから切り替えてください。キューを引き継ぐと、受付時と異なる重みで `int4` が実行されたり、`spectral` の指定が無視されたり、生成が失敗したりする場合があります。`speed` は v0.5.24 以降、`prefix_noise_aug` は v0.6.0 以降で使えます。
 
 H3 専用 GPU ワーカーは `splitapp.py` に含まれます。Split 本体のデプロイ後、保存済みメディアの配信用 CPU を使う環境では `./scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。画像ビューアの移行で Worker を先に更新した場合を除き、ここで `worker/` の `npm run deploy` を実行します。最後に MCP クライアントのツール一覧を更新し、`generate_h3` を確認してください。[短い動画の生成と再生](../mcp/usage.md#minimax-h3-で短い動画を生成する)
 
