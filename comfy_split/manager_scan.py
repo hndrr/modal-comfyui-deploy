@@ -13,7 +13,7 @@ from comfy_split.artifact_scan import require_clean
 from comfy_split.node_scan import require_clean_node
 from comfy_split.storage import MOUNTS
 
-REVIEWED_MANAGERS = ("4.2.2", "4.3", "4.4", "4.4.1", "4.4.2", "4.4.3", "4.5", "4.6")
+REVIEWED_MANAGERS = ("4.2.2", "4.3", "4.4", "4.4.1", "4.4.2", "4.4.3", "4.5", "4.6", "4.7")
 
 
 def checked_extract(extract, *, native_cleanup=False):
@@ -198,10 +198,12 @@ def patch_manager(root, *, startup=False, allow_unreviewed=False):
     edit("common/manager_util.py", changes)
     # Keep the original Git calls (including their options), version resolution,
     # activation and dependency handling. Only the mutable checkout is staged.
+    # Manager 4.7 keeps the progress object to report clone failures.
+    progress = "clone_progress" if "progress=clone_progress)" in (package / "glob/manager_core.py").read_text() else "GitProgress()"
     edit("glob/manager_core.py", [
         ("class UnifiedManager", "from comfy_split import manager_scan as scan\n\nclass UnifiedManager"),
-        ("                repo = clone_repo(clone_url, repo_path, progress=GitProgress())\n                repo.clear_cache()\n                repo.close()",
-         "                with scan.checked_checkout(repo_path) as staged:\n                    repo = clone_repo(clone_url, staged, progress=GitProgress())\n                    repo.clear_cache()\n                    repo.close()"),
+        (f"                repo = clone_repo(clone_url, repo_path, progress={progress})\n                repo.clear_cache()\n                repo.close()",
+         f"                with scan.checked_checkout(repo_path) as staged:\n                    repo = clone_repo(clone_url, staged, progress={progress})\n                    repo.clear_cache()\n                    repo.close()"),
         ("            if commit_hash != remote_commit_hash:\n                git_pull(repo_path)",
          "            if commit_hash != remote_commit_hash:\n                with scan.checked_checkout(repo_path) as staged:\n                    git_pull(staged)"),
         ('                if not switch_to_default_branch(repo):\n                    return result.fail(f"Failed to switch to default branch: {repo_path}")',
