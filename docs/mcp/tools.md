@@ -101,6 +101,7 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
 
 Tela v0.5.21 以降では、`generate_h3` で [動画の延長（`extend`）](usage.md#h3-で動画を延長する)、[元の映像への音声生成（`dub`）](usage.md#h3-で元の映像に音声を付ける)、[画像と動画の生成調整（`guidance` と `slg`）](usage.md#h3-の-guidance-と-slg-を調整する)ができます。
+Tela v0.6.0 以降では、動画の延長や複数区間の生成で固定した映像に加えるノイズの強さを `prefix_noise_aug`（0〜0.5、既定は 0）で指定できます。
 
 `generate_h3` の [テキストの量子化](usage.md#h3-のテキストの量子化を選ぶ)では、Tela v0.5.22 以降の `int4` は `w4a8` と同じです。従来の動作には v0.5.21 以前では `int4`、v0.5.22 以降では `w4a16` を指定します。`w4a16` と動画の復号の `fp16` はどちらも v0.5.22 以降が必要です。v0.5.23 以降では [Spectral Tracing](usage.md#spectral-tracing-で生成中の解像度を変える) を `spectral` で指定できます。
 

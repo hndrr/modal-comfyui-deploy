@@ -331,7 +331,7 @@ def normalize_request(raw) -> tuple[dict, str, str]:
         "quant", "sampler", "steps", "knots", "cfg", "shift",
         "spark", "ref_cache", "step_cache", "step_cache_thresh",
         "dwd_adapter", "window_frames", "window_overlap", "window_blend", "window_rope",
-        "extend", "dub", "guidance", "slg", "spectral",
+        "extend", "prefix_noise_aug", "dub", "guidance", "slg", "spectral",
         "cuda_graph", "gpu", "gpu_limit",
         *feature_keys,
     }
@@ -790,11 +790,11 @@ def normalize_request(raw) -> tuple[dict, str, str]:
                 or "extend" in raw or crf is not None):
             raise ValueError("dub copies the source video and cannot use Remake, canvas, DWD, upscaling, ControlNet, extend or crf")
         advanced["dub"] = validate_relpath(raw["dub"], "dub", exts=CLIP_EXTS)
+    locked = set()
     if "extend" in raw:
         clips = raw["extend"]
         if mode == "image" or is_remake or not isinstance(clips, list) or not 1 <= len(clips) <= 16:
             raise ValueError("extend requires 1..16 video clips outside Viggle Remake")
-        locked = set()
         advanced["extend"] = []
         for clip in clips:
             if not isinstance(clip, dict) or set(clip) - {"filename", "frames", "at", "audio", "soft"}:
@@ -825,6 +825,20 @@ def normalize_request(raw) -> tuple[dict, str, str]:
             advanced["extend"].append({"filename": name, "frames": length, "at": at, "audio": sound, "soft": soft})
         if len(locked) == frames:
             raise ValueError("Locked extend clips must leave frames to generate")
+
+    noise = raw.get("prefix_noise_aug", 0)
+    if type(noise) not in (int, float) or not 0 <= noise <= 0.5:
+        raise ValueError("prefix_noise_aug must be a number in [0, 0.5]")
+    if noise:
+        if TELA_VERSION < (0, 6, 0):
+            raise ValueError("prefix_noise_aug requires Tela v0.6.0 or later")
+        if canvas or "dub" in advanced or "resume_from" in advanced:
+            raise ValueError("prefix_noise_aug cannot use dub, canvas, mask, facefix or resume")
+        blend = (window_blend or "auto").split(":")[0]
+        pinned = multi_window and (blend in ("pin", "warmup") or (blend == "auto" and not has_vae_guide))
+        if not locked and not pinned:
+            raise ValueError("prefix_noise_aug needs locked extend clips or pinned windows (pin or warmup)")
+        advanced["prefix_noise_aug"] = noise
 
     if "guidance" in raw:
         g = raw["guidance"]
@@ -1260,6 +1274,8 @@ def build_render_payload(
     for clip in spec.get("extend", ()):
         value = f"extend={input_root / clip['filename']}:{clip['frames']}:at={clip['at']}"
         options.append(value + ("" if clip["audio"] else ":no-audio") + (":soft" if clip["soft"] else ""))
+    if "prefix_noise_aug" in spec:
+        options.append(f"prefix-noise-aug={spec['prefix_noise_aug']}")
     if g := spec.get("guidance"):
         method = g.get("mode", "linear")
         if method == "apg":

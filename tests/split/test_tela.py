@@ -94,6 +94,24 @@ class TelaValidationTests(unittest.TestCase):
         self.assertNotIn("guidance", plain)
         self.assertEqual(tela.allowed_gpus(plain), tela.TELA_GPUS)
 
+    @patch.object(tela, "TELA_VERSION", (0, 6, 0))
+    def test_prefix_noise_applies_only_to_pinned_video_frames(self):
+        raw = {"mode": "fl2va", "prompt": "rain", "frames": 73, "prefix_noise_aug": 0.05}
+        clip = {"filename": "guide.mp4", "frames": 39}
+        spec, _, _ = tela.normalize_request({**raw, "extend": [clip]})
+        self.assertEqual(tela.normalize_request(spec)[0], spec)
+        self.assertEqual(tela.build_render_payload(spec, Path("out.mp4"))["options"][-1], "prefix-noise-aug=0.05")
+        window = {**raw, "window_frames": 39, "window_blend": "warmup:2:5"}
+        self.assertEqual(tela.normalize_request(window)[0]["prefix_noise_aug"], 0.05)
+        self.assertNotIn("prefix_noise_aug", tela.normalize_request({**raw, "prefix_noise_aug": 0})[0])
+        for change in ({"window_frames": 73}, {"window_blend": "average"}, {"dub": "guide.mp4"},
+                       {"canvas": "guide.mp4"}, {"prefix_noise_aug": True}, {"prefix_noise_aug": 0.51},
+                       {"window_frames": 73, "extend": [{**clip, "soft": True}]}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "prefix_noise_aug"):
+                tela.normalize_request({**window, **change})
+        with patch.object(tela, "TELA_VERSION", (0, 5, 26)), self.assertRaisesRegex(ValueError, "v0.6.0"):
+            tela.normalize_request(window)
+
     @patch.object(tela, "TELA_VERSION", (0, 5, 21))
     def test_h3_v521_rejects_incompatible_settings(self):
         base = {"mode": "fl2va", "prompt": "walk", "frames": 73}

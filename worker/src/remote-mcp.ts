@@ -381,6 +381,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       extend:z.array(z.object({filename:relative,frames:z.number().int().min(1).max(719),
         at:z.number().int().min(-719).max(718).optional(),audio:z.boolean().optional(),soft:z.boolean().optional()
       }).strict()).min(1).max(H3_MAX_REFS).optional().describe("Tela v0.5.21+. Continue input videos within the total output frames. at defaults to 0, negatives count from end. Locked: frames=5+17k, at=17k. With audio (default): frames=39+51k, at=51k. soft allows arbitrary offsets. No overlapping locks or full coverage."),
+      prefix_noise_aug:z.number().min(0).max(0.5).optional().describe("Tela v0.6.0+. Noise on pinned video frames in locked extend clips or multi-window pin/warmup. Default 0 (off), try 0.05. Incompatible with dub, canvas, mask, facefix or resume."),
       dub:relative.optional().describe("Tela v0.5.21+. Copy all source video and generate new audio. Inspect the input first. Set frames explicitly to 5+17k <= video_frames_24 (max 719). Remaining video may be silent. No extend, canvas, ControlNet or upscaling."),
       guidance:z.object({mode:z.enum(["linear","zero-star","apg"]).optional(),zero_init:z.boolean().optional(),
         eta:z.number().optional(),norm_threshold:z.number().nonnegative().optional(),momentum:z.number().optional(),
