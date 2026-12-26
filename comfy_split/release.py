@@ -17,6 +17,8 @@ TELA_VERIFIED_SHA256 = {
     "v0.5.23": "0f7e0c457a3b0cc5cba17e01085990e8bca810f8dfb28a7c32c1dc8df304c917",
     "v0.5.24": "ad4cf416ee8052405a18fe870737ced2d84da8bf46535bbe07962b94e6ec30a4",
     "v0.5.25": "5a637c0274550dbd05b4815f882a1ee868700a0629ec0570342f71ca720c411b",
+    "v0.6.0": "bdf62398474f58caf9c30caf277527145fef3dfffe404d920e2fd5c83564a5f4",
+    "v0.6.1": "265fb60569fff1948731a032e005fd6744498f740cf517f0d237d2cab4b0be03",
 }
 
 
@@ -57,10 +59,15 @@ def comfy_revision(*, local):
 
 
 def tela_release():
-    """Resolve a stable release and its Linux asset digest in one GitHub response."""
+    """Resolve a stable release and its Linux asset digest."""
     requested = os.environ.get("SPLIT_TELA_VERSION", "").strip()
     ref = f"tags/{quote(requested, safe='')}" if requested else "latest"
     release = github_json(f"releases/{ref}", repo=TELA_REPO)
+    if not requested and release["tag_name"] == "v0.6.1":
+        # Ref2VA with an image fails with "cannot upgrade shared ledger gate".
+        print("Skipping Tela v0.6.1 due to a Ref2VA regression", flush=True)
+        ref = "tags/v0.6.0"
+        release = github_json(f"releases/{ref}", repo=TELA_REPO)
     tag = release["tag_name"]
     if release["draft"] or release["prerelease"] or not tag:
         raise ValueError(f"Expected a published stable Tela release for {ref}")

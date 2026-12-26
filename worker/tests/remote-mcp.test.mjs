@@ -504,7 +504,7 @@ test('generate_h3 forwards validated payload with idempotency key to /_remote_mc
   for (const settings of [
     {spectral:"fixed:0.65@0,1@2",quant:{text:"w4a16",vae_video_dec:"fp16"}},
     {spectral:"speed:0.65@0,1@2",refs:["boat.png"]},
-    {extend:[{filename:"intro.mp4",frames:39},{filename:"end.mp4",frames:5,at:-5,audio:false,soft:true}]},
+    {extend:[{filename:"intro.mp4",frames:39},{filename:"end.mp4",frames:5,at:-5,audio:false,soft:true}],prefix_noise_aug:0.05},
     {dub:"intro.mp4",frames:39},
     {cfg:4.5,guidance:{mode:"zero-star",zero_init:true,tcfg:true,norm:1},slg:{blocks:[7,8],scale:2,start:.1,end:.5,rescale:.3}},
     {controlnet,dials:[{name:"angle.safetensors",strength:-0.7,hold:true}],spark_reblock_reuse:false},
