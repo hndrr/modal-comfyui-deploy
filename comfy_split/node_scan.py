@@ -29,7 +29,12 @@ def require_clean_node(path):
             ["/opt/split-node-scan/bin/python", "-I", __file__, str(root)],
             cwd=temp, env={"HOME": temp, "PATH": "/usr/bin:/bin"}, capture_output=True, timeout=300)
     if result.returncode:
-        raise ValueError("Node scan failed: " + result.stderr.decode(errors="replace")[-350:])
+        # Manager 4.7 shows only the first line of a clone failure.
+        trace, _, cause = result.stderr.decode(errors="replace").strip().rpartition("\n")
+        detail = cause.strip() or f"exit code {result.returncode}"
+        if trace:
+            detail += "\n" + trace[-350:]
+        raise ValueError("Node scan failed: " + detail[:350])
     reports = json.loads(result.stdout)
     if len(reports) != 2:
         raise ValueError("Node scan incomplete")
