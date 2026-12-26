@@ -97,7 +97,7 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | `get_job_progress` | `prompt_id` | 状態と実行段階、現在のノード、ステップ、CPU/GPUと選択理由、エラー、各種時間 | ComfyUI CPU。GPUを新規起動しない |
 | `get_modal_job_diagnostics` | `prompt_id`、任意で `source`・`limit` | 現在のワーカー呼び出しのModal側の状態と直近ログ。`source` は `system`・`stderr`・`stdout`、件数は既定30、最大100 | ComfyUI CPUから対象の呼び出しを照会 |
 | `get_modal_billing` | なし | Modalワークスペース全体の当月利用額、適用済みクレジット、調整内訳、調整後の請求額、設定した月額枠の推定残額（USD） | ComfyUI CPUから課金APIを照会 |
-| `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。ライブ進捗ではない |
+| `get_history` | `action: list / diagnose`、任意で `prompt_id`・`limit` | 保存済みの状態・出力・エラー・実行時間。`live: false`。IDなしの `diagnose` は直近の対象件数内の失敗を優先 | 配信用 CPU。`SPLIT_MEDIA_ORIGIN` 未設定時は ComfyUI の履歴を上流ツールで照会 |
 | `cancel_job` | `prompt_id` | その1件だけを取消。待機中は `cancelled`、実行中は `cancel_requested`。不明なIDはエラー | ComfyUI CPU。実行中の対象に停止を要求。完了済みの出力は維持 |
 
 Tela v0.5.21 以降では、`generate_h3` で [動画の延長（`extend`）](usage.md#h3-で動画を延長する)、[元の映像への音声生成（`dub`）](usage.md#h3-で元の映像に音声を付ける)、[画像と動画の生成調整（`guidance` と `slg`）](usage.md#h3-の-guidance-と-slg-を調整する)ができます。
@@ -203,7 +203,9 @@ ComfyUIのLoRA選択肢を確認する例：
 | `candidate` | ノード変更の検証用環境 | 返された正確な版を指定。古い版なら状態を再取得 |
 | `version` | 退避前に確認したモデルのSHA-256 | `inspect_model` の値をそのまま `remove_model` に渡す |
 
-一覧で `next_offset` が返った場合、その値を次の `offset` に指定します。`null` なら末尾です。`get_workflow(list)` は保存名の一覧、`get_history` は `limit` による直近件数の指定で、`offset` は受け付けません。
+一覧で `next_offset` が返った場合、その値を次の `offset` に指定します。`null` なら末尾です。`get_workflow(list)` は保存名の一覧、`get_history` は直近の履歴を返し、どちらも `offset` は受け付けません。
+
+`get_history` で `prompt_id` を省略すると、配信用 CPU は直近の対象件数を `limit`（1〜100、既定25）で絞ります。`SPLIT_MEDIA_ORIGIN` が未設定の場合は `limit` を省略してください。上流の `list` は最新の1件だけを返し、`diagnose` の検索範囲も `limit` では変わりません。
 
 ## プレイヤー・ビューアー専用の内部ツール（3件）
 

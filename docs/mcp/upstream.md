@@ -27,7 +27,7 @@ artokun/comfyui-mcp 1.3.0 の全ツール（41件）とそのアクションを�
 | `enqueue_workflow` | `run_url`、`template_schema`、`run_template` | 未提供 | 外部 URL や上流テンプレートの直接実行経路は未接続。保存グラフは投入できる。 |
 | `generate_image` | `image`、`audio`、`video`、`3d`、`controlnet`、`ip_adapter`、`regenerate`、`upscale`、`remove_background` | split で代替 | 該当ノード・モデルを持つグラフを明示的に enqueue_workflow。上流のワンクリック自動構築や有料プロバイダーの選択は含まない。 |
 | `get_defaults` | `get`、`set`、`get_ui`、`set_ui` | 未提供 | 上流のローカル設定／UI の個人設定はクライアント間で暗黙共有しない。 |
-| `get_history` | `list`、`diagnose` | split で代替 | 保存済みのジョブ台帳と GPU 完了記録から出力・エラー・実行時間を返す。直近の件数は limit で指定。上流の ids_only と offset は使えない。 |
+| `get_history` | `list`、`diagnose` | split で代替 | 配信用 CPU で保存済みの履歴を参照。SPLIT_MEDIA_ORIGIN が未設定の場合は上流を使い、list は最大1件。ids_only と offset は公開しない。 |
 | `get_history` | `stats`、`suggest` | 未提供 | 上流の一時的なプロセス内の生成履歴 DB は split の永続ジョブ台帳とは異なる。 |
 | `get_image` | `get` | split で代替 | 配信用 CPU が共有 output の画像と認証付きリンクを返す。8 MiBまでは画像ビューアにも表示。ComfyUI は起動しない。 |
 | `get_image` | `list_outputs`、`list_assets`、`asset_metadata` | split で代替 | list_outputs は prompt_id 単位、list_inputs は入力置き場、inspect_media は寸法・音声など。上流の asset ID は使わない。 |

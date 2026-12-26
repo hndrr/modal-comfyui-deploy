@@ -49,7 +49,7 @@
     {"actions":["get","set","get_ui","set_ui"],"mode":"deferred","note":"上流のローカル設定／UI の個人設定はクライアント間で暗黙共有しない。"}
   ],
   "get_history": [
-    {"actions":["list","diagnose"],"mode":"split","note":"保存済みのジョブ台帳と GPU 完了記録から出力・エラー・実行時間を返す。直近の件数は limit で指定。上流の ids_only と offset は使えない。"},
+    {"actions":["list","diagnose"],"mode":"split","note":"配信用 CPU で保存済みの履歴を参照。SPLIT_MEDIA_ORIGIN が未設定の場合は上流を使い、list は最大1件。ids_only と offset は公開しない。"},
     {"actions":["stats","suggest"],"mode":"deferred","note":"上流の一時的なプロセス内の生成履歴 DB は split の永続ジョブ台帳とは異なる。"}
   ],
   "get_image": [
