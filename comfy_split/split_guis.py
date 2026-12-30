@@ -48,7 +48,10 @@ def models():
 
     blocks = build_interface(show_standalone_options=False)
     blocks.queue()
-    return mount_gradio_app(FastAPI(), blocks, path="/", root_path=public_origin(public_url) + "/models/_ui")
+    return mount_gradio_app(
+        FastAPI(), blocks, path="/", root_path=public_origin(public_url) + "/models/_ui",
+        footer_links=["api", "gradio", "settings"],
+    )
 
 
 thumbnail_mount = "/asset-thumbnails"
