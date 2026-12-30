@@ -8,7 +8,7 @@ import {readAtMost} from "./bounded-response.ts";
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
 const jobTools = new Map([["h3","generate_h3"], ["music","generate_music"], ["stems","separate_stems"],
-  ["speech","synthesize_speech"], ["voice-conversion","convert_voice"],
+  ["transcription","transcribe_speech"], ["speech","synthesize_speech"], ["voice-conversion","convert_voice"],
   ["sdcpp","generate_sdcpp"], ["upscale","upscale_video"]]);
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
 const REQUEST_ID = /^[a-zA-Z0-9_-]{1,96}$/;
@@ -233,7 +233,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (parts.length === 2 && method === "GET") {
         const progress = await run("get_job_progress", {prompt_id});
         const value = data(progress) as Record<string,unknown>;
-        if (progress.isError || value?.status !== "completed") return reply(progress);
+        if (progress.isError || value?.status !== "completed" || value.transcript || value.transcript_expired) return reply(progress);
         const page = await run("list_outputs", {prompt_id, limit:32});
         const items = page.isError ? undefined : (data(page) as {items?:{index:number}[]})?.items;
         // A failed listing is not an empty one: report it so the client can retry.

@@ -232,7 +232,11 @@ class UpstreamReleaseTests(unittest.TestCase):
         ])
 
     def test_follow_up_uses_open_issue_and_starts_a_new_one_after_closure(self):
-        source = watcher.AUDIO
+        for source in watcher.AUDIO_PINS:
+            with self.subTest(source=source):
+                self.check_follow_up(source)
+
+    def check_follow_up(self, source):
         issue = {"number": 12, "state": "open", "comments": 1, "body": watcher.marker(source, "1") + "\r\n"}
         current = {"state": "open"}
         comments = [{"user": {"login": "contributor"}, "body": watcher.marker(source, "2")}]

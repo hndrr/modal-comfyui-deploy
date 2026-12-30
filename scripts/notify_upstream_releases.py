@@ -15,18 +15,20 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from comfy_split import flashvsr, music, relayvsr
+from comfy_split import flashvsr, music, relayvsr, voice
 
 
 UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
 COMFY, TELA, MCP = UPSTREAMS
 AUDIO = "0xShug0/audio.cpp"
-AUDIO_PINS = {AUDIO: music.VERSION}
+SPEECH = "nyosegawa/speech.cpp"
+AUDIO_PINS = {AUDIO: music.VERSION, SPEECH: voice.SPEECH_VERSION}
 MODAL = "pypi/modal"
 GRADIO = "pypi/gradio"
 PYPI_NAMES = {MODAL: "Modal SDK", GRADIO: "Gradio"}
 STABLE_VERSION = r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?"
 SCOPE = {
+    SPEECH: "Linux x64 CPU 配布物と SHA256SUMS、Haas-ja-v1.5 の GGUF 互換性、verbatim の引数、区間・トークンの時刻付き JSON。",
     AUDIO: "CUDA 版のビルド、作曲と音源分離の引数・出力形式・尺、Irodori-TTS v5 の参照音声と指定尺、MioCodec v2 の声質変換。",
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
     TELA: "H3 と RelayVSR X2/X4 が使う共通の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"

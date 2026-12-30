@@ -1,6 +1,6 @@
 """Shared admission and execution helpers for standalone inference workers."""
 import asyncio
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 import json
 import os
 import queue
@@ -88,7 +88,8 @@ def job_workflow_payload(job):
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_sdcpp."}
     if job.get("backend") == "voice" and node.get("class_type") == voice.NODE:
         tool = arguments.pop("task")
-        arguments["device"] = job["gpu"]
+        if "device" in arguments:
+            arguments["device"] = job["gpu"]
         return {"backend": "voice", "tool": tool, "arguments": arguments, "workflow": None,
                 "note": f"Edit the arguments and resubmit with {tool}."}
     if job.get("backend") == "stems" and node.get("class_type") == stems.NODE:
@@ -105,7 +106,7 @@ def job_workflow_payload(job):
     return None
 
 
-async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output, parts=()):
+async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output=None, parts=(), read_stdout=None):
     """Run a CLI with Split cancellation, replay and durable publication."""
     events, commands, volumes = modal_resources(("models", "output", "data")) if backend in ("music", "stems") else modal_resources()
     job_id = spec["id"]
@@ -129,11 +130,12 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
             output = Path(tmp) / filename
             await events.put.aio({"type": "event", "event": {"type": "executing",
                                  "data": {"node": "1", "prompt_id": job_id}}}, partition=job_id)
-            with (Path(tmp) / "render.log").open("w+b") as log:
+            with ((Path(tmp) / "render.log").open("w+b") as log,
+                  (output.open("wb") if read_stdout else nullcontext(log)) as stdout):
                 timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
                 proc = await asyncio.create_subprocess_exec(
                     *command(spec[backend], Path(storage.MOUNTS["models"]), output),
-                    stdout=log, stderr=log, start_new_session=True)
+                    stdout=stdout, stderr=log, start_new_session=True)
                 timeout = asyncio.timeout(timeout_seconds)
                 cancelled = False
                 try:
@@ -159,19 +161,24 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
                     log.seek(max(0, log.tell() - 1500))
                     raise RuntimeError(log.read().decode(errors="replace"))
                 else:
-                    kind, mime, metadata = await asyncio.to_thread(inspect_output, output, spec[backend])
-                    tag = storage.output_tag(job_id)
-                    entries = []
-                    for part in parts or (None,):
-                        source = output / (part + ".wav") if part else output
-                        target = storage.published_path(tag, Path(source.name))
-                        destination = storage.OUTPUT / target
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        await asyncio.to_thread(shutil.copyfile, source, destination)
-                        entries.append({"type": "output", "format": mime, "filename": target.name,
-                                        "subfolder": target.parent.as_posix(), **({"part": part} if part else {})})
-                    await volumes["output"].commit.aio()
-                    result = {"status": "completed", "history": {**metadata, "outputs": {"1": {kind: entries}},
+                    metadata, outputs = {}, {}
+                    if read_stdout:
+                        metadata["transcript"] = await asyncio.to_thread(read_stdout, output)
+                    else:
+                        kind, mime, metadata = await asyncio.to_thread(inspect_output, output, spec[backend])
+                        tag = storage.output_tag(job_id)
+                        entries = []
+                        for part in parts or (None,):
+                            source = output / (part + ".wav") if part else output
+                            target = storage.published_path(tag, Path(source.name))
+                            destination = storage.OUTPUT / target
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            await asyncio.to_thread(shutil.copyfile, source, destination)
+                            entries.append({"type": "output", "format": mime, "filename": target.name,
+                                            "subfolder": target.parent.as_posix(), **({"part": part} if part else {})})
+                        await volumes["output"].commit.aio()
+                        outputs["1"] = {kind: entries}
+                    result = {"status": "completed", "history": {**metadata, "outputs": outputs,
                               "status": {"status_str": "success", "completed": True, "messages": []}}}
     except Exception as error:
         result = {"status": "failed", "error": str(error)[-1500:] or type(error).__name__}

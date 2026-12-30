@@ -312,11 +312,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             with wave.open(str(root / name), "wb") as wav:
                 wav.setparams((1, 2, 8000, 0, "NONE", ""))
                 wav.writeframes(bytes(frames * 2))
-        voice.check_inputs(dict(convert, filename="min.wav", voice_ref="max.wav"))
+        voice.check_inputs(dict(convert, task="convert_voice", filename="min.wav", voice_ref="max.wav"))
+        with wave.open(str(root / "utterance.wav"), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(20 * 8000 * 2))
+        voice.check_inputs({"task": "transcribe_speech", "filename": "utterance.wav"})
         broken = bytearray((root / "ref.wav").read_bytes())
         broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
         (root / "broken.wav").write_bytes(broken)
         for route, body, reason in [
+            ("transcription", {"filename": "long.wav"}, "20 seconds"),
+            ("transcription", {"filename": "max.wav"}, "20 seconds"),
             ("speech", dict(synth, duration=True), "duration"),
             ("speech", dict(synth, duration=61), "duration"),
             ("speech", dict(synth, text="あ" * 3000, duration=60), "1000"),
@@ -339,7 +345,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.control.journal.data["jobs"])
         worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-voice")))
         self.control.music_workers["L4"] = worker
-        for route, body in [("speech", synth), ("voice_conversion", convert)]:
+        cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
+        self.control.voice_cpu_worker = cpu
+        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"})]:
             path = "/_remote_mcp/" + route
             headers = {**common, "Idempotency-Key": "remote-mcp:" + route}
             self.assertEqual((await self.client.post(path, json=body)).status, 403)
@@ -348,6 +356,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
+            if route == "transcription":
+                spec = cpu.spawn.aio.await_args.args[0]
+                self.assertNotIn("allocation", spec)
+                self.assertEqual(job["gpu"], "CPU")
+                self.assertEqual(dedicated.job_workflow_payload(job)["arguments"], body)
+                continue
             spec = worker.spawn.aio.await_args.args[0]
             self.assertEqual(spec["backend"], "voice")
             cmd = voice.command(spec["voice"], root, root / "out.wav")

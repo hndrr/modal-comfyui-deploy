@@ -11,7 +11,7 @@ import uuid
 
 import modal
 
-from comfy_split import flashvsr, gpu, music, node_packs, relayvsr, sdcpp, tela
+from comfy_split import flashvsr, gpu, music, node_packs, relayvsr, sdcpp, tela, voice
 from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
@@ -358,6 +358,8 @@ upscale_env = {"SPLIT_APP": APP_NAME, "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
 music_options = {**tela_worker_options, "image": music.image().env(upscale_env), "cpu": 4, "memory": 16384}
 music_worker_l4 = app.function(gpu="L4", **music_options)(music.music_worker_l4)
 music_worker_l40s = app.function(gpu="L40S", **music_options)(music.music_worker_l40s)
+
+voice_worker_cpu = app.function(**{**music_options, "image": voice.cpu_image().env(upscale_env)})(voice.voice_worker_cpu)
 
 sdcpp_options = {**tela_worker_options, "image": sdcpp.image().env(upscale_env)}
 sdcpp_worker_l40s = app.function(gpu="L40S", **sdcpp_options)(sdcpp.sdcpp_worker_l40s)

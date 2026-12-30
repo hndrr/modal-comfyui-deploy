@@ -12,7 +12,7 @@ import wave
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from comfy_split import dedicated, music, stems, storage, voice
+from comfy_split import dedicated, job_progress, music, stems, storage, voice
 from comfy_split.media_server import output_rows
 from scripts import prepare_music
 from tests.split.support import remote_mock, volume_mocks
@@ -33,6 +33,38 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 path = self.root / "audio.cpp" / name / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
+
+    async def test_cpu_transcription_retains_times_distinguishes_silence_and_failure(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        (self.root / "voice").mkdir()
+        (self.root / "voice" / voice.WEIGHTS["haas"][1]).write_bytes(b"GGUF")
+        (self.root / "clip.wav").touch()
+        args = voice.normalize_request("transcribe_speech", {"filename": "clip.wav"})[0]
+        token = {"text": "はい", "start": 0.16, "end": 0.56}
+        line = {"text": "はい", "segments": [token], "tokens": [token]}
+        silence = {"text": "", "segments": [], "tokens": []}
+
+        async def cli(*cmd, stdout, stderr, **kwargs):
+            self.assertEqual(cmd[cmd.index("--device")+1], "cpu")
+            self.assertEqual(cmd[cmd.index("--transcript-mode")+1], "verbatim")
+            self.assertIn("--timestamps", cmd)
+            stdout.write(json.dumps(dict(data, stop=stop, file="private")).encode())
+            stdout.flush()
+            stderr.write(b"diagnostic")
+            return SimpleNamespace(returncode=code, wait=AsyncMock())
+
+        self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
+        for data, stop, code in [(line, "complete", 0), (silence, "complete", 0), (silence, "complete", 1),
+                                 (line, "model_limit", 0), (dict(line, tokens=[]), "complete", 0)]:
+            spec = {"id": str(uuid4()), "voice": args}
+            result = await voice.voice_worker_cpu(spec)
+            if code or stop != "complete" or (data["text"] and not data["tokens"]):
+                self.assertEqual(result["status"], "failed")
+            else:
+                self.assertEqual(result["status"], "completed", result)
+                self.assertEqual(result["history"]["outputs"], {})
+                self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
+        self.volumes["output"].commit.aio.assert_not_awaited()
 
     def test_speech_preserves_text_for_audio_cpp(self):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))

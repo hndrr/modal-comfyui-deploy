@@ -26,8 +26,23 @@ test("speech MCP checks the byte budget and submits the original text",async()=>
   }
 });
 
+test("MCP progress reports expired transcripts without trying to deliver media",async()=>{
+  const prompt_id="11111111-2222-4333-8444-555555555555";
+  const progress={prompt_id,status:"completed",transcript_expired:true};
+  const paths=[];
+  const send=async path=>{
+    paths.push(path);
+    return Response.json(path==="/split/startup"?{ready:true}:progress);
+  };
+  const result=await callSplit(send,"get_job_progress",{prompt_id},undefined,undefined,undefined,{});
+  assert.deepEqual(result.structuredContent,progress);
+  assert.deepEqual(JSON.parse(result.content[0].text),progress);
+  assert.deepEqual(paths,["/split/startup","/_remote_mcp/progress"]);
+});
+
 test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
   for(const [name,path,args] of [
+    ["transcribe_speech","transcription",{filename:"source.wav"}],
     ["synthesize_speech","speech",{text:"すご～い！①駅に着く。………",duration:2.5,voice_ref:"ref.wav"}],
     ["convert_voice","voice_conversion",{voice_ref:"ref.wav",filename:"source.wav"}],
   ]){

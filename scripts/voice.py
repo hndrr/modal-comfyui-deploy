@@ -18,6 +18,11 @@ options = dict(cpu=4, memory=16384, block_network=True, retries=0, timeout=600, 
 def infer(args):
     voice.check_inputs(args)
     with tempfile.TemporaryDirectory() as folder:
+        if args["task"] == "transcribe_speech":
+            output = Path(folder) / "transcript.json"
+            with output.open("wb") as stdout:
+                subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), stdout=stdout, check=True)
+            return json.dumps(voice.transcript(output), ensure_ascii=False).encode(), None
         output = Path(folder) / "voice.wav"
         subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), check=True)
         return output.read_bytes(), voice.inspect_output(output, args)[2]["duration_seconds"]
@@ -25,6 +30,7 @@ def infer(args):
 
 workers = {gpu: app.function(name="voice_" + gpu.lower(), image=music.image(), gpu=gpu, **options)(infer)
            for gpu in music.GPUS}
+workers["CPU"] = app.function(name="voice_cpu", image=voice.cpu_image(), **options)(infer)
 
 
 @app.local_entrypoint()
@@ -37,4 +43,4 @@ def main(task: str, request: str, out: str):
     data, seconds = workers[device].remote(args)
     with open(out, "xb") as file:
         file.write(data)
-    print(json.dumps({"output": out, "duration_seconds": seconds}))
+    print(json.dumps({"output": out, **({"duration_seconds": seconds} if seconds is not None else {})}))
