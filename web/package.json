@@ -16,7 +16,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.6",
     "busboy": "^1.6.0",
-    "hono": "^4.13.16",
+    "hono": "^4.13.28",
     "react": "^19.0.0",
     "react-aria-components": "^1.8.0",
     "react-dom": "^19.0.0"

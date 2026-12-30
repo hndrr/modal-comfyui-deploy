@@ -421,7 +421,7 @@ app.include(download_app)
 # GUI は隣にある preserve_model.py の関数と定数を読み込む。
 REMOTE_SOURCE_DIR: Final = "/root"
 
-GRADIO_VERSION: Final = "6.16.0"
+GRADIO_VERSION: Final = "6.34.0"
 MODAL_VERSION: Final = "1.7.1"
 
 PRESERVE_WEB_REQUIRES_PROXY_AUTH_ENV = "PRESERVE_WEB_REQUIRES_PROXY_AUTH"

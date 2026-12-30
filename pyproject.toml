@@ -5,9 +5,9 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12,<3.16"
 dependencies = [
-    "gradio>=5.47.2",
+    "gradio==6.34.0",
     "modal==1.7.1",
-    "pillow>=11.0.0",
+    "pillow>=13,<14",
     "python-dotenv>=1.0.1",
 ]
 
@@ -16,7 +16,3 @@ split-test = ["aiohttp>=3.12.15"]
 
 [tool.flake8]
 max-line-length = 100
-
-[tool.uv]
-# gradio caps pillow<13, but Pillow ships its critical security fixes only in 13.x.
-override-dependencies = ["pillow>=13,<14"]
