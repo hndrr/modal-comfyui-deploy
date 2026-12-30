@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import tomllib
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
@@ -22,6 +23,7 @@ COMFY, TELA, MCP = UPSTREAMS
 MODAL = "pypi/modal"
 GRADIO = "pypi/gradio"
 PYPI_NAMES = {MODAL: "Modal SDK", GRADIO: "Gradio"}
+STABLE_VERSION = r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?"
 SCOPE = {
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
     TELA: "H3 と RelayVSR X2/X4 が使う共通の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
@@ -30,7 +32,8 @@ SCOPE = {
           "RelayVSR の C API と2倍・4倍拡大時の画角・時刻・音声を確認します。",
     MCP: "Split のワークフロー編集・ノード照会。上流のツールや引数をリモート MCP で公開できるか。",
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
-    GRADIO: "更新時は `pyproject.toml` と `preserve_model.py` の固定版を揃え、ローカル版と Split でモデル保存、進捗表示、リセットを確認します。"
+    GRADIO: "更新時は `pyproject.toml` と `preserve_model.py` の固定版を揃え、`uv.lock` を更新します。"
+            "ローカル版と Split でモデル保存、進捗表示、リセットを確認します。"
             "JSON 処理に使うライブラリの保守状況も確認します。",
 }
 ENGINES = (
@@ -51,6 +54,7 @@ class Release:
     url: str
     notes: str = ""
     previous: str = ""
+    notes_since: str = ""
 
 
 def gh_json(endpoint):
@@ -99,13 +103,19 @@ def stable_releases(upstream):
     pin = next(d.split("==")[1] for d in deps if d.startswith(f"{package}=="))
     releases = []
     for version, files in web_json(f"https://pypi.org/{upstream}/json")["releases"].items():
-        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?", version) or not any(not f["yanked"] for f in files):
+        if not re.fullmatch(STABLE_VERSION, version) or not any(not f["yanked"] for f in files):
             continue
         if upstream == GRADIO and version_key(version) <= version_key(pin):
             continue
         published = min(f["upload_time_iso_8601"] for f in files)
         releases.append(Release(upstream, version, version, published,
                                 f"https://pypi.org/project/{package}/{version}/", previous=pin))
+    if upstream == GRADIO:
+        # Changelog ranges follow version order, even when PyPI uploads arrive out of order.
+        previous = pin
+        for release in sorted(releases, key=lambda r: version_key(r.tag)):
+            release.notes_since = previous
+            previous = release.tag
     yield from sorted(releases, key=lambda r: r.published)
 
 
@@ -166,6 +176,22 @@ def comfy_versions(tag):
     return versions
 
 
+def gradio_excerpts(r):
+    changelog = upstream_file("gradio-app/gradio", "gradio/CHANGELOG.md", f"gradio@{r.tag}")
+    base = r.notes_since or r.previous
+    unavailable = "この版の変更内容を確認できませんでした。"
+    sections = []
+    for match in re.finditer(rf"^## ({STABLE_VERSION})\n(.*?)(?=^## |\Z)", changelog, re.S | re.M):
+        version, notes = match.groups()
+        if not sections and version != r.tag:
+            continue
+        if base and version_key(version) <= version_key(base):
+            break
+        changes = excerpts(re.sub(r" +Thanks @.*$", "", notes, flags=re.M))
+        sections.append(f"### {version}\n\n{changes or unavailable}")
+    return "\n\n".join(sections) or unavailable
+
+
 def release_body(r):
     base = r.previous
     notes = r.notes
@@ -175,20 +201,22 @@ def release_body(r):
         section = re.search(rf"^### {re.escape(r.tag)}(?= |$)[^\n]*\n(.*?)(?=^#{{1,3}} |\Z)", changelog, re.S | re.M)
         notes = section[1].replace("](/docs/", "](https://modal.com/docs/") if section else ""
         url += " · [Python SDK の変更履歴](https://modal.com/docs/sdk/py/releases)"
-    elif r.source == GRADIO:
-        changelog = upstream_file("gradio-app/gradio", "gradio/CHANGELOG.md", f"gradio@{r.tag}")
-        section = re.search(rf"^## {re.escape(r.tag)}\n(.*?)(?=^## |\Z)", changelog, re.S | re.M)
-        notes = re.sub(r" +Thanks @.*$", "", section[1], flags=re.M) if section else ""
-        info = web_json(f"https://pypi.org/pypi/gradio/{r.tag}/json")["info"]
-        uses_meteorjson = any(re.match(r"meteorjson(?![\w.-])", d, re.I) for d in info.get("requires_dist") or [])
-        url += " · [Gradio の変更履歴](https://gradio.app/changelog)"
-        url += f"\n\nPyPI の直接依存に `meteorjson` の指定が{'あります' if uses_meteorjson else 'ありません'}。"
     elif r.source == MCP:
         base = "v" + json.loads(Path("mcp/package.json").read_text())["dependencies"]["comfyui-mcp"]
+    if r.source == GRADIO:
+        summary = gradio_excerpts(r)
+        requires_dist = web_json(f"https://pypi.org/pypi/gradio/{r.tag}/json")["info"].get("requires_dist")
+        url += " · [Gradio の変更履歴](https://gradio.app/changelog)"
+        if requires_dist is None:
+            url += "\n\nPyPI の直接依存に `meteorjson` の指定があるか確認できませんでした。"
+        else:
+            uses_meteorjson = any(re.match(r"meteorjson(?![\w.-])", d, re.I) for d in requires_dist)
+            url += f"\n\nPyPI の直接依存に `meteorjson` の指定が{'あります' if uses_meteorjson else 'ありません'}。"
+    else:
+        summary = excerpts(notes) or "この版の変更説明は公式ノートに掲載されていません。"
     baseline = "直前の安定版" if r.source in (COMFY, TELA) else "リポジトリの固定版"
     text = (f"@hndrr {baseline} `{base or '不明'}` → 今回 `{r.tag}`（公開 {r.published[:10]} UTC）\n\n"
-            f"{url}\n\n## 公式の変更内容（抜粋）\n\n"
-            f"{excerpts(notes) or 'この版の変更説明は公式ノートに掲載されていません。'}")
+            f"{url}\n\n## 公式の変更内容（抜粋）\n\n{summary}")
     if r.source not in PYPI_NAMES and base and base != r.tag:
         text += f"\n\n## {baseline}からの差分\n\n" + compare(r.source, base, r.tag)
     if r.source == COMFY:
@@ -240,41 +268,43 @@ def model_files(info, files):
             for s in info["siblings"] if s["rfilename"] in files}
 
 
-def pinned_updates(seen):
+def pinned_updates(seen, check=nullcontext):
     for name, repo, pin, scope in ENGINES:
-        head = gh_json(f"repos/{repo}/commits/HEAD")["sha"]
-        key = marker(repo, head)
-        if head == pin or key in seen:
-            continue
-        body = (f"@hndrr 採用中の固定 SHA `{pin[:12]}` → 上流 HEAD `{head[:12]}`\n\n"
-                f"{compare(repo, pin, head)}\n\n## この環境で確認する箇所\n\n{scope}")
-        yield repo, f"{name} の推論エンジンの更新を確認する", body, key
+        with check(repo):
+            head = gh_json(f"repos/{repo}/commits/HEAD")["sha"]
+            key = marker(repo, head)
+            if head == pin or key in seen:
+                continue
+            body = (f"@hndrr 採用中の固定 SHA `{pin[:12]}` → 上流 HEAD `{head[:12]}`\n\n"
+                    f"{compare(repo, pin, head)}\n\n## この環境で確認する箇所\n\n{scope}")
+            yield repo, f"{name} の推論エンジンの更新を確認する", body, key
 
     for name, repo, pin, paths in MODELS:
-        url = f"https://huggingface.co/api/models/{repo}/revision"
-        latest = web_json(f"{url}/main?blobs=true")
-        head = latest["sha"]
-        if head == pin:
-            continue
-        old = model_files(web_json(f"{url}/{pin}?blobs=true"), paths)
-        new = model_files(latest, paths)
-        changed = [p for p in paths if old.get(p) != new.get(p)]
-        if not changed:
-            continue
-        # A later README-only commit has the same weight signature.
-        signature = hashlib.sha256(json.dumps(new, sort_keys=True).encode()).hexdigest()
-        key = marker(f"hf/{repo}", signature)
-        if key in seen:
-            continue
-        body = (f"@hndrr {name} の専用ワーカーが取得するモデルファイルに差分があります。\n\n"
-                f"[採用中の {pin[:12]}](https://huggingface.co/{repo}/tree/{pin}) → "
-                f"[更新先の {head[:12]}](https://huggingface.co/{repo}/tree/{head})\n\n"
-                "| モデルファイル | 差分 |\n|---|---|\n")
-        for path in changed:
-            change = "削除" if path not in new else "追加" if path not in old else "内容変更"
-            body += f"| `{path}` | {change} |\n"
-        body += "\n既存のエンジンでの重み読み込み、各倍率での出力・フレーム数・音声保持を確認します。"
-        yield f"hf/{repo}", f"{name} の Hugging Face モデルの更新を確認する", body, key
+        with check(f"hf/{repo}"):
+            url = f"https://huggingface.co/api/models/{repo}/revision"
+            latest = web_json(f"{url}/main?blobs=true")
+            head = latest["sha"]
+            if head == pin:
+                continue
+            old = model_files(web_json(f"{url}/{pin}?blobs=true"), paths)
+            new = model_files(latest, paths)
+            changed = [p for p in paths if old.get(p) != new.get(p)]
+            if not changed:
+                continue
+            # A later README-only commit has the same weight signature.
+            signature = hashlib.sha256(json.dumps(new, sort_keys=True).encode()).hexdigest()
+            key = marker(f"hf/{repo}", signature)
+            if key in seen:
+                continue
+            body = (f"@hndrr {name} の専用ワーカーが取得するモデルファイルに差分があります。\n\n"
+                    f"[採用中の {pin[:12]}](https://huggingface.co/{repo}/tree/{pin}) → "
+                    f"[更新先の {head[:12]}](https://huggingface.co/{repo}/tree/{head})\n\n"
+                    "| モデルファイル | 差分 |\n|---|---|\n")
+            for path in changed:
+                change = "削除" if path not in new else "追加" if path not in old else "内容変更"
+                body += f"| `{path}` | {change} |\n"
+            body += "\n既存のエンジンでの重み読み込み、各倍率での出力・フレーム数・音声保持を確認します。"
+            yield f"hf/{repo}", f"{name} の Hugging Face モデルの更新を確認する", body, key
 
 
 def notify_releases(repository, installed_at):
@@ -299,25 +329,39 @@ def notify_releases(repository, installed_at):
         for body in notification_bodies(entries):
             number = post(repository, number, title, body)
 
+    failures = []
+
+    @contextmanager
+    def check(source):
+        try:
+            yield
+        except Exception as error:
+            error.add_note(f"Upstream: {source}")
+            failures.append(error)
+
     count = 0
     for source in (*UPSTREAMS, *PYPI_NAMES):
-        entries = []
-        for release in stable_releases(source):
-            key = marker(source, release.key)
-            if key in seen or datetime.fromisoformat(release.published) <= installed_at:
-                continue
-            entries.append((release_body(release), key))
-            seen.add(key)
-        if entries:
-            name = PYPI_NAMES.get(source, source.split("/")[1])
-            title = (f"{name} の更新を MCP・Studio に反映するか確認する" if source == TELA
-                     else f"{name} の安定版の更新を確認する")
-            publish(source, title, entries)
-            count += len(entries)
-    for source, title, body, key in pinned_updates(seen):
-        publish(source, title, [(body, key)])
-        count += 1
+        with check(source):
+            entries = []
+            for release in stable_releases(source):
+                key = marker(source, release.key)
+                if key in seen or datetime.fromisoformat(release.published) <= installed_at:
+                    continue
+                entries.append((release_body(release), key))
+                seen.add(key)
+            if entries:
+                name = PYPI_NAMES.get(source, source.split("/")[1])
+                title = (f"{name} の更新を MCP・Studio に反映するか確認する" if source == TELA
+                         else f"{name} の安定版の更新を確認する")
+                publish(source, title, entries)
+                count += len(entries)
+    for source, title, body, key in pinned_updates(seen, check):
+        with check(source):
+            publish(source, title, [(body, key)])
+            count += 1
     print(f"Notified {count} update(s).")
+    if failures:
+        raise ExceptionGroup("Upstream checks failed", failures)
 
 
 if __name__ == "__main__":

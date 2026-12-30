@@ -4,6 +4,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from scripts import notify_upstream_releases as watcher
 
@@ -43,6 +44,81 @@ class UpstreamReleaseTests(unittest.TestCase):
             self.assertIn("`meteorjson` の指定がありません", body)
             self.assertIn("> Update UI.", body)
             self.assertNotRegex(body, r"Old change|Thanks|@author|#23|/pull/")
+
+    def test_gradio_excerpts_cover_unpublished_and_yanked_sections_once(self):
+        file = {"upload_time_iso_8601": "2026-12-02T00:00:00Z", "yanked": False}
+        releases = {"6.17.1": [dict(file, yanked=True)], "6.17.3": [file], "6.18.0": [file]}
+        changelog = ("## 6.18.0\n- Next change\n"
+                     "## 6.17.3\n" + "- Current change\n" * 7 +
+                     "## 6.17.2\n- Missing from PyPI\n"
+                     "## 6.17.1\n- Yanked change\n"
+                     "## 6.17.0\n- Self-host frontend assets. Thanks @author!\n"
+                     "## 6.16.0\n- Old change")
+        with (
+            patch.object(Path, "read_text", return_value='[project]\ndependencies = ["gradio==6.16.0"]'),
+            patch.object(watcher, "web_json", return_value={"releases": releases, "info": {"requires_dist": []}}),
+            patch.object(watcher, "upstream_file", return_value=changelog),
+        ):
+            first, second = map(watcher.release_body, watcher.stable_releases(watcher.GRADIO))
+        self.assertEqual(first.count("> Current change"), 6)
+        self.assertIn("### 6.17.2\n\n> Missing from PyPI", first)
+        self.assertIn("### 6.17.1\n\n> Yanked change", first)
+        self.assertIn("### 6.17.0\n\n> Self-host frontend assets.", first)
+        self.assertNotRegex(first, r"Old change|Next change|Thanks|@author")
+        self.assertIn("### 6.18.0\n\n> Next change", second)
+        self.assertNotIn("6.17.", second)
+
+    def test_gradio_distinguishes_unavailable_data_from_empty_dependencies(self):
+        release = watcher.Release(watcher.GRADIO, "7.0.0", "7.0.0", "2027-01-10", "", previous="6.34.0")
+        with (
+            patch.object(watcher, "upstream_file", return_value="## 7.0.0 (2027-01-10)\n- Change"),
+            patch.object(watcher, "web_json", return_value={"info": {"requires_dist": None}}) as pypi,
+        ):
+            body = watcher.release_body(release)
+            self.assertIn("変更内容を確認できませんでした", body)
+            self.assertRegex(body, r"`meteorjson`.*確認できませんでした")
+            self.assertNotIn("指定がありません", body)
+            pypi.return_value = {"info": {"requires_dist": []}}
+            self.assertIn("`meteorjson` の指定がありません", watcher.release_body(release))
+
+    def test_gradio_failure_still_publishes_pinned_updates(self):
+        def releases(source):
+            if source == watcher.GRADIO:
+                raise HTTPError("https://pypi.org/pypi/gradio/json", 503, "Unavailable", {}, None)
+            return ()
+
+        updates = [("test/engine", "Engine", "engine update", "key1"),
+                   ("hf/test/model", "Model", "model update", "key2")]
+        with (
+            patch.object(watcher, "api_items", return_value=[]),
+            patch.object(watcher, "stable_releases", side_effect=releases),
+            patch.object(watcher, "pinned_updates", return_value=updates),
+            patch.object(watcher, "post") as post,
+            self.assertRaises(ExceptionGroup) as failed,
+        ):
+            watcher.notify_releases("example/deploy", datetime.fromisoformat("2026-12-01T00:00:00Z"))
+        self.assertEqual([call.args[2] for call in post.call_args_list], ["Engine", "Model"])
+        error, = failed.exception.exceptions
+        self.assertEqual(error.code, 503)
+        self.assertIn(watcher.GRADIO, error.__notes__[0])
+
+    def test_pinned_checks_continue_after_individual_failures(self):
+        models = [("First", "test/first", "pin", ["weights"]), ("Second", "test/second", "pin", ["weights"])]
+        latest = {"sha": "head", "siblings": [{"rfilename": "weights", "blobId": "new"}]}
+        with (
+            patch.object(watcher, "api_items", return_value=[]),
+            patch.object(watcher, "stable_releases", return_value=()),
+            patch.object(watcher, "ENGINES", [("Engine", "test/engine", "pin", "scope")]),
+            patch.object(watcher, "MODELS", models),
+            patch.object(watcher, "gh_json", side_effect=OSError("engine unavailable")),
+            patch.object(watcher, "web_json", side_effect=[OSError("model unavailable"), latest, {"siblings": []}]),
+            patch.object(watcher, "post") as post,
+            self.assertRaises(ExceptionGroup) as failed,
+        ):
+            watcher.notify_releases("example/deploy", datetime.fromisoformat("2026-12-01T00:00:00Z"))
+        self.assertEqual([str(e) for e in failed.exception.exceptions], ["engine unavailable", "model unavailable"])
+        post.assert_called_once()
+        self.assertIn("hf/test/second", post.call_args.args[3])
 
     def test_catch_up_and_repeat_with_closed_issues(self):
         repository = "example/deploy"
