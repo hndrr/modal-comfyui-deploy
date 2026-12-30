@@ -428,7 +428,7 @@ test("MV projects retain cues, references and positions, and rejected saves pres
   assert.deepEqual((await (await call(path,owner)).json()).timeline,{...timeline,mv});
 });
 
-test("project saves retain visual swaps and lip sync, including videos used only by a swap",async t=>{
+test("project saves preserve timeline.clips[].swap and reject invalid video references and deltas",async t=>{
   const {sign,hits,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});
   const path="/studio/api/v1/projects/"+TELA;

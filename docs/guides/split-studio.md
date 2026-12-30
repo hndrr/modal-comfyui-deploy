@@ -216,11 +216,15 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
   - 404: ジョブや出力、ファイルが見つからない場合
   - 503（`Retry-After: 2`）: split の CPU が起動中か、保存先が一時的に使えない場合。数秒待って同じ内容を送り直します
 
-### 動画の差し替えを保存する
+### `timeline.clips[].swap` の形式
 
-動画トラックのクリップには、任意の `timeline.clips[].swap` で撮影元の動画ID `original`、時間差 `delta`、対象 `target`（`character`・`background`・`lip`）を保存できます。撮影元の開始位置は `clip.offset + swap.delta` 秒です。`swap` を省くと現在の素材が撮影元です。
+`swap` は `clip.track` が `"video"` のときに指定できる任意のオブジェクトです。`original`（動画ID）、`delta`（秒数）、`target`（文字列 `"character"`・`"background"`・`"lip"` のいずれか）が必須です。
 
-人物や背景を差し替えてからリップシンクした場合は、`lip` の `base` に同期前の動画ID `source`、時間差 `delta`、対象 `target`（`character`・`background`）を指定します。同期前の動画の開始位置は `clip.offset + swap.delta - base.delta` 秒です。撮影元に直接同期した場合は `base` を省きます。各動画は `timeline.sources` に異なるIDで残し、時間差はそれぞれ −86400〜86400 秒で指定します。
+`swap.target` が `"lip"` の場合に限り、任意のオブジェクト `base` を保存できます。`base` には `source`（動画ID）、`delta`（秒数）、`target`（文字列 `"character"` または `"background"`）が必要です。
+
+`swap` がある場合、`clip.source`、`swap.original`、指定した `base.source` はそれぞれ1〜160文字の文字列で、`timeline.sources` 内の異なる動画を参照します。`swap.delta` と `base.delta` はいずれも −86400 以上 86400 以下の数値です。
+
+`swap.original` の参照先での開始位置は `clip.offset + swap.delta` 秒、`base.source` の参照先では `clip.offset + swap.delta - base.delta` 秒です。
 
 ### MVプロジェクトを保存する
 
