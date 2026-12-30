@@ -19,7 +19,9 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 ### テキストから合成する
 
-`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`（0.5〜60秒の PCM WAV）、日本語のテキスト（NFKC 正規化後の UTF-8 で最大1,000バイト、かな・漢字で約333文字）、目標の秒数（0.5〜60）を渡します。
+`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`（0.5〜60秒の PCM WAV）、日本語のテキスト、目標の秒数（0.5〜60）を渡します。
+
+本文の上限は1,000バイト（かな・漢字で約333文字）です。1文字（Unicode コードポイント）ごとに、元の形と NFKC 正規化後の UTF-8 バイト数の大きい方を足します。結合記号（U+0300〜U+036F）は、直前の文字との組み合わせで長くなる場合に備えて、1個につきさらに3バイトを加えます。合成ツールには「すご～い！」などの原文をそのまま渡します。
 
 ```json
 {"request_id":"speech-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"L4"}

@@ -321,6 +321,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             ("speech", dict(synth, duration=61), "duration"),
             ("speech", dict(synth, text="あ" * 3000, duration=60), "1000"),
             ("speech", dict(synth, text="㍿" * 84), "1000"),
+            ("speech", dict(synth, text="Ǖ\u0323" * 250), "1000"),
             ("speech", {"text": "はい", "duration": 1}, "voice_ref"),
             ("speech", dict(synth, voice_ref="../ref.wav"), "voice_ref"),
             ("voice_conversion", {"voice_ref": "ref.wav"}, "filename"),

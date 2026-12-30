@@ -34,15 +34,26 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
 
-    def test_speech_limits_the_normalized_text_sent_to_the_model(self):
-        for text, expected in [
-            ("あ" * 333 + "a", None), ("漢" * 333 + "a", None), ("a" * 1000, None), ("🫠" * 250, None),
-            ("㍿" * 83 + "abcd", "株式会社" * 83 + "abcd"), ("[" + "Ａ" * 998 + "]", "[" + "A" * 998 + "]"),
-        ]:
+    def test_speech_preserves_text_for_audio_cpp(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        self.enterContext(patch.object(voice, "package", return_value=self.root / "model.gguf"))
+        (self.root / "ref.wav").touch()
+        for text in ("すご～い！", "①駅に着く。", "………", " [Ａ]㍿ "):
+            with self.subTest(text=text):
+                request = {"text": text, "duration": 2, "voice_ref": "ref.wav"}
+                args, _, _ = voice.normalize_request("synthesize_speech", request)
+                cmd = voice.command(args, self.root, self.root / "out.wav")
+                self.assertEqual(cmd[cmd.index("--text") + 1], text)
+
+    def test_speech_text_byte_budget(self):
+        for text in (
+            "が" * 333 + "a", "漢" * 333 + "a", "a" * 1000, "🫠" * 250, "㍿" * 83 + "abcd",
+            "[" + "Ａ" * 332 + "]aa", "㍿Ａ" * 66 + "a" * 10, "Ǖ\u0323" * 142 + "a" * 6,
+        ):
             with self.subTest(prefix=text[:2]):
                 request = {"text": text, "duration": 60, "voice_ref": "ref.wav"}
                 args, _, _ = voice.normalize_request("synthesize_speech", request)
-                self.assertEqual(args["text"], expected or text)
+                self.assertEqual(args["text"], text)
                 with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
                     voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
 
