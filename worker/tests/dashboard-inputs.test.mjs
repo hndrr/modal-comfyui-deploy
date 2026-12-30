@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {call,clearInputPages} from "../dashboard/host.ts";
+import {asDedicatedJob,call,clearInputPages} from "../dashboard/host.ts";
 
 test("input pages share in-flight reads, expire and refresh after writes or failures",async t=>{
   let now=0,reads=0,fail=false,complete=false;
@@ -40,4 +40,14 @@ test("input pages share in-flight reads, expire and refresh after writes or fail
   fail=false;
   await list();
   assert.equal(reads,10);
+});
+
+test("edit workflow recognizes dedicated jobs by tool and arguments even with a null workflow",()=>{
+  for(const [backend,tool] of [["voice","synthesize_speech"],["stems","separate_stems"]]){
+    const payload={tool,arguments:{filename:"ref.wav"},note:"Resubmit with "+tool};
+    assert.deepEqual(asDedicatedJob({backend,workflow:null,...payload}),payload);
+  }
+  assert.equal(asDedicatedJob({backend:"music",arguments:{}}),null);
+  assert.equal(asDedicatedJob({tool:"synthesize_speech",arguments:[]}),null);
+  assert.equal(asDedicatedJob({workflow:{nodes:[]}}),null);
 });
