@@ -42,6 +42,8 @@ class Volume:
         self.events.append("delete:" + name)
         path = self.root / name.lstrip("/")
         if path.is_dir() and not path.is_symlink():
+            if not recursive:
+                raise IsADirectoryError(name)
             shutil.rmtree(path)
         else:
             path.unlink()
@@ -175,6 +177,41 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["history_expired"])
         process.start.assert_not_awaited()
 
+    async def test_empty_speaker_folder_cleanup_cannot_delete_a_concurrent_script_write(self):
+        from comfy_split import voice
+
+        data = self.volumes["data"]
+        root = data.root / "voices"
+        folder = root / "ref.wav"
+        folder.mkdir(parents=True)
+        self.volumes["input"] = Volume(self.root / "input", self.events)
+        ref = self.root / "input/ref.wav"
+        ref.write_bytes(b"wav")
+        self.enterContext(patch.object(storage, "VOICES", root))
+        name = voice.speaker_name(hashlib.sha256(ref.read_bytes()))
+        steps = voice.speech_steps({"text": "はい", "duration": 1}, ref, "model", name, "out")
+        self.addCleanup(steps.close)
+
+        async def remove(path, recursive=False):
+            if path == "/voices/ref.wav":
+                # Start a standalone writer after the empty check, just before the recursive delete.
+                encode, _ = next(steps)
+                Path(encode[3]).write_bytes(b"speaker")
+            await data.remove(path, recursive)
+
+        with patch.object(data.remove_file, "aio", remove):
+            await self.control.cleanup_storage()
+        self.assertFalse(folder.exists())
+        self.assertGreater(self.control.cleanup_due, time.monotonic() + 290)
+        await storage.prune_speakers(self.volumes)
+        say, _ = next(steps)
+        speaker = Path(say[say.index("--voice") + 1])
+        await storage.prune_speakers(self.volumes)
+        self.assertEqual(speaker.read_bytes(), b"speaker")
+        ref.unlink()
+        await storage.prune_speakers(self.volumes)
+        self.assertFalse(speaker.exists())
+
     async def test_prune_speakers_tracks_wav_contents_model_and_encoder(self):
         from comfy_split import voice
 
@@ -198,6 +235,10 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         current = save()
         await self.control.cleanup_storage()
         self.assertTrue(current.is_file())
+        with patch.object(storage, "VOICES", folder.parent):
+            steps = voice.speech_steps({"text": "声", "duration": 1}, ref, "model", current.name, "out")
+            say, _ = next(steps)
+            self.assertEqual(say[say.index("--voice") + 1], str(current))
         for stale in (replaced, old_tool, old_model):
             self.assertFalse(stale.exists())
         ref.unlink()
@@ -212,7 +253,8 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         legacy.parent.mkdir(parents=True)
         pending = folder / (".pending-" + "1" * 32 + ".voice.gguf")
         saved = folder / ("2" * 64 + ".voice.gguf")
-        for file in (legacy, pending, saved):
+        abandoned = folder.parent / pending.name
+        for file in (legacy, pending, abandoned, saved):
             file.touch()
             os.utime(file, (0, 0))
         fresh = folder / (".pending-" + "3" * 32 + ".voice.gguf")
@@ -226,12 +268,12 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         self.control.voice_cpu_worker = SimpleNamespace(get_current_stats=remote_mock(
             SimpleNamespace(num_total_runners=1, backlog=0)))
         await self.control.cleanup_storage()
-        for file in (legacy, pending, saved):
+        for file in (legacy, pending, abandoned, saved):
             self.assertTrue(file.is_file())
         self.control.voice_cpu_worker = None
         self.control.cleanup_due = 0
         await self.control.cleanup_storage()
-        for file in (legacy.parent, pending, saved):
+        for file in (legacy.parent, pending, abandoned, saved):
             self.assertFalse(file.exists())
         for file in (fresh, outside, unrelated, link):
             self.assertTrue(file.is_file())

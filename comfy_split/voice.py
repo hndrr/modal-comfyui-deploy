@@ -144,10 +144,21 @@ def speaker_name(digest):
     return digest.hexdigest() + ".voice.gguf"
 
 
-def speech_steps(args, ref, model, speaker, output):
-    if not speaker.is_file():
-        speaker.parent.mkdir(parents=True, exist_ok=True)
-        pending = speaker.parent / f".pending-{uuid4().hex}.voice.gguf"
+def speaker_ref_key(ref):
+    # Keep the flat filename within the filesystem limit even for long WAV names.
+    return hashlib.sha256(ref.encode()).hexdigest()
+
+
+def speech_steps(args, ref, model, name, output):
+    # Standalone scripts can write during idle cleanup. Never publish into a
+    # directory that cleanup can recursively delete after observing it empty.
+    speaker = storage.VOICES / f"{speaker_ref_key(ref.name)}-{name}"
+    legacy = storage.VOICES / ref.name / name
+    if legacy.is_file():
+        speaker = legacy
+    elif not speaker.is_file():
+        storage.VOICES.mkdir(parents=True, exist_ok=True)
+        pending = storage.VOICES / f".pending-{uuid4().hex}.voice.gguf"
         try:
             yield ["irodori-cpu", "voice", str(ref), str(pending), "--model", str(model)], 120
             pending.replace(speaker)
@@ -167,8 +178,8 @@ def command(args, root, output):
     ref = require_existing_file(inputs, args["voice_ref"], "reference WAV")
     if args["device"] == "CPU":
         with ref.open("rb") as source:
-            speaker = storage.VOICES / ref.name / speaker_name(hashlib.file_digest(source, "sha256"))
-        return speech_steps(args, ref, model, speaker, output)
+            name = speaker_name(hashlib.file_digest(source, "sha256"))
+        return speech_steps(args, ref, model, name, output)
     cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--voice-ref", str(ref),
            "--out-format", "pcm16", "--out", str(output)]
     if args["task"] == "convert_voice":
