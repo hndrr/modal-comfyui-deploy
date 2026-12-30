@@ -66,6 +66,22 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
         self.volumes["output"].commit.aio.assert_not_awaited()
 
+    def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
+        import runpy
+        from unittest.mock import MagicMock
+
+        modal = MagicMock()
+        modal.App.return_value.local_entrypoint.return_value = lambda fn: fn
+        with patch.dict(sys.modules, modal=modal):
+            script = runpy.run_module("scripts.voice")
+        request = json.dumps({"text": "はい", "voice_ref": "ref.wav", "duration": 1})
+        dangling = self.root / "dangling.wav"
+        dangling.symlink_to(self.root / "missing.wav")
+        for out, error in [(self.root / "missing" / "out.wav", NotADirectoryError), (dangling, FileExistsError)]:
+            with self.assertRaises(error):
+                script["main"]("synthesize_speech", request, str(out))
+        script["workers"]["L4"].remote.assert_not_called()
+
     async def test_cli_contract_and_durable_output(self):
         spawn = asyncio.create_subprocess_exec
         calls = []

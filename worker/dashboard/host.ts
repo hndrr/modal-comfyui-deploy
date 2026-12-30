@@ -68,6 +68,14 @@ export function payload(result:Result):unknown {
   if (typeof text!=="string") return undefined;
   try{return JSON.parse(text)}catch{return text}
 }
+export function asDedicatedJob(r:Args) {
+  if(typeof r.tool!=="string" || !r.tool || !r.arguments || typeof r.arguments!=="object" || Array.isArray(r.arguments))return null;
+  return {
+    tool:r.tool,
+    note:typeof r.note==="string" && r.note ? r.note : "下の引数を使って専用ツールから再実行できます。",
+    arguments:r.arguments as Args,
+  };
+}
 export function startingComfy(result?:Result) {
   return !result?.isError && result?.structuredContent?.service==="comfyui" && result.structuredContent.status==="starting";
 }

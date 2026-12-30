@@ -36,7 +36,7 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 ### テキストから合成する
 
-`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`、日本語のテキスト（最大4,096文字）、目標の秒数（0.5〜60）を渡します。
+`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`（0.5〜60秒の PCM WAV）、日本語のテキスト（NFKC 正規化の前後とも最大240文字）、目標の秒数（0.5〜60）を渡します。
 
 ```json
 {"request_id":"speech-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"L4"}
@@ -44,7 +44,7 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 ### 録音したセリフの声質を変える
 
-`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
+`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。どちらも0.5〜60秒の PCM WAV を使います。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
 
 ```json
 {"request_id":"convert-001","filename":"line.wav","voice_ref":"ref.wav"}
@@ -57,6 +57,8 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 中止には `POST /jobs/<prompt_id>/cancel` または `cancel_job` を使います。応答が届かなかったら同じ `request_id` と同じ引数で再送します。内容を変えたら新しい ID を使います。
 
 ## リポジトリの音声処理用スクリプト
+
+スクリプトは入力 WAV をワーカー内で検査します。長さや形式が不正でも、合成・声質変換では GPU が起動するため、事前に手元で確認してください。
 
 入力用 Volume の直下に WAV を用意します。アップロード済みの名前を指定するか、`scripts/modal.sh volume put "$INPUT_VOLUME" ./ref.wav /ref.wav` のように転送します。次の例は Modal で実行し、結果を手元の新規ファイルに保存します。`--request` は上記の JSON から `request_id` を除いたものです。
 
