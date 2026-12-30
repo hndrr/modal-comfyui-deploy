@@ -4,6 +4,48 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
+test("speech MCP checks the byte budget and submits the original text",async()=>{
+  for(const limit of ["がな".repeat(166)+"漢a","a".repeat(1000),"🫠".repeat(250),"㍿".repeat(83)+"abcd",
+      "["+"Ａ".repeat(332)+"]aa","㍿Ａ".repeat(66)+"a".repeat(10),"Ǖ\u0323".repeat(142)+"a".repeat(6)]){
+    for(const text of [limit,limit+"a"]){
+      const params={name:"synthesize_speech",arguments:{request_id:"long",text,voice_ref:"ref.wav",duration:60}};
+      const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+        "content-type":"application/json",accept:"application/json, text/event-stream"},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
+      let submitted;
+      const send=async (route,init)=>{
+        if(route==="/split/startup")return Response.json({ready:true});
+        submitted=JSON.parse(init.body).text;
+        return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555"});
+      };
+      const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
+      assert.equal(submitted,text===limit?text:undefined);
+      assert.equal(!!result.isError,text!==limit);
+      if(result.isError)assert.match(result.content[0].text,/1000 UTF-8 bytes/);
+    }
+  }
+});
+
+test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
+  for(const [name,path,args] of [
+    ["synthesize_speech","speech",{text:"すご～い！①駅に着く。………",duration:2.5,voice_ref:"ref.wav"}],
+    ["convert_voice","voice_conversion",{voice_ref:"ref.wav",filename:"source.wav"}],
+  ]){
+    let sent;
+    const send=async(route,init)=>{
+      if(route==="/split/startup")return Response.json({ready:true});
+      sent={route,payload:JSON.parse(init.body),key:init.headers["Idempotency-Key"]};
+      return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555",backend:"voice"});
+    };
+    const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+      "content-type":"application/json",accept:"application/json, text/event-stream"},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{request_id:"voice",...args}}})});
+    const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
+    assert.ok(!result.isError);
+    assert.deepEqual(sent,{route:"/_remote_mcp/"+path,payload:args,key:"remote-mcp:voice"});
+  }
+});
+
 test('dashboard polling treats CPU startup as a status and still reports initialization failure', async () => {
   const poll = (send) => callSplit(send, 'read_split_dashboard_jobs', {});
   const starting = [

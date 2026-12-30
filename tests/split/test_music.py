@@ -12,7 +12,7 @@ import wave
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from comfy_split import dedicated, music, stems, storage
+from comfy_split import dedicated, music, stems, storage, voice
 from comfy_split.media_server import output_rows
 from scripts import prepare_music
 from tests.split.support import remote_mock, volume_mocks
@@ -33,6 +33,45 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 path = self.root / "audio.cpp" / name / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
+
+    def test_speech_preserves_text_for_audio_cpp(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        self.enterContext(patch.object(voice, "package", return_value=self.root / "model.gguf"))
+        (self.root / "ref.wav").touch()
+        for text in ("すご～い！", "①駅に着く。", "………", " [Ａ]㍿ "):
+            with self.subTest(text=text):
+                request = {"text": text, "duration": 2, "voice_ref": "ref.wav"}
+                args, _, _ = voice.normalize_request("synthesize_speech", request)
+                cmd = voice.command(args, self.root, self.root / "out.wav")
+                self.assertEqual(cmd[cmd.index("--text") + 1], text)
+
+    def test_speech_text_byte_budget(self):
+        for text in (
+            "が" * 333 + "a", "漢" * 333 + "a", "a" * 1000, "🫠" * 250, "㍿" * 83 + "abcd",
+            "[" + "Ａ" * 332 + "]aa", "㍿Ａ" * 66 + "a" * 10, "Ǖ\u0323" * 142 + "a" * 6,
+        ):
+            with self.subTest(prefix=text[:2]):
+                request = {"text": text, "duration": 60, "voice_ref": "ref.wav"}
+                args, _, _ = voice.normalize_request("synthesize_speech", request)
+                self.assertEqual(args["text"], text)
+                with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
+                    voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
+
+    def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
+        import runpy
+        from unittest.mock import MagicMock
+
+        modal = MagicMock()
+        modal.App.return_value.local_entrypoint.return_value = lambda fn: fn
+        with patch.dict(sys.modules, modal=modal):
+            script = runpy.run_module("scripts.voice")
+        request = json.dumps({"text": "はい", "voice_ref": "ref.wav", "duration": 1})
+        dangling = self.root / "dangling.wav"
+        dangling.symlink_to(self.root / "missing.wav")
+        for out, error in [(self.root / "missing" / "out.wav", NotADirectoryError), (dangling, FileExistsError)]:
+            with self.assertRaises(error):
+                script["main"]("synthesize_speech", request, str(out))
+        script["workers"]["L4"].remote.assert_not_called()
 
     async def test_cli_contract_and_durable_output(self):
         spawn = asyncio.create_subprocess_exec

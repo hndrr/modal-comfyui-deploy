@@ -292,6 +292,79 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.control.journal.data["jobs"])
         self.worker.spawn.aio.assert_not_awaited()
 
+    async def test_voice_jobs_validate_wavs_replay_and_select_audio_worker(self):
+        import wave
+        from comfy_split import dedicated, job_progress, storage, voice
+
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root), input=str(root)))
+        (root / "voice").mkdir()
+        for _, filename, _, _ in voice.WEIGHTS.values():
+            (root / "voice" / Path(filename).name).write_bytes(b"GGUFfixture")
+        for name in ("ref.wav", "source.wav"):
+            with wave.open(str(root / name), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(32000))
+        common = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"}
+        synth = {"voice_ref": "ref.wav", "text": "おはよう", "duration": 2.5}
+        convert = {"voice_ref": "ref.wav", "filename": "source.wav"}
+        for name, frames in (("short.wav", 1), ("long.wav", 600 * 8000), ("min.wav", 4000), ("max.wav", 480000)):
+            with wave.open(str(root / name), "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", ""))
+                wav.writeframes(bytes(frames * 2))
+        voice.check_inputs(dict(convert, filename="min.wav", voice_ref="max.wav"))
+        broken = bytearray((root / "ref.wav").read_bytes())
+        broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
+        (root / "broken.wav").write_bytes(broken)
+        for route, body, reason in [
+            ("speech", dict(synth, duration=True), "duration"),
+            ("speech", dict(synth, duration=61), "duration"),
+            ("speech", dict(synth, text="あ" * 3000, duration=60), "1000"),
+            ("speech", dict(synth, text="㍿" * 84), "1000"),
+            ("speech", dict(synth, text="Ǖ\u0323" * 250), "1000"),
+            ("speech", {"text": "はい", "duration": 1}, "voice_ref"),
+            ("speech", dict(synth, voice_ref="../ref.wav"), "voice_ref"),
+            ("voice_conversion", {"voice_ref": "ref.wav"}, "filename"),
+            ("voice_conversion", dict(convert, filename="missing.wav"), "filename"),
+            ("speech", dict(synth, voice_ref="short.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, filename="long.wav"), "filename"),
+            ("voice_conversion", dict(convert, voice_ref="long.wav"), "voice_ref"),
+            ("speech", dict(synth, voice_ref="broken.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, filename="broken.wav"), "filename"),
+        ]:
+            r = await self.client.post("/_remote_mcp/" + route, json=body,
+                                       headers={**common, "Idempotency-Key": "invalid"})
+            self.assertEqual(r.status, 409)
+            self.assertIn(reason, (await r.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+        worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-voice")))
+        self.control.music_workers["L4"] = worker
+        for route, body in [("speech", synth), ("voice_conversion", convert)]:
+            path = "/_remote_mcp/" + route
+            headers = {**common, "Idempotency-Key": "remote-mcp:" + route}
+            self.assertEqual((await self.client.post(path, json=body)).status, 403)
+            r = await self.client.post(path, json=body, headers=headers)
+            self.assertEqual(r.status, 200, await r.text())
+            key = (await r.json())["prompt_id"]
+            job = self.control.journal.data["jobs"][key]
+            await self.control.spawn(job, "generate")
+            spec = worker.spawn.aio.await_args.args[0]
+            self.assertEqual(spec["backend"], "voice")
+            cmd = voice.command(spec["voice"], root, root / "out.wav")
+            self.assertEqual(cmd[cmd.index("--voice-ref")+1], str((root / "ref.wav").resolve()))
+            if route == "speech":
+                self.assertIn("duration_sec=2.5", cmd)
+                self.assertIn("clon", cmd)
+            else:
+                self.assertIn("vc", cmd)
+                self.assertEqual(cmd[cmd.index("--audio")+1], str((root / "source.wav").resolve()))
+            saved = dedicated.job_workflow_payload(job)
+            self.assertEqual(saved["tool"], voice.ROUTES[path])
+            self.assertEqual(saved["arguments"], dict(body, device="L4"))
+            job.update(status="completed", history={"duration_seconds": 2.45})
+            self.assertEqual(job_progress.snapshot(job)["duration_seconds"], 2.45)
+            self.assertEqual((await (await self.client.post(path, json=body, headers=headers)).json())["prompt_id"], key)
+
     async def test_music_submission_preflight_retry_and_archive(self):
         from comfy_split import music, storage
         headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1",

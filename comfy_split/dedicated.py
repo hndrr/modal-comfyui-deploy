@@ -68,7 +68,7 @@ async def wait_for_allocation(spec, events, commands):
 
 def job_workflow_payload(job):
     """Saved job records retain the public prompt, not private worker arguments."""
-    from comfy_split import flashvsr, music, sdcpp, stems, tela
+    from comfy_split import flashvsr, music, sdcpp, stems, tela, voice
 
     graph = job.get("body", {}).get("prompt")
     if not isinstance(graph, dict) or len(graph) != 1:
@@ -86,6 +86,11 @@ def job_workflow_payload(job):
     if job.get("backend") == "sdcpp" and node.get("class_type") == sdcpp.NODE:
         return {"backend": "sdcpp", "tool": "generate_sdcpp", "arguments": {**arguments, "gpu": job["gpu"]},
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_sdcpp."}
+    if job.get("backend") == "voice" and node.get("class_type") == voice.NODE:
+        tool = arguments.pop("task")
+        arguments["device"] = job["gpu"]
+        return {"backend": "voice", "tool": tool, "arguments": arguments, "workflow": None,
+                "note": f"Edit the arguments and resubmit with {tool}."}
     if job.get("backend") == "stems" and node.get("class_type") == stems.NODE:
         return {"backend": "stems", "tool": "separate_stems", "arguments": {**arguments, "gpu": job["gpu"]},
                 "workflow": None, "note": "Resubmit through Studio POST /jobs/stems."}

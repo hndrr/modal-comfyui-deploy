@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 
 import modal
 
-from comfy_split import model_provenance as provenance, music, stems
+from comfy_split import model_provenance as provenance, music, stems, voice
 from comfy_split.artifact_scan import require_clean, scanner_image
 from comfy_split.dedicated import require_existing_file
 from comfy_split.storage import VOLUME_NAMES
@@ -243,19 +243,27 @@ def install(model, checkpoint="", encoder="", planner="", vae=""):
     root = Path("/models").resolve()
     stage = root / ".split-mcp-downloads"
     destination = root / "audio.cpp" / model
-    if (model not in music.DIRECTORY_FILES and model not in stems.WEIGHTS) or stage.is_symlink() or destination.parent.is_symlink():
+    if model not in music.DIRECTORY_FILES and model not in stems.WEIGHTS and model not in voice.WEIGHTS:
+        raise ValueError("Unknown audio model")
+    if model in voice.WEIGHTS:
+        destination = root / "voice" / model
+    if stage.is_symlink() or destination.parent.is_symlink():
         raise ValueError("Invalid package or staging path")
-    if model in stems.WEIGHTS:
-        repo, name = "audio-cpp/audio.cpp-gguf", stems.WEIGHTS[model]
+    if model in stems.WEIGHTS or model in voice.WEIGHTS:
+        if model in voice.WEIGHTS:
+            repo, name, revision, digest = voice.WEIGHTS[model]
+        else:
+            repo, name = "audio-cpp/audio.cpp-gguf", stems.WEIGHTS[model]
+            revision, digest = STEM_REVISION, STEM_SHA256[model]
         destination = destination.parent / Path(name).name
         if os.path.lexists(destination):
-            raise ValueError("Separation model already exists")
+            raise ValueError("Audio model already exists")
         stage.mkdir(exist_ok=True)
         destination.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=stage) as tmp:
-            meta = provenance.source_metadata(repo, name, STEM_REVISION)
-            src = Path(hf_hub_download(repo, name, revision=STEM_REVISION, local_dir=tmp))
-            record = provenance.verify_file(src, meta, STEM_SHA256[model])
+            meta = provenance.source_metadata(repo, name, revision)
+            src = Path(hf_hub_download(repo, name, revision=revision, local_dir=tmp))
+            record = provenance.verify_file(src, meta, digest)
             require_clean(src)
             provenance.write_receipt(root, destination, record)
             src.rename(destination)

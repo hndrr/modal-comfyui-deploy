@@ -5,8 +5,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import './workflows.css'
-import { UPSCALE_MODELS } from '../src/h3-options.ts'
-import { call, openLink, expand, getLaunch } from './host'
+import { asDedicatedJob, call, openLink, expand, getLaunch } from './host'
 
 type Id = number | string
 type Slot = { name: string; label?: string; type?: unknown; link?: number | null; links?: number[] | null; widget?: { name: string } }
@@ -415,16 +414,6 @@ function ParamsView({ g, choices, order, filter, isSub, setProp, enter }: {
   )
 }
 
-const asDedicatedJob = (raw: unknown): { tool: string; note: string; arguments: Record<string, unknown> } | null => {
-  const r = obj(raw)
-  if ((r.backend !== 'sdcpp' && r.backend !== 'tela' && r.backend !== 'music' && r.backend !== 'seedvr2' && !UPSCALE_MODELS.some(model => model === r.backend)) || !r.arguments || typeof r.arguments !== 'object' || Array.isArray(r.arguments)) return null
-  return {
-    tool: typeof r.tool === 'string' && r.tool ? r.tool : (r.backend === 'sdcpp' ? 'generate_sdcpp' : r.backend === 'tela' ? 'generate_h3' : r.backend === 'music' ? 'generate_music' : 'upscale_video'),
-    note: typeof r.note === 'string' && r.note ? r.note : '下の引数を使って専用ツールから再実行できます。',
-    arguments: r.arguments as Record<string, unknown>,
-  }
-}
-
 // request changes on every "edit workflow" click, so choosing the same job again re-runs the load (or the unsaved-changes prompt).
 export function Workflows({ promptId, initial, filename, request, onJob }: { promptId?: string; initial?: unknown; filename?: string; request: number; onJob: (id: string) => void }) {
   const [wf, setWf] = useState<Workflow | null>(null)
@@ -460,7 +449,7 @@ export function Workflows({ promptId, initial, filename, request, onJob }: { pro
   const operation = useRef(false)
   const busy = operating || loadingSource
   const [note, setNote] = useState('')
-  const [dedicatedJob, setDedicatedJob] = useState<{ tool: string; note: string; arguments: Record<string, unknown> } | null>(null)
+  const [dedicatedJob, setDedicatedJob] = useState<ReturnType<typeof asDedicatedJob>>(null)
   const [errors, setErrors] = useState<string[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
   const [rf, setRf] = useState<ReactFlowInstance | null>(null)

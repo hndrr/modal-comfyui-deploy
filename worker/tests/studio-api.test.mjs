@@ -36,6 +36,8 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/sdcpp") return Response.json({prompt_id:SD, number:1, gpu:"L40S", backend:"sdcpp"});
     if (path === "/_remote_mcp/music") return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"music"});
     if (path === "/_remote_mcp/stems") return Response.json({prompt_id:STEMS, number:2, gpu:"L4", backend:"stems"});
+    if (["/_remote_mcp/speech","/_remote_mcp/voice_conversion"].includes(path))
+      return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"voice"});
     if (path === "/_remote_mcp/progress") return Response.json({prompt_id:STEMS,status:"completed"});
     if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
@@ -179,6 +181,37 @@ test("Studio lists only the model folders used by the owner's form", async t => 
     const res=await call("/studio/api/v1/models/"+category+"?offset=0",owner);
     assert.equal(res.status,200);
     assert.deepEqual((await res.json()).models,["example.safetensors"]);
+  }
+});
+
+test("speech REST enforces the same text budget as MCP",async t=>{
+  const {sign,call}=await setup(t);
+  const service=await sign({sub:"",common_name:"studio.access"});
+  for(const [text,status] of [["㍿".repeat(83)+"abcd",200],["㍿".repeat(83)+"abcde",409],
+      ["Ａ".repeat(334),409],["Ǖ\u0323".repeat(250),409]]){
+    const body=JSON.stringify({request_id:"speech",text,duration:60,voice_ref:"ref.wav"});
+    assert.equal((await call("/studio/api/v1/jobs/speech",service,{method:"POST",body})).status,status);
+  }
+});
+
+test("voice jobs require owner or registered service authentication and preserve the input roles",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const other=await sign({sub:"user",email:"other@example.com"});
+  const unknown=await sign({sub:"",common_name:"other.access"});
+  for (const [route,args] of [["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
+                             ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
+    const url="/studio/api/v1/jobs/"+route;
+    const init={method:"POST",headers:{Origin:"https://"+host},body:JSON.stringify({request_id:route,...args})};
+    for(const token of ["",other,unknown])assert.equal((await call(url,token,init)).status,403);
+    for(const token of [owner,service]){
+      assert.equal((await (await call(url,token,init)).json()).backend,"voice");
+      const request=hits.at(-1);
+      assert.equal(request.url,origin+"/_remote_mcp/"+route.replace("-","_"));
+      assert.equal(request.headers.get("Idempotency-Key"),"remote-mcp:"+route);
+      assert.deepEqual(await request.json(),args);
+    }
   }
 });
 
