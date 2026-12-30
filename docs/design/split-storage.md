@@ -9,7 +9,7 @@ Split専用Volumeを4つから2つにまとめる。Managerと通常の生成物
 | Volume | 内容 | マウント先 |
 | --- | --- | --- |
 | `comfy-split-environments` | 初期環境、使用中の環境、編集中の候補 | `/environments` |
-| `comfy-split-data` | `user/`: 設定・ワークフロー、`state/`: 制御状態、`jobs/`: GPU実行記録 | `/split-data` |
+| `comfy-split-data` | `user/`: 設定・ワークフロー、`state/`: 制御状態、`jobs/`: GPU実行記録、`voices/` に CPU 音声合成用の話者ファイルを保存 | `/split-data` |
 
 `comfy-model`、`comfy-inputs`、`comfy-outputs`は引き続き共有する。
 制御状態はComfyUIのユーザーディレクトリの外に置く。

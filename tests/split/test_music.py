@@ -66,28 +66,96 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
         self.volumes["output"].commit.aio.assert_not_awaited()
 
-    def test_speech_preserves_text_for_audio_cpp(self):
+    def cpu_speech(self):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
-        self.enterContext(patch.object(voice, "package", return_value=self.root / "model.gguf"))
-        (self.root / "ref.wav").touch()
+        self.enterContext(patch.object(storage, "VOICES", self.root / "data/voices"))
+        (self.root / "voice").mkdir()
+        (self.root / "voice" / voice.WEIGHTS["irodori_cpu"][1]).write_bytes(b"GGUF")
+        ref = self.root / "ref.wav"
+        ref.write_bytes(b"first")
+        args = voice.normalize_request("synthesize_speech", {"device": "CPU", "text": "今夜", "duration": 2.5,
+                                                            "voice_ref": ref.name})[0]
+        return ref, args
+
+    async def test_cpu_speaker_persists_until_reference_changes_or_disappears(self):
+        ref, args = self.cpu_speech()
+
+        async def cli(*cmd, **kwargs):
+            if cmd[:2] == ("irodori-cpu", "voice"):
+                Path(cmd[3]).write_bytes(b"speaker")
+            else:
+                self.assertEqual(cmd[:2], ("irodori-cpu", "say"))
+                self.assertEqual(cmd[cmd.index("--seconds")+1], "2.5")
+                self.assertEqual(Path(cmd[cmd.index("--voice")+1]).read_bytes(), b"speaker")
+                with wave.open(cmd[cmd.index("-o")+1], "wb") as wav:
+                    wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                    wav.writeframes(bytes(80032))
+            return SimpleNamespace(returncode=0, wait=AsyncMock())
+
+        runner = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
+        for line, data in (("今夜", b"first"), ("明日", b"first"), ("来週", b"second")):
+            ref.write_bytes(data)
+            result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": dict(args, text=line)})
+            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual(result["history"]["duration_seconds"], 2.501)
+        self.assertEqual([c.args[1] for c in runner.await_args_list], ["voice", "say", "say", "voice", "say"])
+        ref.unlink()
+        with self.assertRaisesRegex(ValueError, "not found"):
+            voice.command(args, self.root, self.root / "out.wav")
+
+    async def test_cpu_speaker_creation_can_be_interrupted_and_reports_stderr(self):
+        ref, args = self.cpu_speech()
+        child = SimpleNamespace(returncode=None, pid=123, wait=AsyncMock())
+
+        async def encode(*cmd, stderr, start_new_session, **kwargs):
+            self.assertEqual(cmd[:2], ("irodori-cpu", "voice"))
+            self.assertTrue(start_new_session)
+            Path(cmd[3]).write_bytes(b"partial")
+            stderr.write(b"speaker encoder failed")
+            return child
+
+        runner = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=encode))
+        self.messages.aio.return_value = [{"type": "interrupt"}]
+        with patch.object(dedicated.os, "killpg") as kill:
+            result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": args})
+            self.assertEqual(result["status"], "cancelled", result)
+            kill.assert_called_once_with(child.pid, dedicated.signal.SIGKILL)
+            child.wait.assert_awaited_once()
+        child.returncode = 1
+        self.messages.aio.return_value = []
+        result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": args})
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("speaker encoder failed", result["error"])
+        self.assertEqual(runner.await_count, 2)
+        self.assertFalse(list(storage.VOICES.iterdir()))
+        self.volumes["output"].commit.aio.assert_not_called()
+
+    def test_speech_preserves_text_for_both_clis(self):
+        ref, _ = self.cpu_speech()
+        (self.root / "voice" / Path(voice.WEIGHTS["irodori_gpu"][1]).name).write_bytes(b"GGUF")
         for text in ("すご～い！", "①駅に着く。", "………", " [Ａ]㍿ "):
-            with self.subTest(text=text):
-                request = {"text": text, "duration": 2, "voice_ref": "ref.wav"}
-                args, _, _ = voice.normalize_request("synthesize_speech", request)
-                cmd = voice.command(args, self.root, self.root / "out.wav")
-                self.assertEqual(cmd[cmd.index("--text") + 1], text)
+            for device in ("L4", "CPU"):
+                with self.subTest(text=text, device=device):
+                    request = {"text": text, "duration": 2, "voice_ref": ref.name, "device": device}
+                    args, _, _ = voice.normalize_request("synthesize_speech", request)
+                    with dedicated.cli_steps(voice.command(args, self.root, self.root / "out.wav")) as steps:
+                        for cmd, _ in steps:
+                            if cmd[:2] == ["irodori-cpu", "voice"]:
+                                Path(cmd[3]).write_bytes(b"speaker")
+                    self.assertEqual(cmd[cmd.index("--text") + 1], text)
 
     def test_speech_text_byte_budget(self):
         for text in (
             "が" * 333 + "a", "漢" * 333 + "a", "a" * 1000, "🫠" * 250, "㍿" * 83 + "abcd",
             "[" + "Ａ" * 332 + "]aa", "㍿Ａ" * 66 + "a" * 10, "Ǖ\u0323" * 142 + "a" * 6,
         ):
-            with self.subTest(prefix=text[:2]):
-                request = {"text": text, "duration": 60, "voice_ref": "ref.wav"}
-                args, _, _ = voice.normalize_request("synthesize_speech", request)
-                self.assertEqual(args["text"], text)
-                with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
-                    voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
+            for device in ("L4", "CPU"):
+                with self.subTest(prefix=text[:2], device=device):
+                    request = {"text": text, "duration": 60, "voice_ref": "ref.wav", "device": device}
+                    args, _, _ = voice.normalize_request("synthesize_speech", request)
+                    self.assertEqual(args["text"], text)
+                    with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
+                        voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
 
     def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
         import runpy

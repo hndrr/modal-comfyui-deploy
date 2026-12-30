@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -41,6 +42,8 @@ class Volume:
         self.events.append("delete:" + name)
         path = self.root / name.lstrip("/")
         if path.is_dir() and not path.is_symlink():
+            if not recursive:
+                raise IsADirectoryError(name)
             shutil.rmtree(path)
         else:
             path.unlink()
@@ -173,6 +176,107 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
                 None, None, volumes)
         self.assertTrue(result["history_expired"])
         process.start.assert_not_awaited()
+
+    async def test_empty_speaker_folder_cleanup_cannot_delete_a_concurrent_script_write(self):
+        from comfy_split import voice
+
+        data = self.volumes["data"]
+        root = data.root / "voices"
+        folder = root / "ref.wav"
+        folder.mkdir(parents=True)
+        self.volumes["input"] = Volume(self.root / "input", self.events)
+        ref = self.root / "input/ref.wav"
+        ref.write_bytes(b"wav")
+        self.enterContext(patch.object(storage, "VOICES", root))
+        name = voice.speaker_name(hashlib.sha256(ref.read_bytes()))
+        steps = voice.speech_steps({"text": "はい", "duration": 1}, ref, "model", name, "out")
+        self.addCleanup(steps.close)
+
+        async def remove(path, recursive=False):
+            if path == "/voices/ref.wav":
+                # Start a standalone writer after the empty check, just before the recursive delete.
+                encode, _ = next(steps)
+                Path(encode[3]).write_bytes(b"speaker")
+            await data.remove(path, recursive)
+
+        with patch.object(data.remove_file, "aio", remove):
+            await self.control.cleanup_storage()
+        self.assertFalse(folder.exists())
+        self.assertGreater(self.control.cleanup_due, time.monotonic() + 290)
+        await storage.prune_speakers(self.volumes)
+        say, _ = next(steps)
+        speaker = Path(say[say.index("--voice") + 1])
+        await storage.prune_speakers(self.volumes)
+        self.assertEqual(speaker.read_bytes(), b"speaker")
+        ref.unlink()
+        await storage.prune_speakers(self.volumes)
+        self.assertFalse(speaker.exists())
+
+    async def test_prune_speakers_tracks_wav_contents_model_and_encoder(self):
+        from comfy_split import voice
+
+        self.volumes["input"] = Volume(self.root / "input", self.events)
+        ref = self.root / "input/ref.wav"
+        folder = self.root / "data/voices/ref.wav"
+        folder.mkdir(parents=True)
+        ref.write_bytes(b"first")
+
+        def save():
+            path = folder / voice.speaker_name(hashlib.sha256(ref.read_bytes()))
+            path.touch()
+            return path
+
+        replaced = save()
+        ref.write_bytes(b"second")
+        with patch.object(voice, "IRODORI_VERSION", "old"):
+            old_tool = save()
+        with patch.dict(voice.WEIGHTS, irodori_cpu=("", "", "", "old")):
+            old_model = save()
+        current = save()
+        await self.control.cleanup_storage()
+        self.assertTrue(current.is_file())
+        with patch.object(storage, "VOICES", folder.parent):
+            steps = voice.speech_steps({"text": "声", "duration": 1}, ref, "model", current.name, "out")
+            say, _ = next(steps)
+            self.assertEqual(say[say.index("--voice") + 1], str(current))
+        for stale in (replaced, old_tool, old_model):
+            self.assertFalse(stale.exists())
+        ref.unlink()
+        await storage.prune_speakers(self.volumes)
+        self.assertFalse(folder.exists())
+
+    async def test_prune_orphaned_speaker_writes_only_when_idle_and_only_in_voices(self):
+        self.volumes["input"] = Volume(self.root / "input", self.events)
+        data = self.root / "data"
+        folder = data / "voices/ref.wav"
+        legacy = folder / "tmpabcd/speaker.voice.gguf"
+        legacy.parent.mkdir(parents=True)
+        pending = folder / (".pending-" + "1" * 32 + ".voice.gguf")
+        saved = folder / ("2" * 64 + ".voice.gguf")
+        abandoned = folder.parent / pending.name
+        for file in (legacy, pending, abandoned, saved):
+            file.touch()
+            os.utime(file, (0, 0))
+        fresh = folder / (".pending-" + "3" * 32 + ".voice.gguf")
+        outside = data / "ref.wav" / saved.name
+        outside.parent.mkdir()
+        unrelated = folder / "other.gguf"
+        link = folder / ("4" * 64 + ".voice.gguf")
+        for file in (fresh, outside, unrelated):
+            file.touch()
+        link.symlink_to(outside)
+        self.control.voice_cpu_worker = SimpleNamespace(get_current_stats=remote_mock(
+            SimpleNamespace(num_total_runners=1, backlog=0)))
+        await self.control.cleanup_storage()
+        for file in (legacy, pending, abandoned, saved):
+            self.assertTrue(file.is_file())
+        self.control.voice_cpu_worker = None
+        self.control.cleanup_due = 0
+        await self.control.cleanup_storage()
+        for file in (legacy.parent, pending, abandoned, saved):
+            self.assertFalse(file.exists())
+        for file in (fresh, outside, unrelated, link):
+            self.assertTrue(file.is_file())
 
     async def test_commit_failure_keeps_all_recovery_files(self):
         self.volumes["data"].commit.aio.side_effect = OSError("commit failed")

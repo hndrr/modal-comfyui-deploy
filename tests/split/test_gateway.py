@@ -328,8 +328,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             ("speech", dict(synth, text="あ" * 3000, duration=60), "1000"),
             ("speech", dict(synth, text="㍿" * 84), "1000"),
             ("speech", dict(synth, text="Ǖ\u0323" * 250), "1000"),
+            ("speech", dict(synth, text=("あ" * 29 + "。") * 100, duration=60, device="CPU"), "1000"),
             ("speech", {"text": "はい", "duration": 1}, "voice_ref"),
             ("speech", dict(synth, voice_ref="../ref.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, device="CPU"), "Choose"),
             ("voice_conversion", {"voice_ref": "ref.wav"}, "filename"),
             ("voice_conversion", dict(convert, filename="missing.wav"), "filename"),
             ("speech", dict(synth, voice_ref="short.wav"), "voice_ref"),
@@ -347,18 +349,20 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.control.music_workers["L4"] = worker
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
         self.control.voice_cpu_worker = cpu
-        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"})]:
+        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"}),
+                            ("speech", dict(synth, device="CPU"))]:
             path = "/_remote_mcp/" + route
-            headers = {**common, "Idempotency-Key": "remote-mcp:" + route}
+            headers = {**common, "Idempotency-Key": "remote-mcp:" + route + body.get("device", "")}
             self.assertEqual((await self.client.post(path, json=body)).status, 403)
             r = await self.client.post(path, json=body, headers=headers)
             self.assertEqual(r.status, 200, await r.text())
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
-            if route == "transcription":
+            if route == "transcription" or body.get("device") == "CPU":
                 spec = cpu.spawn.aio.await_args.args[0]
                 self.assertNotIn("allocation", spec)
+                self.assertEqual(spec["id"], key)
                 self.assertEqual(job["gpu"], "CPU")
                 self.assertEqual(dedicated.job_workflow_payload(job)["arguments"], body)
                 continue

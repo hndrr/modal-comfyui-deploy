@@ -22,12 +22,14 @@ UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
 COMFY, TELA, MCP = UPSTREAMS
 AUDIO = "0xShug0/audio.cpp"
 SPEECH = "nyosegawa/speech.cpp"
-AUDIO_PINS = {AUDIO: music.VERSION, SPEECH: voice.SPEECH_VERSION}
+IRODORI = "nyosegawa/irodori-cpu"
+AUDIO_PINS = {AUDIO: music.VERSION, SPEECH: voice.SPEECH_VERSION, IRODORI: voice.IRODORI_VERSION}
 MODAL = "pypi/modal"
 GRADIO = "pypi/gradio"
 PYPI_NAMES = {MODAL: "Modal SDK", GRADIO: "Gradio"}
 STABLE_VERSION = r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?"
 SCOPE = {
+    IRODORI: "Linux x64 CPU 配布物と SHA256SUMS、モデル・話者ファイルの互換性、voice と say の引数、WAV の形式と実測秒数。",
     SPEECH: "Linux x64 CPU 配布物と SHA256SUMS、Haas-ja-v1.5 の GGUF 互換性、verbatim の引数、区間・トークンの時刻付き JSON。",
     AUDIO: "CUDA 版のビルド、作曲と音源分離の引数・出力形式・尺、Irodori-TTS v5 の参照音声と指定尺、MioCodec v2 の声質変換。",
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",

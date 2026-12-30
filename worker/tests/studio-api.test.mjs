@@ -210,6 +210,7 @@ test("voice jobs require owner or registered service authentication and preserve
   const other=await sign({sub:"user",email:"other@example.com"});
   const unknown=await sign({sub:"",common_name:"other.access"});
   for (const [route,args] of [["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
+                             ["speech",{text:"今夜",duration:1.5,voice_ref:"ref.wav",device:"CPU"}],
                              ["transcription",{filename:"source.wav"}],
                              ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
     const url="/studio/api/v1/jobs/"+route;

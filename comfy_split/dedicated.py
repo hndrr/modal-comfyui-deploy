@@ -1,6 +1,6 @@
 """Shared admission and execution helpers for standalone inference workers."""
 import asyncio
-from contextlib import nullcontext, suppress
+from contextlib import closing, nullcontext, suppress
 import json
 import os
 import queue
@@ -106,6 +106,36 @@ def job_workflow_payload(job):
     return None
 
 
+def cli_steps(cmd):
+    """A single argv or a generator that advances only after each successful command."""
+    return nullcontext(((cmd, None),)) if isinstance(cmd, list) else closing(cmd)
+
+
+async def _run_step(cmd, timeout_seconds, stdout, log, commands, job_id, backend):
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=stdout, stderr=log, start_new_session=True)
+    timeout = asyncio.timeout(timeout_seconds)
+    try:
+        async with timeout:
+            while proc.returncode is None:
+                messages = await commands.get_many.aio(20, block=False, partition=job_id)
+                if any(msg.get("type") == "interrupt" for msg in messages):
+                    return False
+                await asyncio.sleep(0.5)
+    except TimeoutError:
+        if timeout.expired():
+            raise TimeoutError(f"{backend} generation timed out after {timeout_seconds}s") from None
+        raise
+    finally:
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+    if proc.returncode:
+        log.seek(max(0, log.tell() - 1500))
+        raise RuntimeError(log.read().decode(errors="replace"))
+    return True
+
+
 async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output=None, parts=(), read_stdout=None):
     """Run a CLI with Split cancellation, replay and durable publication."""
     events, commands, volumes = modal_resources(("models", "output", "data")) if backend in ("music", "stems") else modal_resources()
@@ -133,33 +163,15 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
             with ((Path(tmp) / "render.log").open("w+b") as log,
                   (output.open("wb") if read_stdout else nullcontext(log)) as stdout):
                 timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
-                proc = await asyncio.create_subprocess_exec(
-                    *command(spec[backend], Path(storage.MOUNTS["models"]), output),
-                    stdout=stdout, stderr=log, start_new_session=True)
-                timeout = asyncio.timeout(timeout_seconds)
+                cmd = await asyncio.to_thread(command, spec[backend], Path(storage.MOUNTS["models"]), output)
                 cancelled = False
-                try:
-                    async with timeout:
-                        while proc.returncode is None:
-                            messages = await commands.get_many.aio(20, block=False, partition=job_id)
-                            if any(msg.get("type") == "interrupt" for msg in messages):
-                                cancelled = True
-                                break
-                            await asyncio.sleep(0.5)
-                except TimeoutError:
-                    if timeout.expired():
-                        raise TimeoutError(f"{backend} generation timed out after {timeout_seconds}s") from None
-                    raise
-                finally:
-                    if proc.returncode is None:
-                        with suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
-                    await proc.wait()
+                with cli_steps(cmd) as steps:
+                    for argv, limit in steps:
+                        if not await _run_step(argv, limit or timeout_seconds, stdout, log, commands, job_id, backend):
+                            cancelled = True
+                            break
                 if cancelled:
                     result = {"status": "cancelled"}
-                elif proc.returncode:
-                    log.seek(max(0, log.tell() - 1500))
-                    raise RuntimeError(log.read().decode(errors="replace"))
                 else:
                     metadata, outputs = {}, {}
                     if read_stdout:

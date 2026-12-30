@@ -139,6 +139,7 @@ class Controller:
                 entries = [entry async for entry in self.volumes["output"].iterdir.aio(path, recursive=False)]
                 if not entries:
                     await self.volumes["output"].remove_file.aio(path, recursive=True)
+        await storage.prune_speakers(self.volumes)
         self.cleanup_due = time.monotonic() + 300
         if any(plan[key] for key in ("expired_jobs", "receipts", "environments", "temporary_files")):
             log.info("Storage cleanup: %s", {key: len(plan[key]) for key in (

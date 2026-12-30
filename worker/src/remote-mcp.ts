@@ -385,9 +385,9 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:`Synthesize Japanese text with Irodori-TTS v5. ${speechTextLimit} Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
+    description:`Synthesize Japanese text with Irodori-TTS v5. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
     annotations:voiceAnnotations,
-    inputSchema:{...voiceRequest,text:z.string().min(1),duration:z.number().min(0.5).max(60)}
+    inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
   server.registerTool("convert_voice",{
     description:"Convert the source speech WAV (filename) to the voice of another uploaded WAV (voice_ref) with MioCodec v2 on GPU. Both inputs must be 0.5-60 second PCM WAVs. No transcript required. Use get_job_progress and get_audio. Reuse request_id on retry.",
