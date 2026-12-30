@@ -4,6 +4,32 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
+test("speech MCP rejects oversized Japanese text before submission",async()=>{
+  for(const text of ["あ".repeat(3000),"㍿".repeat(61)]){
+    const params={name:"synthesize_speech",arguments:{request_id:"long",text,voice_ref:"ref.wav",duration:60}};
+    const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+      "content-type":"application/json",accept:"application/json, text/event-stream"},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
+    const {result}=await (await remoteMcp(request,()=>assert.fail("unexpected submission"),"https://test.example")).json();
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,/240/);
+  }
+});
+
+test("MCP progress reports expired transcripts without trying to deliver media",async()=>{
+  const prompt_id="11111111-2222-4333-8444-555555555555";
+  const progress={prompt_id,status:"completed",transcript_expired:true};
+  const paths=[];
+  const send=async path=>{
+    paths.push(path);
+    return Response.json(path==="/split/startup"?{ready:true}:progress);
+  };
+  const result=await callSplit(send,"get_job_progress",{prompt_id},undefined,undefined,undefined,{});
+  assert.deepEqual(result.structuredContent,progress);
+  assert.deepEqual(JSON.parse(result.content[0].text),progress);
+  assert.deepEqual(paths,["/split/startup","/_remote_mcp/progress"]);
+});
+
 test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
   for(const [name,path,args] of [
     ["synthesize_speech","speech",{text:"おはよう",duration:2,voice_ref:"ref.wav",device:"CPU"}],

@@ -308,13 +308,41 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         common = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"}
         synth = {"voice_ref": "ref.wav", "text": "おはよう", "duration": 2.5}
         convert = {"voice_ref": "ref.wav", "filename": "source.wav"}
-        for route, body in [("speech", dict(synth, duration=True)), ("speech", dict(synth, duration=61)),
-                            ("speech", dict(synth, voice_ref="../ref.wav")),
-                            ("voice_conversion", dict(convert, device="CPU")),
-                            ("voice_conversion", dict(convert, filename="missing.wav"))]:
+        for name, frames in (("short.wav", 1), ("long.wav", 600 * 8000), ("min.wav", 4000), ("max.wav", 480000)):
+            with wave.open(str(root / name), "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", ""))
+                wav.writeframes(bytes(frames * 2))
+        voice.check_inputs(dict(convert, task="convert_voice", filename="min.wav", voice_ref="max.wav"))
+        with wave.open(str(root / "utterance.wav"), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(20 * 8000 * 2))
+        voice.check_inputs({"task": "transcribe_speech", "filename": "utterance.wav"})
+        broken = bytearray((root / "ref.wav").read_bytes())
+        broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
+        (root / "broken.wav").write_bytes(broken)
+        for route, body, reason in [
+            ("transcription", {"filename": "long.wav"}, "20 seconds"),
+            ("transcription", {"filename": "max.wav"}, "20 seconds"),
+            ("speech", dict(synth, duration=True), "duration"),
+            ("speech", dict(synth, duration=61), "duration"),
+            ("speech", dict(synth, text="あ" * 3000, duration=60), "240"),
+            ("speech", dict(synth, text="㍿" * 61), "240"),
+            ("speech", {"text": "はい", "duration": 1}, "voice_ref"),
+            ("speech", dict(synth, voice_ref="../ref.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, device="CPU"), "Choose"),
+            ("voice_conversion", {"voice_ref": "ref.wav"}, "filename"),
+            ("voice_conversion", dict(convert, filename="missing.wav"), "filename"),
+            ("speech", dict(synth, voice_ref="short.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, filename="long.wav"), "filename"),
+            ("voice_conversion", dict(convert, voice_ref="long.wav"), "voice_ref"),
+            ("speech", dict(synth, voice_ref="broken.wav"), "voice_ref"),
+            ("voice_conversion", dict(convert, filename="broken.wav"), "filename"),
+        ]:
             r = await self.client.post("/_remote_mcp/" + route, json=body,
                                        headers={**common, "Idempotency-Key": "invalid"})
             self.assertEqual(r.status, 409)
+            self.assertIn(reason, (await r.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
         worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-voice")))
         self.control.music_workers["L4"] = worker
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))

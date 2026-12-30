@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import subprocess
 import tempfile
+import unicodedata
 import wave
 
 from comfy_split import music, storage
@@ -13,6 +14,8 @@ from comfy_split.dedicated import require_existing_file, run_cli_worker
 from comfy_split.media_server import parts, regular
 
 NODE = "SplitVoice"
+# Leave room for special tokens even with UTF-8 byte fallback (up to four per character).
+MAX_TEXT = 240
 ROUTES = {"/_remote_mcp/speech": "synthesize_speech", "/_remote_mcp/voice_conversion": "convert_voice",
           "/_remote_mcp/transcription": "transcribe_speech"}
 _AUDIO_REPO = "audio-cpp/audio.cpp-gguf"
@@ -73,8 +76,9 @@ def normalize_request(task, raw):
         args["device"] = device
     if task == "synthesize_speech":
         text, seconds = raw.get("text"), raw.get("duration")
-        if not isinstance(text, str) or not text.strip() or len(text) > 4096 or "\0" in text:
-            raise ValueError("Expected nonempty text up to 4096 characters")
+        if (not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > MAX_TEXT
+                or len(unicodedata.normalize("NFKC", text)) > MAX_TEXT):
+            raise ValueError(f"Expected nonempty text up to {MAX_TEXT} characters before and after NFKC normalization")
         if type(seconds) not in (float, int) or not 0.5 <= seconds <= 60:
             raise ValueError("duration must be 0.5 to 60 seconds")
         args.update(text=text.strip(), duration=seconds)
@@ -87,7 +91,11 @@ def normalize_request(task, raw):
         raise ValueError("Unknown voice task")
     for key in inputs:
         name = raw.get(key)
-        if len(parts(name)) != 1 or not name.lower().endswith(".wav"):
+        try:
+            valid = len(parts(name)) == 1 and name.lower().endswith(".wav")
+        except ValueError:
+            valid = False
+        if not valid:
             raise ValueError(f"Select an uploaded WAV for {key}")
         args[key] = name
     if "task" in raw or raw.keys() - args.keys():
@@ -114,12 +122,19 @@ def check_inputs(args):
         try:
             with regular(Path(storage.MOUNTS["input"]), args[key]) as fd, open(fd, "rb", closefd=False) as src:
                 with wave.open(src) as wav:
-                    if not wav.getnframes() or not wav.getframerate():
-                        raise ValueError("Empty WAV")
+                    if not wav.getframerate() or not wav.getnframes():
+                        raise ValueError(f"Empty or invalid WAV for {key}")
+                    seconds = wav.getnframes() / wav.getframerate()
+                    if args["task"] == "transcribe_speech":
+                        if seconds > 20:
+                            raise ValueError("Split the recording into single utterances of at most 20 seconds each")
+                    # MioCodec attends to the entire clip (~50 frames/s), with quadratic memory cost.
+                    elif not 0.5 <= seconds <= 60:
+                        raise ValueError(f"{key} must be a WAV of 0.5 to 60 seconds")
                     wav.setpos(wav.getnframes() - 1)
                     if len(wav.readframes(1)) != wav.getsampwidth() * wav.getnchannels():
                         raise ValueError("Truncated WAV")
-        except (OSError, EOFError, wave.Error) as exc:
+        except (OSError, EOFError, wave.Error, RuntimeError) as exc:
             raise ValueError(f"Expected an available PCM WAV for {key}") from exc
 
 

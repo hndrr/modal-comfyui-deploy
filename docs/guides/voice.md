@@ -29,6 +29,8 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 `POST /jobs/transcription` または `transcribe_speech` を使います。CPU で speech.cpp v0.20.3 と Haas-ja-v1.5（Q8_0）を実行します。言い直しも残す `verbatim` モードです。
 
+1回に渡せるのは20秒以内の1発話です。全体を一度に認識するため、[複数の文をまとめると文が抜けることがあります](https://github.com/nyosegawa/speech.cpp/blob/v0.20.3/docs/models/haas.md)。長い録音は発話ごとに分けてください。20秒を超える WAV は受付時に拒否します。
+
 ```json
 {"request_id":"transcript-001","filename":"line.wav"}
 ```
@@ -39,11 +41,13 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 {"text":"はい","segments":[{"start":0.16,"end":0.56,"text":"はい"}],"tokens":[{"start":0.16,"end":0.56,"text":"はい"}]}
 ```
 
+本文と時刻はジョブ履歴にだけ残ります。完了から7日以内に `transcript` を保存してください。保持期間が過ぎて履歴が整理された後や手動で履歴を削除した後は、REST と MCP ともに `completed` と `transcript_expired: true` を返します。同じジョブから結果を再取得することはできません。
+
 無音で正常に完了した場合は `{"text":"","segments":[],"tokens":[]}` です。認識の中断や時刻の欠落で `failed` になった場合は `error` を確認します。
 
 ### テキストから合成する
 
-`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`、日本語のテキスト（最大4,096文字）、目標の秒数（0.5〜60）を渡します。
+`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`（0.5〜60秒の PCM WAV）、日本語のテキスト（NFKC 正規化の前後とも最大240文字）、目標の秒数（0.5〜60）を渡します。
 
 ```json
 {"request_id":"speech-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"L4"}
@@ -63,7 +67,7 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 ### 録音したセリフの声質を変える
 
-`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
+`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。どちらも0.5〜60秒の PCM WAV を使います。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
 
 ```json
 {"request_id":"convert-001","filename":"line.wav","voice_ref":"ref.wav"}
@@ -76,6 +80,8 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 中止には `POST /jobs/<prompt_id>/cancel` または `cancel_job` を使います。応答が届かなかったら同じ `request_id` と同じ引数で再送します。内容を変えたら新しい ID を使います。
 
 ## リポジトリの音声処理用スクリプト
+
+スクリプトは入力 WAV をワーカー内で検査します。長さや形式が不正でも、合成・声質変換では GPU が起動するため、事前に手元で確認してください。
 
 入力用 Volume の直下に WAV を用意します。アップロード済みの名前を指定するか、`scripts/modal.sh volume put "$INPUT_VOLUME" ./ref.wav /ref.wav` のように転送します。次の例は Modal で実行し、結果を手元の新規ファイルに保存します。`--request` は上記の JSON から `request_id` を除いたものです。
 

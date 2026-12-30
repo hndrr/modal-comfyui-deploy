@@ -1,5 +1,6 @@
 """Run a voice task on Modal with WAV files already in the input Volume."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -39,8 +40,10 @@ workers["CPU"] = app.function(name="voice_cpu", image=voice.cpu_image(), **cpu_o
 @app.local_entrypoint()
 def main(task: str, request: str, out: str):
     args, device, _ = voice.normalize_request(task, json.loads(request))
-    if Path(out).exists():
+    if os.path.lexists(out):
         raise FileExistsError(out)
+    if not Path(out).parent.is_dir():
+        raise NotADirectoryError(Path(out).parent)
     data, seconds = workers[device].remote(args)
     with open(out, "xb") as file:
         file.write(data)

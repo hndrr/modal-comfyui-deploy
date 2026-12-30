@@ -169,6 +169,8 @@ class Journal:
             # Keep only public replay parameters and pointers to permanent dedicated outputs.
             if job.get("backend") and job["status"] == "completed":
                 from comfy_split.media_server import output_rows
+                if "transcript" in (job.get("history") or {}):
+                    record["transcript_expired"] = True
                 rows = output_rows(job)
                 if rows:
                     compact = {k: job[k] for k in ("id", "status", "created_at", "backend", "gpu", "seconds") if k in job}

@@ -136,6 +136,18 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         os.utime(archive / "preview.png", (0, 0))
         (self.root / "output/final.mp4").write_bytes(b"final")
 
+    async def test_expired_transcript_is_marked_without_retaining_the_text(self):
+        from comfy_split import job_progress
+
+        self.job.update(backend="voice", gpu="CPU", history={"outputs": {}, "transcript": {"text": "はい"}})
+        await self.control.cleanup_storage()
+        record = Journal(self.root / "data/state").data["retired_jobs"][self.job_id]
+        progress = job_progress.snapshot(record)
+        self.assertEqual(progress["status"], "completed")
+        self.assertTrue(progress["transcript_expired"])
+        self.assertNotIn("transcript", progress)
+        self.assertNotIn("はい", json.dumps(record, ensure_ascii=False))
+
     async def test_cleanup_preserves_outputs_and_replay_guards_across_restart(self):
         await self.control.cleanup_storage()
         journal = Journal(self.root / "data/state")

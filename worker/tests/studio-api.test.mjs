@@ -14,6 +14,7 @@ const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECR
 const {privateKey, publicKey} = await generateKeyPair("RS256");
 const SD = "12345678-2222-4333-8444-555555555555", TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
+const EXPIRED = "11111111-2222-4333-8444-555555555558";
 const ASR = "11111111-2222-4333-8444-555555555557";
 const STEMS = "11111111-2222-4333-8444-555555555556";
 
@@ -41,7 +42,9 @@ async function setup(t, bindings={}) {
       return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"voice"});
     if (path === "/_remote_mcp/transcription") return Response.json({prompt_id:ASR, gpu:"CPU", backend:"voice"});
     if (path === "/_remote_mcp/progress") {
-      if ((await r.clone().json()).prompt_id===ASR)
+      const {prompt_id}=await r.clone().json();
+      if (prompt_id===EXPIRED) return Response.json({prompt_id,status:"completed",transcript_expired:true});
+      if (prompt_id===ASR)
         return Response.json({prompt_id:ASR,status:"completed",transcript:{text:"",segments:[],tokens:[]}});
       return Response.json({prompt_id:STEMS,status:"completed"});
     }
@@ -213,11 +216,14 @@ test("voice jobs require owner or registered service authentication and preserve
   }
 });
 
-test("silent transcription succeeds without a media lookup",async t=>{
+test("silent and expired transcriptions return distinct results without media lookups",async t=>{
   const {sign,hits,call}=await setup(t);
   const service=await sign({sub:"",common_name:"studio.access"});
   const result=await (await call("/studio/api/v1/jobs/"+ASR,service)).json();
   assert.deepEqual(result,{prompt_id:ASR,status:"completed",transcript:{text:"",segments:[],tokens:[]}});
+  assert.equal(hits.at(-1).url,origin+"/_remote_mcp/progress");
+  const expired=await (await call("/studio/api/v1/jobs/"+EXPIRED,service)).json();
+  assert.deepEqual(expired,{prompt_id:EXPIRED,status:"completed",transcript_expired:true});
   assert.equal(hits.at(-1).url,origin+"/_remote_mcp/progress");
 });
 

@@ -140,7 +140,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           if (r.status===409) return rejected(r);
           if (!r.ok && r.status!==404) return failure(name+" failed ("+r.status+"); check this prompt_id.");
           const progress=await r.json<Record<string,unknown>>();
-          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript) {
+          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript && !progress.transcript_expired) {
             try {
               const offset=z.number().int().min(0).parse(args.outputs_offset ?? 0),source=mediaSend || send;
               const prompt_id=z.uuid().parse(args.prompt_id).toLowerCase();
@@ -364,16 +364,16 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     device:z.enum(["L4","L40S"]).optional()};
   const voiceAnnotations = {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
   server.registerTool("transcribe_speech",{
-    description:"Transcribe one uploaded Japanese speech WAV verbatim on CPU. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Reuse request_id on retry.",
+    description:"Transcribe one Japanese utterance (PCM WAV, up to 20 seconds) verbatim on CPU. Split longer recordings by utterance first to avoid missing sentences. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Save the result within 7 days of completion. If transcript_expired is true, the result is gone. Reuse request_id on retry.",
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:"Synthesize Japanese text with Irodori-TTS v5. Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded reference WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",
+    description:"Synthesize Japanese text (max 240 characters before and after NFKC normalization) with Irodori-TTS v5. Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",
     annotations:voiceAnnotations,
-    inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1).max(4096),duration:z.number().min(0.5).max(60)}
+    inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1).max(240).refine(t=>[...t.normalize("NFKC")].length<=240,"Maximum 240 characters after NFKC normalization"),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
   server.registerTool("convert_voice",{
-    description:"Convert the source speech WAV (filename) to the voice of another uploaded WAV (voice_ref) with MioCodec v2 on GPU. No transcript required. Use get_job_progress and get_audio. Reuse request_id on retry.",
+    description:"Convert the source speech WAV (filename) to the voice of another uploaded WAV (voice_ref) with MioCodec v2 on GPU. Both inputs must be 0.5-60 second PCM WAVs. No transcript required. Use get_job_progress and get_audio. Reuse request_id on retry.",
     annotations:voiceAnnotations,inputSchema:{...voiceRequest,filename:relative}
   },a=>call("convert_voice",a,browserOrigin));
   server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),
