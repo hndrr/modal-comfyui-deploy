@@ -5,7 +5,8 @@ import wave
 
 from comfy_split.dedicated import require_existing_file, run_cli_worker
 
-REVISION = "5c3becb5bbab461a4e5bc7ec9eb4d67fa81a3222"
+VERSION = "v0.9.9"
+REVISION = "488cdc6f4b2e16ce01f000c5d93e717e70c0ff76"
 CLI = "/opt/audio.cpp/build/bin/audiocpp_cli"
 NODE = "SplitAudioCpp"
 GPUS = ("L4", "L40S")

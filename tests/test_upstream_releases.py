@@ -10,6 +10,20 @@ from scripts import notify_upstream_releases as watcher
 
 
 class UpstreamReleaseTests(unittest.TestCase):
+    def test_audio_updates_compare_stable_tags_against_installed_version(self):
+        def release(tag, **fields):
+            return dict(id=tag, tag_name=tag, published_at="2026-12-02T00:00:00Z",
+                        html_url="https://example.org/" + tag, draft=False, prerelease=False) | fields
+
+        releases = [release("v0.9.8"), release("v0.9.9"), release("v0.9.10-preview"),
+                    release("v0.9.10"), release("v0.10.0"), release("v0.10.1", prerelease=True),
+                    release("v1.0.0", draft=True, published_at=None)]
+        for source in watcher.AUDIO_PINS:
+            with (self.subTest(source=source), patch.object(watcher, "AUDIO_PINS", {source: "v0.9.9"}),
+                  patch.object(watcher, "api_items", return_value=releases)):
+                self.assertCountEqual([(r.tag, r.previous) for r in watcher.stable_releases(source)],
+                                      [("v0.10.0", "v0.9.9"), ("v0.9.10", "v0.9.9")])
+
     def test_external_references_stay_out_of_quoted_changes(self):
         notes = ("- [Improve sampling](https://github.com/example/upstream/pull/12) (#12)\n"
                  "- [Fix caching](/example/other/issues/34) (example/other#34)\n"
@@ -129,6 +143,7 @@ class UpstreamReleaseTests(unittest.TestCase):
                         html_url=f"https://example.org/releases/v{number}", prerelease=False, draft=False) | fields
 
         releases = {
+            **{source: [release(11, 4, tag_name="v99.0.0")] for source in watcher.AUDIO_PINS},
             "Comfy-Org/ComfyUI": [
                 release(6, 4), release(4, 3, body="## What's Changed\n- Fix sampling by @alice in https://github.com/test/repo/pull/10"), release(3, 2), release(2, 2, prerelease=True),
                 release(1, 1), release(0, 1, published_at="2026-11-29T01:00:00Z"),
@@ -212,11 +227,12 @@ class UpstreamReleaseTests(unittest.TestCase):
             "ComfyUI の安定版の更新を確認する",
             "tela の更新を MCP・Studio に反映するか確認する",
             "comfyui-mcp の安定版の更新を確認する",
+            *(source.split("/")[1] + " の安定版の更新を確認する" for source in watcher.AUDIO_PINS),
             "Modal SDK の安定版の更新を確認する",
         ])
 
     def test_follow_up_uses_open_issue_and_starts_a_new_one_after_closure(self):
-        source = watcher.TELA
+        source = watcher.AUDIO
         issue = {"number": 12, "state": "open", "comments": 1, "body": watcher.marker(source, "1") + "\r\n"}
         current = {"state": "open"}
         comments = [{"user": {"login": "contributor"}, "body": watcher.marker(source, "2")}]

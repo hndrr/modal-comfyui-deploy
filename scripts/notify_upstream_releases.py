@@ -15,16 +15,19 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import quote
 from urllib.request import urlopen
 
-from comfy_split import flashvsr, relayvsr
+from comfy_split import flashvsr, music, relayvsr
 
 
 UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
 COMFY, TELA, MCP = UPSTREAMS
+AUDIO = "0xShug0/audio.cpp"
+AUDIO_PINS = {AUDIO: music.VERSION}
 MODAL = "pypi/modal"
 GRADIO = "pypi/gradio"
 PYPI_NAMES = {MODAL: "Modal SDK", GRADIO: "Gradio"}
 STABLE_VERSION = r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?"
 SCOPE = {
+    AUDIO: "CUDA 版のビルド、作曲と音源分離の引数・出力形式・尺、Irodori-TTS v5 の参照音声と指定尺、MioCodec v2 の声質変換。",
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
     TELA: "H3 と RelayVSR X2/X4 が使う共通の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
           "引数、プリセットを generate_h3 や Studio に公開するか、この Issue で判断します。"
@@ -93,6 +96,13 @@ def stable_releases(upstream):
         previous = ""
         for r in sorted(releases, key=lambda r: (r["published_at"] or "", r["id"])):
             if r["draft"] or r["prerelease"]:
+                continue
+            if pin := AUDIO_PINS.get(upstream):
+                # GitHub also labels some preview builds as ordinary releases.
+                tag = r["tag_name"]
+                if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or version_key(tag[1:]) <= version_key(pin[1:]):
+                    continue
+                yield Release(upstream, tag, tag, r["published_at"], r["html_url"], r.get("body") or "", pin)
                 continue
             yield Release(upstream, r["tag_name"], str(r["id"]), r["published_at"], r["html_url"], r.get("body") or "", previous)
             previous = r["tag_name"]
@@ -340,7 +350,7 @@ def notify_releases(repository, installed_at):
             failures.append(error)
 
     count = 0
-    for source in (*UPSTREAMS, *PYPI_NAMES):
+    for source in (*UPSTREAMS, *AUDIO_PINS, *PYPI_NAMES):
         with check(source):
             entries = []
             for release in stable_releases(source):

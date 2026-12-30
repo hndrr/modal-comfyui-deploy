@@ -64,7 +64,7 @@ Studio ホストと Split ホストを同じブラウザ用 [Cloudflare Access �
 
 ### 作曲に使うモデル
 
-[audio.cpp](https://github.com/0xShug0/audio.cpp/tree/5c3becb5) の CUDA 版 CLI を使用します。利用するモデルの配布条件とライセンスを確認し、モデル Volume の `audio.cpp/` に [music.py](../../comfy_split/music.py) の `PACKAGES` に対応するファイルを配置します。YuE2 はディレクトリの中に `YUE_FILES` の全ファイルが必要です。CPU で不足と空ファイルを検出すると、受付前に理由を返します。自動ダウンロードは行いません。
+[audio.cpp v0.9.9](https://github.com/0xShug0/audio.cpp/tree/488cdc6f4b2e16ce01f000c5d93e717e70c0ff76) の CUDA 版 CLI を使用します。利用するモデルの配布条件とライセンスを確認し、モデル Volume の `audio.cpp/` に [music.py](../../comfy_split/music.py) の `PACKAGES` に対応するファイルを配置します。YuE2 はディレクトリの中に `YUE_FILES` の全ファイルが必要です。CPU で不足と空ファイルを検出すると、受付前に理由を返します。自動ダウンロードは行いません。
 
 | モデル | 引数 | 用途 |
 | --- | --- | --- |
