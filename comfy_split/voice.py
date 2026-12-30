@@ -61,6 +61,21 @@ def cpu_image():
             .add_local_python_source("comfy_split", copy=True))
 
 
+def speech_text_fits(text):
+    # The CLI preserves tags and applies speech-specific substitutions before NFKC.
+    # Budget both forms per code point without changing the text it receives.
+    size = 0
+    for char in text:
+        size += max(len(char.encode()), len(unicodedata.normalize("NFKC", char).encode()))
+        # A combining diacritic can expand the previous character by up to three
+        # bytes in Unicode 15 and 17 (e.g. U+01D5 + U+0323 goes from 4 to 7).
+        if "\u0300" <= char <= "\u036f":
+            size += 3
+        if size > MAX_TEXT_BYTES:
+            return False
+    return True
+
+
 def normalize_request(task, raw):
     if not isinstance(raw, dict):
         raise ValueError("Expected a voice request")
@@ -75,13 +90,12 @@ def normalize_request(task, raw):
         args["device"] = device
     if task == "synthesize_speech":
         text, seconds = raw.get("text"), raw.get("duration")
-        # Pass the measured text to the model, which otherwise skips NFKC inside tags.
-        text = unicodedata.normalize("NFKC", text) if isinstance(text, str) else ""
-        if not text.strip() or "\0" in text or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
-            raise ValueError(f"Expected nonempty text up to {MAX_TEXT_BYTES} UTF-8 bytes after NFKC normalization")
+        if not isinstance(text, str) or not speech_text_fits(text) or not text.strip() or "\0" in text:
+            raise ValueError(f"Expected nonempty text within {MAX_TEXT_BYTES} UTF-8 bytes "
+                             "(larger of original and NFKC per character, plus 3 per U+0300–U+036F mark)")
         if type(seconds) not in (float, int) or not 0.5 <= seconds <= 60:
             raise ValueError("duration must be 0.5 to 60 seconds")
-        args.update(text=text.strip(), duration=seconds)
+        args.update(text=text, duration=seconds)
         inputs = ("voice_ref",)
     elif task == "transcribe_speech":
         inputs = ("filename",)

@@ -52,13 +52,24 @@ async function rejected(response: Response): Promise<CallToolResult> {
 }
 
 const speechTextBytes = 1000;
+const speechTextLimit = `Maximum ${speechTextBytes} UTF-8 bytes (about 333 Japanese characters). Count the larger of the original and NFKC sizes per code point, plus 3 bytes per U+0300–U+036F combining mark.`;
+
+// JSON Schema maxLength counts characters. Mirror voice.speech_text_fits for REST and MCP.
+function speechTextFits(text:string) {
+  const encoder=new TextEncoder();
+  let size=0;
+  for(const char of text) {
+    size+=Math.max(encoder.encode(char).length,encoder.encode(char.normalize("NFKC")).length);
+    if(char>="\u0300" && char<="\u036f")size+=3;
+    if(size>speechTextBytes)return false;
+  }
+  return true;
+}
 
 // Only a tool invocation may call send(). No polling survives this invocation.
 export async function callSplit(send:Send, name:string, args:Record<string,unknown>, browserOrigin?:string, blobHosts?:string, mediaSend?:Send, delivery?:MediaDelivery|null): Promise<CallToolResult> {
-  // JSON Schema maxLength counts characters. Check normalized bytes for both REST and MCP.
-  if(name==="synthesize_speech" && typeof args.text==="string" &&
-      new TextEncoder().encode(args.text.normalize("NFKC")).byteLength>speechTextBytes)
-    return failure(`Request rejected with HTTP 409. Maximum ${speechTextBytes} UTF-8 bytes after NFKC normalization.`);
+  if(name==="synthesize_speech" && typeof args.text==="string" && !speechTextFits(args.text))
+    return failure(`Request rejected with HTTP 409. ${speechTextLimit}`);
   // Leave room under Workers Free's subrequest limit for authentication and CPU readiness.
   if(delivery && name==="list_outputs" && (args.limit===undefined || typeof args.limit==="number" && args.limit>32))
     args={...args,limit:32};
@@ -374,7 +385,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:`Synthesize Japanese text (max ${speechTextBytes} UTF-8 bytes after NFKC normalization) with Irodori-TTS v5. Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
+    description:`Synthesize Japanese text with Irodori-TTS v5. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
     annotations:voiceAnnotations,
     inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
