@@ -428,6 +428,37 @@ test("MV projects retain cues, references and positions, and rejected saves pres
   assert.deepEqual((await (await call(path,owner)).json()).timeline,{...timeline,mv});
 });
 
+test("project saves retain visual swaps and lip sync, including videos used only by a swap",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const path="/studio/api/v1/projects/"+TELA;
+  const sources=["camera","base","take"].map(id=>({id,kind:"video",name:id,file:id+".mp4"}));
+  sources.push({id:"still",kind:"image",name:"Still",file:"still.jpg"});
+  const track={id:"sound",name:"Audio",gain:1,pan:0,mute:false,solo:false,low:0,mid:0,high:0,
+    compress:false,threshold:-24,ratio:4,attack:.003,release:.25,decay:1.5,wet:0};
+  const clip={id:"cut",source:"take",track:"video",start:0,offset:2,length:1,fadeIn:0,fadeOut:0};
+  const visual={original:"camera",delta:-1.25,target:"character"};
+  const lip={original:"camera",delta:3.5,target:"lip"};
+  const base={source:"base",delta:-.5,target:"background"};
+  const timeline={sources,tracks:[track],master:1,from:0,to:0,clips:[
+    clip,{...clip,id:"a",start:1,swap:visual},{...clip,id:"b",start:2,swap:{...visual,target:"background"}},
+    {...clip,id:"c",start:3,swap:lip},{...clip,id:"d",start:4,swap:{...lip,base}}
+  ]};
+  const put=clips=>call(path,owner,{method:"PUT",headers:{Origin:"https://"+host},
+    body:JSON.stringify({name:"Edit",timeline:{...timeline,clips}})});
+  assert.equal((await put(timeline.clips)).status,200);
+  assert.deepEqual((await (await call(path,owner)).json()).timeline,timeline);
+  const count=hits.length;
+  const reject=async invalid=>assert.equal((await put([invalid])).status,400,JSON.stringify(invalid));
+  await reject({...clip,track:"sound",swap:visual});
+  await reject({...clip,source:"still",swap:visual});
+  for(const change of [{original:"missing"},{original:"take"},{original:"still"},{target:"other"},{delta:86401},{delta:"0"}])
+    await reject({...clip,swap:{...visual,...change}});
+  for(const change of [{source:"missing"},{source:"still"},{source:"take"},{source:"camera"},{target:"lip"},{delta:-86401},{delta:undefined}])
+    await reject({...clip,swap:{...lip,base:{...base,...change}}});
+  assert.equal(hits.length,count);
+});
+
 test("project saves accept adjacent video clips with floating-point rounding at a cut",async t=>{
   const {sign,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});

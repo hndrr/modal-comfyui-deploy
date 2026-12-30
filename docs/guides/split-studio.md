@@ -216,6 +216,12 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
   - 404: ジョブや出力、ファイルが見つからない場合
   - 503（`Retry-After: 2`）: split の CPU が起動中か、保存先が一時的に使えない場合。数秒待って同じ内容を送り直します
 
+### 動画の差し替えを保存する
+
+動画トラックのクリップには、任意の `timeline.clips[].swap` で撮影元の動画ID `original`、時間差 `delta`、対象 `target`（`character`・`background`・`lip`）を保存できます。撮影元の開始位置は `clip.offset + swap.delta` 秒です。`swap` を省くと現在の素材が撮影元です。
+
+人物や背景を差し替えてからリップシンクした場合は、`lip` の `base` に同期前の動画ID `source`、時間差 `delta`、対象 `target`（`character`・`background`）を指定します。撮影元に直接同期した場合は `base` を省きます。各動画は `timeline.sources` に異なるIDで残し、時間差はそれぞれ −86400〜86400 秒で指定します。
+
 ### MVプロジェクトを保存する
 
 最初に `GET /projects` で `capabilities.timeline_mv === true` を確認します。未対応の保存先ではMV情報が失われるため、MVを送信せず端末に残してください。従来のプロジェクトはそのまま読み書きできます。

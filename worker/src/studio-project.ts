@@ -16,8 +16,14 @@ const track=z.object({
   decay:z.number().min(.1).max(8),wet:z.number().min(0).max(1),
 });
 const level=z.number().min(0).max(1).optional();
+const delta=z.number().min(-86400).max(86400);
+const visualSwap=z.object({target:z.enum(["character","background"]),delta});
+const swap=z.discriminatedUnion("target",[
+  visualSwap.extend({original:id}),
+  z.object({original:id,delta,target:z.literal("lip"),base:visualSwap.extend({source:id}).optional()})
+]);
 const clip=z.object({id,source:id,track:id,start:time,offset:time,length:time.positive(),fadeIn:time,fadeOut:time,
-  startGain:level,peakGain:level,endGain:level});
+  startGain:level,peakGain:level,endGain:level,swap:swap.optional()});
 const text=z.string().max(16384);
 const cue=z.strictObject({start:time,end:time,text});
 const shot=cue.extend({id,prompt:text,refs:z.array(id),takes:z.array(id),take:id.optional(),offset:time,sing:z.boolean()});
@@ -39,7 +45,15 @@ export const projectSchema=z.object({name:z.string().trim().min(1).max(120),time
   }
   return sources.size===t.sources.length && tracks.size===t.tracks.length && !tracks.has("video") &&
     new Set(t.clips.map(c=>c.id)).size===t.clips.length &&
-    t.clips.every(c=>sources.has(c.source)&&(c.track==="video"?sources.get(c.source)!=="audio":tracks.has(c.track)&&sources.get(c.source)!=="image"));
+    t.clips.every(c=>{
+      const kind=sources.get(c.source);
+      if(!kind)return false;
+      if(!c.swap)return c.track==="video"?kind!=="audio":tracks.has(c.track)&&kind!=="image";
+      const {original}=c.swap;
+      const base=c.swap.target==="lip"?c.swap.base:undefined;
+      return c.track==="video"&&kind==="video"&&sources.get(original)==="video"&&original!==c.source&&
+        (!base||sources.get(base.source)==="video"&&base.source!==c.source&&base.source!==original);
+    });
 }).superRefine(({timeline:t},ctx)=>{
   const b=t.mv;
   if(!b)return;
