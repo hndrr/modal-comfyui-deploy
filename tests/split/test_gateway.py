@@ -312,11 +312,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             with wave.open(str(root / name), "wb") as wav:
                 wav.setparams((1, 2, 8000, 0, "NONE", ""))
                 wav.writeframes(bytes(frames * 2))
-        voice.check_inputs(dict(convert, filename="min.wav", voice_ref="max.wav"))
+        voice.check_inputs(dict(convert, task="convert_voice", filename="min.wav", voice_ref="max.wav"))
+        with wave.open(str(root / "utterance.wav"), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(20 * 8000 * 2))
+        voice.check_inputs({"task": "transcribe_speech", "filename": "utterance.wav"})
         broken = bytearray((root / "ref.wav").read_bytes())
         broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
         (root / "broken.wav").write_bytes(broken)
         for route, body, reason in [
+            ("transcription", {"filename": "long.wav"}, "20 seconds"),
+            ("transcription", {"filename": "max.wav"}, "20 seconds"),
             ("speech", dict(synth, duration=True), "duration"),
             ("speech", dict(synth, duration=61), "duration"),
             ("speech", dict(synth, text="あ" * 3000, duration=60), "240"),

@@ -107,8 +107,14 @@ def check_inputs(args):
         try:
             with regular(Path(storage.MOUNTS["input"]), args[key]) as fd, open(fd, "rb", closefd=False) as src:
                 with wave.open(src) as wav:
+                    if not wav.getframerate() or not wav.getnframes():
+                        raise ValueError(f"Empty or invalid WAV for {key}")
+                    seconds = wav.getnframes() / wav.getframerate()
+                    if args["task"] == "transcribe_speech":
+                        if seconds > 20:
+                            raise ValueError("Split the recording into single utterances of at most 20 seconds each")
                     # MioCodec attends to the entire clip (~50 frames/s), with quadratic memory cost.
-                    if not wav.getframerate() or not 0.5 <= wav.getnframes() / wav.getframerate() <= 60:
+                    elif not 0.5 <= seconds <= 60:
                         raise ValueError(f"{key} must be a WAV of 0.5 to 60 seconds")
                     wav.setpos(wav.getnframes() - 1)
                     if len(wav.readframes(1)) != wav.getsampwidth() * wav.getnchannels():

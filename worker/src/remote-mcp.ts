@@ -140,7 +140,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           if (r.status===409) return rejected(r);
           if (!r.ok && r.status!==404) return failure(name+" failed ("+r.status+"); check this prompt_id.");
           const progress=await r.json<Record<string,unknown>>();
-          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript) {
+          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript && !progress.transcript_expired) {
             try {
               const offset=z.number().int().min(0).parse(args.outputs_offset ?? 0),source=mediaSend || send;
               const prompt_id=z.uuid().parse(args.prompt_id).toLowerCase();
@@ -364,7 +364,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     device:z.enum(["L4","L40S"]).optional()};
   const voiceAnnotations = {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
   server.registerTool("transcribe_speech",{
-    description:"Transcribe one uploaded Japanese speech WAV verbatim on CPU. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Reuse request_id on retry.",
+    description:"Transcribe one Japanese utterance (PCM WAV, up to 20 seconds) verbatim on CPU. Split longer recordings by utterance first to avoid missing sentences. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Save the result within 7 days of completion. If transcript_expired is true, the result is gone. Reuse request_id on retry.",
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{

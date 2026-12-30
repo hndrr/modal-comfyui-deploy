@@ -143,6 +143,7 @@ def snapshot(job, now=None):
         "execution_seconds": round((end-start)/1000, 3) if number(start) and number(end) and end >= start else None,
         "worker_seconds": job.get("seconds"), "error": error,
         **{key: history[key] for key in ("transcript", "duration_seconds") if key in history},
+        **({"transcript_expired": True} if job.get("transcript_expired") else {}),
     }
 
 

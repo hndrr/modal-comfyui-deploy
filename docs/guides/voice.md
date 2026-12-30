@@ -22,6 +22,8 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 `POST /jobs/transcription` または `transcribe_speech` を使います。CPU で speech.cpp v0.20.3 と Haas-ja-v1.5（Q8_0）を実行します。言い直しも残す `verbatim` モードです。
 
+1回に渡せるのは20秒以内の1発話です。全体を一度に認識するため、[複数の文をまとめると文が抜けることがあります](https://github.com/nyosegawa/speech.cpp/blob/v0.20.3/docs/models/haas.md)。長い録音は発話ごとに分けてください。20秒を超える WAV は受付時に拒否します。
+
 ```json
 {"request_id":"transcript-001","filename":"line.wav"}
 ```
@@ -31,6 +33,8 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 ```json
 {"text":"はい","segments":[{"start":0.16,"end":0.56,"text":"はい"}],"tokens":[{"start":0.16,"end":0.56,"text":"はい"}]}
 ```
+
+本文と時刻はジョブ履歴にだけ残ります。完了から7日以内に `transcript` を保存してください。保持期間が過ぎて履歴が整理された後や手動で履歴を削除した後は、REST と MCP ともに `completed` と `transcript_expired: true` を返します。同じジョブから結果を再取得することはできません。
 
 無音で正常に完了した場合は `{"text":"","segments":[],"tokens":[]}` です。認識の中断や時刻の欠落で `failed` になった場合は `error` を確認します。
 

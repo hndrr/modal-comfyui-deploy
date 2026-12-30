@@ -233,7 +233,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (parts.length === 2 && method === "GET") {
         const progress = await run("get_job_progress", {prompt_id});
         const value = data(progress) as Record<string,unknown>;
-        if (progress.isError || value?.status !== "completed" || value.transcript) return reply(progress);
+        if (progress.isError || value?.status !== "completed" || value.transcript || value.transcript_expired) return reply(progress);
         const page = await run("list_outputs", {prompt_id, limit:32});
         const items = page.isError ? undefined : (data(page) as {items?:{index:number}[]})?.items;
         // A failed listing is not an empty one: report it so the client can retry.
