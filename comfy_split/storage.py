@@ -1,6 +1,7 @@
 """Split storage layout and conservative retention policy (no Modal calls on import)."""
 
 import asyncio
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -227,19 +228,53 @@ async def remote_receipts(volume):
 
 
 async def prune_speakers(volumes):
-    # Only generated files under voices/<reference.wav>/ belong to this cleanup.
-    speakers = [item["path"] for item in await remote_files(volumes["data"], "/voices")
-                if re.fullmatch(r"[^/]+[.]wav/[0-9a-f]{64}[.]voice[.]gguf", item["path"], re.I)]
-    if not speakers:
+    """Called with the controller idle. Only remove recognized files and empty directories."""
+    from comfy_split.voice import speaker_name
+
+    data = volumes["data"]
+    try:
+        entries = [e async for e in data.iterdir.aio("/voices", recursive=True)]
+    except FileNotFoundError:
         return
-    inputs = {entry.path.lstrip("/") async for entry in volumes["input"].iterdir.aio("/", recursive=False)
-              if entry.type == 1}
-    for relative in speakers:
-        if relative.split("/")[0] not in inputs:
-            try:
-                await volumes["data"].remove_file.aio("/voices/" + relative)
-            except FileNotFoundError:
-                pass
+    speakers, folders, obsolete = {}, set(), []
+    # Standalone scripts run outside the controller's worker pool and time out after 600s.
+    cutoff = time.time() - 600
+    for entry in entries:
+        path = entry.path.lstrip("/")
+        match = re.fullmatch(r"voices/([^/]+[.](?i:wav))(?:/(.+))?", path)
+        if not match:
+            continue
+        ref, name = match.groups()
+        if entry.type == 2 and (not name or re.fullmatch(r"tmp[a-z0-9_]+", name)):
+            folders.add(path)
+        if entry.type != 1 or not name:
+            continue
+        if re.fullmatch(r"[0-9a-f]{64}[.]voice[.]gguf", name):
+            speakers.setdefault(ref, []).append(name)
+        elif entry.mtime <= cutoff and re.fullmatch(
+                r"(?:[.]pending-[0-9a-f]{32}|tmp[a-z0-9_]+/speaker)[.]voice[.]gguf", name):
+            obsolete.append(path)
+
+    if speakers:
+        inputs = {e.path.lstrip("/") async for e in volumes["input"].iterdir.aio("/", recursive=False) if e.type == 1}
+        for ref, names in speakers.items():
+            current = None
+            if ref in inputs:
+                digest = hashlib.sha256()
+                async for chunk in volumes["input"].read_file.aio("/" + ref):
+                    digest.update(chunk)
+                current = speaker_name(digest)
+                if current in names:
+                    folders.discard("voices/" + ref)
+            obsolete.extend(f"voices/{ref}/{name}" for name in names if name != current)
+
+    for path in obsolete:
+        with suppress(FileNotFoundError):
+            await data.remove_file.aio("/" + path)
+    for path in sorted(folders, key=lambda p: p.count("/"), reverse=True):
+        with suppress(FileNotFoundError):
+            if not [e async for e in data.iterdir.aio("/" + path, recursive=False)]:
+                await data.remove_file.aio("/" + path)
 
 
 async def remote_files(volume, root):

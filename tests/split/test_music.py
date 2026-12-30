@@ -66,7 +66,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
         self.volumes["output"].commit.aio.assert_not_awaited()
 
-    async def test_cpu_speaker_persists_until_reference_changes_or_disappears(self):
+    def cpu_speech(self):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
         self.enterContext(patch.object(storage, "VOICES", self.root / "data/voices"))
         (self.root / "voice").mkdir()
@@ -75,33 +75,60 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         ref.write_bytes(b"first")
         args = voice.normalize_request("synthesize_speech", {"device": "CPU", "text": "今夜", "duration": 2.5,
                                                             "voice_ref": ref.name})[0]
+        return ref, args
 
-        def encode(cmd, **kwargs):
-            self.assertEqual(cmd[:2], ["irodori-cpu", "voice"])
-            Path(cmd[3]).write_bytes(b"speaker")
+    async def test_cpu_speaker_persists_until_reference_changes_or_disappears(self):
+        ref, args = self.cpu_speech()
 
-        async def say(*cmd, **kwargs):
-            self.assertEqual(cmd[:2], ("irodori-cpu", "say"))
-            self.assertEqual(cmd[cmd.index("--seconds")+1], "2.5")
-            self.assertEqual(Path(cmd[cmd.index("--voice")+1]).read_bytes(), b"speaker")
-            with wave.open(cmd[cmd.index("-o")+1], "wb") as wav:
-                wav.setparams((1, 2, 16000, 0, "NONE", ""))
-                wav.writeframes(bytes(80032))
+        async def cli(*cmd, **kwargs):
+            if cmd[:2] == ("irodori-cpu", "voice"):
+                Path(cmd[3]).write_bytes(b"speaker")
+            else:
+                self.assertEqual(cmd[:2], ("irodori-cpu", "say"))
+                self.assertEqual(cmd[cmd.index("--seconds")+1], "2.5")
+                self.assertEqual(Path(cmd[cmd.index("--voice")+1]).read_bytes(), b"speaker")
+                with wave.open(cmd[cmd.index("-o")+1], "wb") as wav:
+                    wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                    wav.writeframes(bytes(80032))
             return SimpleNamespace(returncode=0, wait=AsyncMock())
 
-        self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=say))
-        encoder = self.enterContext(patch.object(subprocess, "run", side_effect=encode))
-        for line in ("今夜", "明日"):
+        runner = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
+        for line, data in (("今夜", b"first"), ("明日", b"first"), ("来週", b"second")):
+            ref.write_bytes(data)
             result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": dict(args, text=line)})
             self.assertEqual(result["status"], "completed", result)
             self.assertEqual(result["history"]["duration_seconds"], 2.501)
-        encoder.assert_called_once()
-        ref.write_bytes(b"second")
-        voice.command(args, self.root, self.root / "out.wav")
-        self.assertEqual(encoder.call_count, 2)
+        self.assertEqual([c.args[1] for c in runner.await_args_list], ["voice", "say", "say", "voice", "say"])
         ref.unlink()
         with self.assertRaisesRegex(ValueError, "not found"):
             voice.command(args, self.root, self.root / "out.wav")
+
+    async def test_cpu_speaker_creation_can_be_interrupted_and_reports_stderr(self):
+        ref, args = self.cpu_speech()
+        child = SimpleNamespace(returncode=None, pid=123, wait=AsyncMock())
+
+        async def encode(*cmd, stderr, start_new_session, **kwargs):
+            self.assertEqual(cmd[:2], ("irodori-cpu", "voice"))
+            self.assertTrue(start_new_session)
+            Path(cmd[3]).write_bytes(b"partial")
+            stderr.write(b"speaker encoder failed")
+            return child
+
+        runner = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=encode))
+        self.messages.aio.return_value = [{"type": "interrupt"}]
+        with patch.object(dedicated.os, "killpg") as kill:
+            result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": args})
+            self.assertEqual(result["status"], "cancelled", result)
+            kill.assert_called_once_with(child.pid, dedicated.signal.SIGKILL)
+            child.wait.assert_awaited_once()
+        child.returncode = 1
+        self.messages.aio.return_value = []
+        result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": args})
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("speaker encoder failed", result["error"])
+        self.assertEqual(runner.await_count, 2)
+        self.assertFalse(list((storage.VOICES / ref.name).iterdir()))
+        self.volumes["output"].commit.aio.assert_not_called()
 
     def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
         import runpy

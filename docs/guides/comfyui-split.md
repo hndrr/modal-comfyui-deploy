@@ -219,7 +219,7 @@ UI上の操作および稼働状態の表示は、同梱の拡張機能 [ComfyUI
 | `comfy-outputs` | 出力ファイル | 通常構成と共有 | 生成画像の永続保管先 |
 | `comfy-user-data` | ユーザーデータ | 初回のみ参照 | 初回起動時に `comfy-split-data/user/` へ複製（SQLiteは複製せず、以降の設定・ワークフローは専用領域を使用） |
 | `comfy-split-environments` | 実行環境 | split専用 | ノード、Python仮想環境、検証済みノード定義を保管 |
-| `comfy-split-data` | split実行データ | split専用 | `state/`: CPUが書き込むジョブ受付・状態・環境選択<br>`jobs/`: CPU/GPU実行ワーカーが書き込むジョブごとの実行結果 |
+| `comfy-split-data` | split実行データ | split専用 | `state/`: CPUが書き込むジョブ受付・状態・環境選択<br>`jobs/`: CPU/GPU実行ワーカーが書き込むジョブごとの実行結果<br>`voices/` には CPU 音声合成で再利用する話者ファイルを保存 |
 
 - 初回作成時は、Dockerイメージ同梱ノードと `comfy-custom-nodes` Volumeのノードを `comfy-split-environments` へコピーして依存関係を復元します（コピー元Volumeは変更しません）。
 - CPUとGPUの間で稼働中のSQLiteファイルを共有することはありません。

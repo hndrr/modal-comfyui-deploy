@@ -8,6 +8,7 @@ import tempfile
 import modal
 
 from comfy_split import music, storage, voice
+from comfy_split.dedicated import cli_steps
 
 app = modal.App("split-voice")
 data_volume = modal.Volume.from_name(storage.VOLUME_NAMES["data"])
@@ -25,7 +26,9 @@ def infer(args):
                 subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), stdout=stdout, check=True)
             return json.dumps(voice.transcript(output), ensure_ascii=False).encode(), None
         output = Path(folder) / "voice.wav"
-        subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), check=True)
+        with cli_steps(voice.command(args, Path(storage.MOUNTS["models"]), output)) as steps:
+            for argv, limit in steps:
+                subprocess.run(argv, check=True, timeout=limit)
         if args["device"] == "CPU":
             data_volume.commit()
         return output.read_bytes(), voice.inspect_output(output, args)[2]["duration_seconds"]

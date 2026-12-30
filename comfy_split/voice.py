@@ -4,9 +4,8 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import subprocess
-import tempfile
 import unicodedata
+from uuid import uuid4
 import wave
 
 from comfy_split import music, storage
@@ -138,21 +137,23 @@ def check_inputs(args):
             raise ValueError(f"Expected an available PCM WAV for {key}") from exc
 
 
-def speaker_file(ref, model):
-    # A Volume upload may replace a file in place. Bind the saved speaker to its bytes and encoder.
-    with ref.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256")
+def speaker_name(digest):
+    # Both creation and idle cleanup key the file by WAV bytes, tool version and model.
     digest.update((IRODORI_VERSION + WEIGHTS["irodori_cpu"][3]).encode())
-    folder = storage.VOICES / ref.name
-    speaker = folder / (digest.hexdigest() + ".voice.gguf")
+    return digest.hexdigest() + ".voice.gguf"
+
+
+def speech_steps(args, ref, model, speaker, output):
     if not speaker.is_file():
-        folder.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            pending = Path(tmp) / "speaker.voice.gguf"
-            subprocess.run(["irodori-cpu", "voice", str(ref), str(pending), "--model", str(model)],
-                           check=True, timeout=120)
+        speaker.parent.mkdir(parents=True, exist_ok=True)
+        pending = speaker.parent / f".pending-{uuid4().hex}.voice.gguf"
+        try:
+            yield ["irodori-cpu", "voice", str(ref), str(pending), "--model", str(model)], 120
             pending.replace(speaker)
-    return speaker
+        finally:
+            pending.unlink(missing_ok=True)
+    yield ["irodori-cpu", "say", str(model), "--voice", str(speaker), "--text", args["text"],
+           "--seconds", str(args["duration"]), "-o", str(output)], None
 
 
 def command(args, root, output):
@@ -164,9 +165,9 @@ def command(args, root, output):
                 "--timestamps", "--format", "json", str(source)]
     ref = require_existing_file(inputs, args["voice_ref"], "reference WAV")
     if args["device"] == "CPU":
-        speaker = speaker_file(ref, model)
-        return ["irodori-cpu", "say", str(model), "--voice", str(speaker), "--text", args["text"],
-                "--seconds", str(args["duration"]), "-o", str(output)]
+        with ref.open("rb") as source:
+            speaker = storage.VOICES / ref.name / speaker_name(hashlib.file_digest(source, "sha256"))
+        return speech_steps(args, ref, model, speaker, output)
     cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--voice-ref", str(ref),
            "--out-format", "pcm16", "--out", str(output)]
     if args["task"] == "convert_voice":
