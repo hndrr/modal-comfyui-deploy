@@ -193,6 +193,15 @@ test("Studio lists only the model folders used by the owner's form", async t => 
   }
 });
 
+test("speech REST checks normalized UTF-8 bytes before submission",async t=>{
+  const {sign,call}=await setup(t);
+  const service=await sign({sub:"",common_name:"studio.access"});
+  for(const [text,status] of [["㍿".repeat(83)+"abcd",200],["㍿".repeat(83)+"abcde",409]]){
+    const body=JSON.stringify({request_id:"speech",text,duration:60,voice_ref:"ref.wav"});
+    assert.equal((await call("/studio/api/v1/jobs/speech",service,{method:"POST",body})).status,status);
+  }
+});
+
 test("voice jobs require owner or registered service authentication and preserve the input roles",async t=>{
   const {sign,hits,call}=await setup(t);
   const owner=await sign({sub:"user",email:"owner@example.com"});

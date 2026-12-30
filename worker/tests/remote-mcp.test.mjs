@@ -4,15 +4,21 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
-test("speech MCP rejects oversized Japanese text before submission",async()=>{
-  for(const text of ["あ".repeat(3000),"㍿".repeat(61)]){
-    const params={name:"synthesize_speech",arguments:{request_id:"long",text,voice_ref:"ref.wav",duration:60}};
-    const request=new Request("https://test.example/mcp",{method:"POST",headers:{
-      "content-type":"application/json",accept:"application/json, text/event-stream"},
-      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
-    const {result}=await (await remoteMcp(request,()=>assert.fail("unexpected submission"),"https://test.example")).json();
-    assert.equal(result.isError,true);
-    assert.match(result.content[0].text,/240/);
+test("speech MCP checks UTF-8 bytes after NFKC without a raw character limit",async()=>{
+  for(const limit of ["かな".repeat(166)+"漢a","a".repeat(1000),"🫠".repeat(250),"㍿".repeat(83)+"abcd","Ａ".repeat(1000)]){
+    for(const text of [limit,limit+"a"]){
+      const params={name:"synthesize_speech",arguments:{request_id:"long",text,voice_ref:"ref.wav",duration:60}};
+      const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+        "content-type":"application/json",accept:"application/json, text/event-stream"},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
+      const send=async route=>{
+        assert.equal(text,limit);
+        return Response.json(route==="/split/startup"?{ready:true}:{prompt_id:"11111111-2222-4333-8444-555555555555"});
+      };
+      const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
+      assert.equal(!!result.isError,text!==limit);
+      if(result.isError)assert.match(result.content[0].text,/1000 UTF-8 bytes/);
+    }
   }
 });
 

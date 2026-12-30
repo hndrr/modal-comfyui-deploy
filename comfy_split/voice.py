@@ -11,8 +11,8 @@ from comfy_split.dedicated import require_existing_file, run_cli_worker
 from comfy_split.media_server import parts, regular
 
 NODE = "SplitVoice"
-# Leave room for special tokens even with UTF-8 byte fallback (up to four per character).
-MAX_TEXT = 240
+# Irodori adds one BOS to at most one token per UTF-8 byte (1024 tokens total).
+MAX_TEXT_BYTES = 1000
 ROUTES = {"/_remote_mcp/speech": "synthesize_speech", "/_remote_mcp/voice_conversion": "convert_voice",
           "/_remote_mcp/transcription": "transcribe_speech"}
 _AUDIO_REPO = "audio-cpp/audio.cpp-gguf"
@@ -64,9 +64,10 @@ def normalize_request(task, raw):
         args["device"] = device
     if task == "synthesize_speech":
         text, seconds = raw.get("text"), raw.get("duration")
-        if (not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > MAX_TEXT
-                or len(unicodedata.normalize("NFKC", text)) > MAX_TEXT):
-            raise ValueError(f"Expected nonempty text up to {MAX_TEXT} characters before and after NFKC normalization")
+        # Pass the measured text to the model, which otherwise skips NFKC inside tags.
+        text = unicodedata.normalize("NFKC", text) if isinstance(text, str) else ""
+        if not text.strip() or "\0" in text or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise ValueError(f"Expected nonempty text up to {MAX_TEXT_BYTES} UTF-8 bytes after NFKC normalization")
         if type(seconds) not in (float, int) or not 0.5 <= seconds <= 60:
             raise ValueError("duration must be 0.5 to 60 seconds")
         args.update(text=text.strip(), duration=seconds)
