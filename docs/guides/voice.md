@@ -1,12 +1,13 @@
 # 日本語の音声処理
 
-音声合成と声質変換は、それぞれ単独で実行できます。入力には利用許可のある PCM WAV を使います。動画やプロジェクトの準備は不要です。
+文字起こし、音声合成、声質変換は、それぞれ単独で実行できます。入力には利用許可のある PCM WAV を使います。動画やプロジェクトの準備は不要です。
 
 ## モデルを準備する
 
 利用するモデルごとに、リポジトリのルートで一度だけ実行します。固定した配布元とハッシュを確認し、検査に通った GGUF をモデル用 Volume に配置します。既存ファイルは上書きしません。ジョブの実行中はダウンロードしません。
 
 ```sh
+scripts/modal.sh run -m scripts.prepare_music --model haas
 scripts/modal.sh run -m scripts.prepare_music --model irodori_gpu
 scripts/modal.sh run -m scripts.prepare_music --model miocodec
 ```
@@ -16,6 +17,22 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 ## REST API と MCP
 
 [REST API](split-studio.md#rest-api) は所有者または登録済みのサービストークンで利用できます。ベースパスは `/studio/api/v1` です。REST の `/uploads` または MCP の `upload_media` で入力を保存し、返された `filename` を使います。下の JSON は REST のリクエスト本文と MCP の引数で共通です。
+
+### 日本語を文字に起こす
+
+`POST /jobs/transcription` または `transcribe_speech` を使います。CPU で speech.cpp v0.20.3 と Haas-ja-v1.5（Q8_0）を実行します。言い直しも残す `verbatim` モードです。
+
+```json
+{"request_id":"transcript-001","filename":"line.wav"}
+```
+
+[結果の確認](#結果を受け取る)で `completed` になったら、応答の `transcript` を読みます。次はその値の例です。`segments` は区間、`tokens` はトークンごとの時刻です。`start` と `end` は入力の先頭を0秒とする秒数で、切り出した WAV では切り出し位置が起点です。
+
+```json
+{"text":"はい","segments":[{"start":0.16,"end":0.56,"text":"はい"}],"tokens":[{"start":0.16,"end":0.56,"text":"はい"}]}
+```
+
+無音で正常に完了した場合は `{"text":"","segments":[],"tokens":[]}` です。認識の中断や時刻の欠落で `failed` になった場合は `error` を確認します。
 
 ### テキストから合成する
 
@@ -35,7 +52,7 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 ### 結果を受け取る
 
-受付時の `prompt_id` を使い、REST では `GET /jobs/<prompt_id>`、MCP では `get_job_progress` で状態を確認します。`completed` になったら、`duration_seconds` で実際の秒数を確認し、REST の `outputs[0].url` または MCP の `get_audio` で WAV を取得します。
+受付時の `prompt_id` を使い、REST では `GET /jobs/<prompt_id>`、MCP では `get_job_progress` で状態を確認します。合成と声質変換が `completed` になったら、`duration_seconds` で実際の秒数を確認し、REST の `outputs[0].url` または MCP の `get_audio` で WAV を取得します。
 
 中止には `POST /jobs/<prompt_id>/cancel` または `cancel_job` を使います。応答が届かなかったら同じ `request_id` と同じ引数で再送します。内容を変えたら新しい ID を使います。
 
@@ -44,6 +61,8 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 入力用 Volume の直下に WAV を用意します。アップロード済みの名前を指定するか、`scripts/modal.sh volume put "$INPUT_VOLUME" ./ref.wav /ref.wav` のように転送します。次の例は Modal で実行し、結果を手元の新規ファイルに保存します。`--request` は上記の JSON から `request_id` を除いたものです。
 
 ```sh
+scripts/modal.sh run -m scripts.voice --task transcribe_speech \
+  --request '{"filename":"line.wav"}' --out transcript.json
 scripts/modal.sh run -m scripts.voice --task synthesize_speech \
   --request '{"voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5}' --out speech.wav
 scripts/modal.sh run -m scripts.voice --task convert_voice \

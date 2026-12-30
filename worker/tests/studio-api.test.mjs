@@ -14,6 +14,7 @@ const env = {TEAM_DOMAIN:team, POLICY_AUD:"browser", MODAL_KEY:"key", MODAL_SECR
 const {privateKey, publicKey} = await generateKeyPair("RS256");
 const SD = "12345678-2222-4333-8444-555555555555", TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
+const ASR = "11111111-2222-4333-8444-555555555557";
 const STEMS = "11111111-2222-4333-8444-555555555556";
 
 async function setup(t, bindings={}) {
@@ -38,7 +39,12 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/stems") return Response.json({prompt_id:STEMS, number:2, gpu:"L4", backend:"stems"});
     if (["/_remote_mcp/speech","/_remote_mcp/voice_conversion"].includes(path))
       return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"voice"});
-    if (path === "/_remote_mcp/progress") return Response.json({prompt_id:STEMS,status:"completed"});
+    if (path === "/_remote_mcp/transcription") return Response.json({prompt_id:ASR, gpu:"CPU", backend:"voice"});
+    if (path === "/_remote_mcp/progress") {
+      if ((await r.clone().json()).prompt_id===ASR)
+        return Response.json({prompt_id:ASR,status:"completed",transcript:{text:"",segments:[],tokens:[]}});
+      return Response.json({prompt_id:STEMS,status:"completed"});
+    }
     if (path === "/outputs/"+TELA) return Response.json({items:[{index:0,filename:"current.mp4"}]});
     if (path === "/outputs/"+COMFY) return Response.json({error:"History expired"}, {status:404});
     if (path === "/_remote_mcp/studio") {
@@ -191,6 +197,7 @@ test("voice jobs require owner or registered service authentication and preserve
   const other=await sign({sub:"user",email:"other@example.com"});
   const unknown=await sign({sub:"",common_name:"other.access"});
   for (const [route,args] of [["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
+                             ["transcription",{filename:"source.wav"}],
                              ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
     const url="/studio/api/v1/jobs/"+route;
     const init={method:"POST",headers:{Origin:"https://"+host},body:JSON.stringify({request_id:route,...args})};
@@ -203,6 +210,14 @@ test("voice jobs require owner or registered service authentication and preserve
       assert.deepEqual(await request.json(),args);
     }
   }
+});
+
+test("silent transcription succeeds without a media lookup",async t=>{
+  const {sign,hits,call}=await setup(t);
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const result=await (await call("/studio/api/v1/jobs/"+ASR,service)).json();
+  assert.deepEqual(result,{prompt_id:ASR,status:"completed",transcript:{text:"",segments:[],tokens:[]}});
+  assert.equal(hits.at(-1).url,origin+"/_remote_mcp/progress");
 });
 
 test("owners and registered Studio clients can submit and cancel separation jobs and resolve the parts",async t=>{

@@ -6,6 +6,7 @@ import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
 test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
   for(const [name,path,args] of [
+    ["transcribe_speech","transcription",{filename:"source.wav"}],
     ["synthesize_speech","speech",{text:"今夜、駅で会おう",duration:2.5,voice_ref:"ref.wav"}],
     ["convert_voice","voice_conversion",{voice_ref:"ref.wav",filename:"source.wav"}],
   ]){

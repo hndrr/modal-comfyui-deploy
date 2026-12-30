@@ -26,6 +26,7 @@ import { audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedi
 const dedicatedRoutes = new Map([
   ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
   ["separate_stems","/_remote_mcp/stems"],
+  ["transcribe_speech","/_remote_mcp/transcription"],
   ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
   ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
@@ -139,7 +140,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           if (r.status===409) return rejected(r);
           if (!r.ok && r.status!==404) return failure(name+" failed ("+r.status+"); check this prompt_id.");
           const progress=await r.json<Record<string,unknown>>();
-          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed") {
+          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript) {
             try {
               const offset=z.number().int().min(0).parse(args.outputs_offset ?? 0),source=mediaSend || send;
               const prompt_id=z.uuid().parse(args.prompt_id).toLowerCase();
@@ -362,6 +363,10 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
   const voiceRequest = {request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),voice_ref:relative,
     device:z.enum(["L4","L40S"]).optional()};
   const voiceAnnotations = {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+  server.registerTool("transcribe_speech",{
+    description:"Transcribe one uploaded Japanese speech WAV verbatim on CPU. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Reuse request_id on retry.",
+    annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
+  },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
     description:"Synthesize Japanese text with Irodori-TTS v5. Supply an uploaded reference WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",
     annotations:voiceAnnotations,

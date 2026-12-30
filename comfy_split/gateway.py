@@ -41,7 +41,8 @@ def manager_path(path):
 
 class Controller:
     def __init__(self, worker, events, commands, volumes, root=storage.STATE, *, ui_function=None,
-                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None, music_workers=None, sdcpp_workers=None):
+                 warmed_cpu=None, extensions=None, other_workers=None, cpu_worker=None, tela_workers=None, upscale_workers=None, music_workers=None,
+                 sdcpp_workers=None, voice_cpu_worker=None):
         """Create the controller's journal, locks and background-task state."""
         self.worker = worker  # Default worker exposed to existing controller extensions.
         self.session_gpu = os.environ.get("SPLIT_SESSION_GPU", gpu.DEFAULT)
@@ -54,6 +55,7 @@ class Controller:
         self.dedicated_workers = [*self.tela_workers.values(), *self.upscale_workers.values(),
                                   *self.music_workers.values(), *self.sdcpp_workers.values()]
         self.cpu_worker = cpu_worker
+        self.voice_cpu_worker = voice_cpu_worker
         self.events, self.commands, self.volumes = events, commands, volumes
         self.journal = Journal(root)
         self.lock = asyncio.Lock()
@@ -90,7 +92,7 @@ class Controller:
             return
         self.cleanup_due = time.monotonic() + 5
         stats = await gpu.pool_stats([*self.workers.values(), *self.dedicated_workers,
-                                      *([self.cpu_worker] if self.cpu_worker else [])])
+                                      *(worker for worker in (self.cpu_worker, self.voice_cpu_worker) if worker)])
         if any(s.num_total_runners or s.backlog for s in stats):
             return
         data = self.journal.data
@@ -398,7 +400,8 @@ class Controller:
         if upscaling:
             # A job queued before a deployment runs on the currently deployed worker.
             target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
-        pools = {"music": self.music_workers, "stems": self.music_workers, "voice": self.music_workers,
+        pools = {"music": self.music_workers, "stems": self.music_workers,
+                 "voice": {**self.music_workers, "CPU": self.voice_cpu_worker},
                  "sdcpp": self.sdcpp_workers, "tela": self.tela_workers}
         dedicated = backend in pools or upscaling
         extra = {}
@@ -1521,6 +1524,7 @@ def make_controller(volumes=None, *, warmed_cpu=None):
         other_workers=workers, cpu_worker=modal.Function.from_name(app_name, "cpu_worker"),
         tela_workers=tela.deployed_workers(app_name),
         sdcpp_workers={key: modal.Function.from_name(app_name, name) for key, name in sdcpp.WORKERS.items()},
+        voice_cpu_worker=modal.Function.from_name(app_name, "voice_worker_cpu"),
         music_workers={key: modal.Function.from_name(app_name, "music_worker_" + key.lower()) for key in music.GPUS},
         upscale_workers={model: modal.Function.from_name(app_name, model + "_worker") for model in flashvsr.ACTIVE_MODELS})
 

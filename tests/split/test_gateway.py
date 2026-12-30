@@ -316,7 +316,9 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 409)
         worker = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-voice")))
         self.control.music_workers["L4"] = worker
-        for route, body in [("speech", synth), ("voice_conversion", convert)]:
+        cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
+        self.control.voice_cpu_worker = cpu
+        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"})]:
             path = "/_remote_mcp/" + route
             headers = {**common, "Idempotency-Key": "remote-mcp:" + route}
             self.assertEqual((await self.client.post(path, json=body)).status, 403)
@@ -325,6 +327,12 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
+            if route == "transcription":
+                spec = cpu.spawn.aio.await_args.args[0]
+                self.assertNotIn("allocation", spec)
+                self.assertEqual(job["gpu"], "CPU")
+                self.assertEqual(dedicated.job_workflow_payload(job)["arguments"], body)
+                continue
             spec = worker.spawn.aio.await_args.args[0]
             self.assertEqual(spec["backend"], "voice")
             cmd = voice.command(spec["voice"], root, root / "out.wav")
