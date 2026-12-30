@@ -216,6 +216,16 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
   - 404: ジョブや出力、ファイルが見つからない場合
   - 503（`Retry-After: 2`）: split の CPU が起動中か、保存先が一時的に使えない場合。数秒待って同じ内容を送り直します
 
+### `timeline.clips[].swap` の形式
+
+`swap` は `clip.track` が `"video"` のときに指定できる任意のオブジェクトです。`original`（動画ID）、`delta`（秒数）、`target`（文字列 `"character"`・`"background"`・`"lip"` のいずれか）が必須です。
+
+`swap.target` が `"lip"` の場合に限り、任意のオブジェクト `base` を保存できます。`base` には `source`（動画ID）、`delta`（秒数）、`target`（文字列 `"character"` または `"background"`）が必要です。
+
+`swap` がある場合、`clip.source`、`swap.original`、指定した `base.source` はそれぞれ1〜160文字の文字列で、`timeline.sources` 内の異なる動画を参照します。`swap.delta` と `base.delta` はいずれも −86400 以上 86400 以下の数値です。
+
+`swap.original` の参照先での開始位置は `clip.offset + swap.delta` 秒、`base.source` の参照先では `clip.offset + swap.delta - base.delta` 秒です。
+
 ### MVプロジェクトを保存する
 
 最初に `GET /projects` で `capabilities.timeline_mv === true` を確認します。未対応の保存先ではMV情報が失われるため、MVを送信せず端末に残してください。従来のプロジェクトはそのまま読み書きできます。
