@@ -1,8 +1,11 @@
 """Speech and voice conversion with the dedicated audio workers."""
 
+import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
+import tempfile
 import wave
 
 from comfy_split import music, storage
@@ -15,6 +18,8 @@ ROUTES = {"/_remote_mcp/speech": "synthesize_speech", "/_remote_mcp/voice_conver
 _AUDIO_REPO = "audio-cpp/audio.cpp-gguf"
 _AUDIO_REVISION = "0dc9c9307387635eb7731ae879671026c6994824"
 WEIGHTS = {
+    "irodori_cpu": ("sakasegawa/Irodori-TTS-v5-Small-MF-GGUF", "Irodori-TTS-1.3B-MF-v5-Q8_0.gguf",
+                    "6b7f6db8ff613a2c176af66abca74abef3164246", "4f490910588f6ca63165a397c822f7435d438830bbcbb68b36682c96b163d507"),
     "haas": ("sakasegawa/Haas-ja-v1.5-GGUF", "Haas-629M-ja-v1.5-Q8_0.gguf",
              "ddee7137f2df76c246607664c136d2a29aba30a2", "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b"),
     "irodori_gpu": (_AUDIO_REPO, "Irodori-TTS-v5-Small-GGUF/irodori-tts-v5-small-mf-q8_0.gguf",
@@ -26,6 +31,8 @@ WEIGHTS = {
 
 SPEECH_VERSION = "v0.20.3"
 SPEECH_SHA256 = "db12102b1eda51fb257ff3e69117c6247299a7d5a5aaf323a35a2ec7097ae775"
+IRODORI_VERSION = "v0.2.1"
+IRODORI_SHA256 = "536ce2c9130ad984146b5cc87dc073e5e08a3a456c22694e6a162f185af539fd"
 
 
 def release_command(repo, tag, asset, digest, install):
@@ -40,10 +47,14 @@ def cpu_image():
     import modal
 
     speech = f"speech-{SPEECH_VERSION[1:]}-linux-x64-cpu.zip"
+    irodori = f"irodori-cpu-{IRODORI_VERSION[1:]}-linux-x64.tar.gz"
     return (modal.Image.debian_slim(python_version="3.12")
             .apt_install("ca-certificates", "curl", "unzip", "libgomp1")
             .run_commands(release_command("speech.cpp", SPEECH_VERSION, speech, SPEECH_SHA256,
                                           f"unzip -q {speech} -d /opt/speech && chmod +x /opt/speech/speech"))
+            .run_commands(release_command("irodori-cpu", IRODORI_VERSION, irodori, IRODORI_SHA256,
+                                          f"tar -xzf {irodori} --strip-components=1 -C /usr/local/bin "
+                                          f"{irodori.removesuffix('.tar.gz')}/irodori-cpu"))
             .env({"LD_LIBRARY_PATH": "/opt/speech"})
             .add_local_python_source("comfy_split", copy=True))
 
@@ -56,8 +67,9 @@ def normalize_request(task, raw):
         device = "CPU"
     else:
         device = raw.get("device", "L4")
-        if device not in music.GPUS:
-            raise ValueError("Choose L4 or L40S")
+        devices = ("CPU", *music.GPUS) if task == "synthesize_speech" else music.GPUS
+        if device not in devices:
+            raise ValueError("Choose " + ", ".join(devices))
         args["device"] = device
     if task == "synthesize_speech":
         text, seconds = raw.get("text"), raw.get("duration")
@@ -84,7 +96,10 @@ def normalize_request(task, raw):
 
 
 def package(args, root):
-    model = {"transcribe_speech": "haas", "convert_voice": "miocodec", "synthesize_speech": "irodori_gpu"}[args["task"]]
+    if args["task"] == "synthesize_speech":
+        model = "irodori_cpu" if args["device"] == "CPU" else "irodori_gpu"
+    else:
+        model = "haas" if args["task"] == "transcribe_speech" else "miocodec"
     path = require_existing_file(root, "voice/" + Path(WEIGHTS[model][1]).name, "voice model")
     with path.open("rb") as file:
         if file.read(4) != b"GGUF":
@@ -108,6 +123,23 @@ def check_inputs(args):
             raise ValueError(f"Expected an available PCM WAV for {key}") from exc
 
 
+def speaker_file(ref, model):
+    # A Volume upload may replace a file in place. Bind the saved speaker to its bytes and encoder.
+    with ref.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256")
+    digest.update((IRODORI_VERSION + WEIGHTS["irodori_cpu"][3]).encode())
+    folder = storage.VOICES / ref.name
+    speaker = folder / (digest.hexdigest() + ".voice.gguf")
+    if not speaker.is_file():
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            pending = Path(tmp) / "speaker.voice.gguf"
+            subprocess.run(["irodori-cpu", "voice", str(ref), str(pending), "--model", str(model)],
+                           check=True, timeout=120)
+            pending.replace(speaker)
+    return speaker
+
+
 def command(args, root, output):
     model = package(args, root)
     inputs = Path(storage.MOUNTS["input"])
@@ -116,6 +148,10 @@ def command(args, root, output):
         return ["/opt/speech/speech", "asr", str(model), "--device", "cpu", "--transcript-mode", "verbatim",
                 "--timestamps", "--format", "json", str(source)]
     ref = require_existing_file(inputs, args["voice_ref"], "reference WAV")
+    if args["device"] == "CPU":
+        speaker = speaker_file(ref, model)
+        return ["irodori-cpu", "say", str(model), "--voice", str(speaker), "--text", args["text"],
+                "--seconds", str(args["duration"]), "-o", str(output)]
     cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--voice-ref", str(ref),
            "--out-format", "pcm16", "--out", str(output)]
     if args["task"] == "convert_voice":
@@ -146,5 +182,8 @@ def transcript(path):
 
 
 async def voice_worker_cpu(spec):
+    if spec["voice"]["task"] == "synthesize_speech":
+        return await run_cli_worker(spec, "CPU", backend="voice", filename="voice.wav", command=command,
+                                    inspect_output=inspect_output)
     return await run_cli_worker(spec, "CPU", backend="voice", filename="transcript.json", command=command,
                                 read_stdout=transcript)

@@ -6,9 +6,11 @@ ComfyUI・tela・comfyui-mcp・Modal SDK・Gradio の新しい安定版は、公
 
 Gradio は PyPI で公開された安定版のうち、`pyproject.toml` の固定版より新しいものを通知します。各バージョンの変更履歴に加え、PyPI の直接依存に `meteorjson` が含まれるかを記載します。更新時は `pyproject.toml` と `preserve_model.py` の固定版を揃え、`uv.lock` を更新します。ローカル版と Split のモデル保存画面も確認します。
 
-音声処理の `audio.cpp` と `speech.cpp` は、固定版より新しい `vX.Y.Z` 形式のタグだけを数値で比較して通知します。ドラフト、プレリリース、`v0.9.10-preview` などの接尾辞付きタグを除きます。通知の公式リリースと固定版からの差分を確認し、手動で更新します。`audio.cpp` は `comfy_split/music.py` の `VERSION` とビルド用の完全なコミット SHA（`REVISION`）を揃えてください。
+音声処理の `audio.cpp`、`speech.cpp`、`irodori-cpu` は、固定版より新しい `vX.Y.Z` 形式のタグだけを数値で比較して通知します。ドラフト、プレリリース、`v0.9.10-preview` などの接尾辞付きタグを除きます。通知の公式リリースと固定版からの差分を確認し、手動で更新します。`audio.cpp` は `comfy_split/music.py` の `VERSION` とビルド用の完全なコミット SHA（`REVISION`）を揃えてください。
 
 `speech.cpp` の更新では `comfy_split/voice.py` の `SPEECH_VERSION` と Linux x64 CPU 版の SHA-256 を更新し、Haas で [時刻付きの文字起こし](../guides/voice.md) を確認してください。ビルド時に公式の `SHA256SUMS` とも照合します。
+
+`irodori-cpu` の更新では同じファイルの `IRODORI_VERSION` と Linux x64 版の SHA-256 を更新し、公式の `SHA256SUMS`、モデルと話者ファイルの互換性、[CPU 合成と再利用](../guides/voice.md)、WAV の形式と尺を確認してください。
 
 同じ依存に未対応の通知 Issue があれば、新しい版の情報をそこにコメントします。一度の確認で見つかった複数の版はまとめて掲載します。対応済みの Issue を閉じた後は、次の更新で新しい Issue を作成します。
 

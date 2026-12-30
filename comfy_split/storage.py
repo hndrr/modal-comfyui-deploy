@@ -25,6 +25,7 @@ DATA = Path(MOUNTS["data"])
 USER = DATA / "user"
 STATE = DATA / "state"
 JOBS = DATA / "jobs"
+VOICES = DATA / "voices"
 ENVIRONMENTS = Path(MOUNTS["environment"])
 OUTPUT = Path(MOUNTS["output"])
 TEMP_ARCHIVE = OUTPUT / ".split-temp"
@@ -223,6 +224,22 @@ async def remote_receipts(volume):
     for batch in batched(files, 8):
         entries.extend(await asyncio.gather(*(receipt(entry) for entry in batch)))
     return entries
+
+
+async def prune_speakers(volumes):
+    # Only generated files under voices/<reference.wav>/ belong to this cleanup.
+    speakers = [item["path"] for item in await remote_files(volumes["data"], "/voices")
+                if re.fullmatch(r"[^/]+[.]wav/[0-9a-f]{64}[.]voice[.]gguf", item["path"], re.I)]
+    if not speakers:
+        return
+    inputs = {entry.path.lstrip("/") async for entry in volumes["input"].iterdir.aio("/", recursive=False)
+              if entry.type == 1}
+    for relative in speakers:
+        if relative.split("/")[0] not in inputs:
+            try:
+                await volumes["data"].remove_file.aio("/voices/" + relative)
+            except FileNotFoundError:
+                pass
 
 
 async def remote_files(volume, root):

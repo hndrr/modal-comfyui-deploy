@@ -9,6 +9,7 @@ import modal
 from comfy_split import music, storage, voice
 
 app = modal.App("split-voice")
+data_volume = modal.Volume.from_name(storage.VOLUME_NAMES["data"])
 options = dict(cpu=4, memory=16384, block_network=True, retries=0, timeout=600, scaledown_window=2,
                volumes={storage.MOUNTS[k]: modal.Volume.from_name(storage.VOLUME_NAMES[k]).read_only()
                         for k in ("input", "models")})
@@ -24,12 +25,15 @@ def infer(args):
             return json.dumps(voice.transcript(output), ensure_ascii=False).encode(), None
         output = Path(folder) / "voice.wav"
         subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), check=True)
+        if args["device"] == "CPU":
+            data_volume.commit()
         return output.read_bytes(), voice.inspect_output(output, args)[2]["duration_seconds"]
 
 
 workers = {gpu: app.function(name="voice_" + gpu.lower(), image=music.image(), gpu=gpu, **options)(infer)
            for gpu in music.GPUS}
-workers["CPU"] = app.function(name="voice_cpu", image=voice.cpu_image(), **options)(infer)
+cpu_options = {**options, "volumes": {**options["volumes"], storage.MOUNTS["data"]: data_volume}}
+workers["CPU"] = app.function(name="voice_cpu", image=voice.cpu_image(), **cpu_options)(infer)
 
 
 @app.local_entrypoint()

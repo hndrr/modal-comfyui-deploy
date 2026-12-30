@@ -8,6 +8,7 @@
 
 ```sh
 scripts/modal.sh run -m scripts.prepare_music --model haas
+scripts/modal.sh run -m scripts.prepare_music --model irodori_cpu
 scripts/modal.sh run -m scripts.prepare_music --model irodori_gpu
 scripts/modal.sh run -m scripts.prepare_music --model miocodec
 ```
@@ -16,7 +17,13 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 
 ## REST API と MCP
 
-[REST API](split-studio.md#rest-api) は所有者または登録済みのサービストークンで利用できます。ベースパスは `/studio/api/v1` です。REST の `/uploads` または MCP の `upload_media` で入力を保存し、返された `filename` を使います。下の JSON は REST のリクエスト本文と MCP の引数で共通です。
+REST API は所有者または登録済みのサービストークンで利用できます。ベースパスは `/studio/api/v1` です。REST の `/uploads` または MCP の `upload_media` で入力を保存し、返された `filename` を使います。下の JSON は REST のリクエスト本文と MCP の引数で共通です。
+
+REST でアップロードする場合は、ファイルごとに64桁の小文字の16進数を `<id>` に使います。
+
+1. `POST /uploads/<id>?name=ref.wav` で転送を開始し、`next_offset` を受け取ります。
+2. `PUT /uploads/<id>?offset=<next_offset>` で WAV のバイナリを8 MiB以下ずつ送ります。
+3. `POST /uploads/<id>?total=<総バイト数>` の応答から `filename` を取得します。
 
 ### 日本語を文字に起こす
 
@@ -42,6 +49,18 @@ GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験�
 {"request_id":"speech-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"L4"}
 ```
 
+### CPU で同じ話者のセリフを作る
+
+音声合成の `device` に `CPU` を指定すると、GPU を起動せずに irodori-cpu v0.2.1 と Irodori-TTS v5-Small-MF（Q8_0）を使います。文字起こしは不要です。
+
+```json
+{"request_id":"cpu-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"CPU"}
+```
+
+初回に `irodori-cpu voice` で作った話者ファイルはデータ用 Volume の `voices/` に保存します。次は `voice_ref` をそのままにして `text` と `request_id` を変えます。ワーカーの再起動後も同じ話者ファイルで `say` を実行します。`duration` は `--seconds` に渡す目標値です。結果の `duration_seconds` は WAV から測るため、指定と異なることがあります。
+
+参照 WAV の内容、モデル、実行ツールの版が変わった場合は新たに話者ファイルを作ります。参照 WAV を削除した後は、そのファイルを指定した新しい依頼を受け付けません。対応する話者ファイルはゲートウェイのアイドル時のストレージ整理で削除します。
+
 ### 録音したセリフの声質を変える
 
 `POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
@@ -65,6 +84,10 @@ scripts/modal.sh run -m scripts.voice --task transcribe_speech \
   --request '{"filename":"line.wav"}' --out transcript.json
 scripts/modal.sh run -m scripts.voice --task synthesize_speech \
   --request '{"voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5}' --out speech.wav
+scripts/modal.sh run -m scripts.voice --task synthesize_speech \
+  --request '{"voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"CPU"}' --out first.wav
+scripts/modal.sh run -m scripts.voice --task synthesize_speech \
+  --request '{"voice_ref":"ref.wav","text":"明日の朝、また会おう。","duration":2.5,"device":"CPU"}' --out second.wav
 scripts/modal.sh run -m scripts.voice --task convert_voice \
   --request '{"filename":"line.wav","voice_ref":"ref.wav"}' --out converted.wav
 ```

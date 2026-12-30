@@ -232,7 +232,7 @@ class UpstreamReleaseTests(unittest.TestCase):
         ])
 
     def test_follow_up_uses_open_issue_and_starts_a_new_one_after_closure(self):
-        for source in watcher.AUDIO_PINS:
+        for source in (watcher.TELA, *watcher.AUDIO_PINS):
             with self.subTest(source=source):
                 self.check_follow_up(source)
 

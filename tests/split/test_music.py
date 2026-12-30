@@ -66,6 +66,43 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
         self.volumes["output"].commit.aio.assert_not_awaited()
 
+    async def test_cpu_speaker_persists_until_reference_changes_or_disappears(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        self.enterContext(patch.object(storage, "VOICES", self.root / "data/voices"))
+        (self.root / "voice").mkdir()
+        (self.root / "voice" / voice.WEIGHTS["irodori_cpu"][1]).write_bytes(b"GGUF")
+        ref = self.root / "ref.wav"
+        ref.write_bytes(b"first")
+        args = voice.normalize_request("synthesize_speech", {"device": "CPU", "text": "今夜", "duration": 2.5,
+                                                            "voice_ref": ref.name})[0]
+
+        def encode(cmd, **kwargs):
+            self.assertEqual(cmd[:2], ["irodori-cpu", "voice"])
+            Path(cmd[3]).write_bytes(b"speaker")
+
+        async def say(*cmd, **kwargs):
+            self.assertEqual(cmd[:2], ("irodori-cpu", "say"))
+            self.assertEqual(cmd[cmd.index("--seconds")+1], "2.5")
+            self.assertEqual(Path(cmd[cmd.index("--voice")+1]).read_bytes(), b"speaker")
+            with wave.open(cmd[cmd.index("-o")+1], "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(80032))
+            return SimpleNamespace(returncode=0, wait=AsyncMock())
+
+        self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=say))
+        encoder = self.enterContext(patch.object(subprocess, "run", side_effect=encode))
+        for line in ("今夜", "明日"):
+            result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": dict(args, text=line)})
+            self.assertEqual(result["status"], "completed", result)
+            self.assertEqual(result["history"]["duration_seconds"], 2.501)
+        encoder.assert_called_once()
+        ref.write_bytes(b"second")
+        voice.command(args, self.root, self.root / "out.wav")
+        self.assertEqual(encoder.call_count, 2)
+        ref.unlink()
+        with self.assertRaisesRegex(ValueError, "not found"):
+            voice.command(args, self.root, self.root / "out.wav")
+
     async def test_cli_contract_and_durable_output(self):
         spawn = asyncio.create_subprocess_exec
         calls = []

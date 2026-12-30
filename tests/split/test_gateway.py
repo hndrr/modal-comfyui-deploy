@@ -310,6 +310,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         convert = {"voice_ref": "ref.wav", "filename": "source.wav"}
         for route, body in [("speech", dict(synth, duration=True)), ("speech", dict(synth, duration=61)),
                             ("speech", dict(synth, voice_ref="../ref.wav")),
+                            ("voice_conversion", dict(convert, device="CPU")),
                             ("voice_conversion", dict(convert, filename="missing.wav"))]:
             r = await self.client.post("/_remote_mcp/" + route, json=body,
                                        headers={**common, "Idempotency-Key": "invalid"})
@@ -318,18 +319,20 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.control.music_workers["L4"] = worker
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
         self.control.voice_cpu_worker = cpu
-        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"})]:
+        for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"}),
+                            ("speech", dict(synth, device="CPU"))]:
             path = "/_remote_mcp/" + route
-            headers = {**common, "Idempotency-Key": "remote-mcp:" + route}
+            headers = {**common, "Idempotency-Key": "remote-mcp:" + route + body.get("device", "")}
             self.assertEqual((await self.client.post(path, json=body)).status, 403)
             r = await self.client.post(path, json=body, headers=headers)
             self.assertEqual(r.status, 200, await r.text())
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
-            if route == "transcription":
+            if route == "transcription" or body.get("device") == "CPU":
                 spec = cpu.spawn.aio.await_args.args[0]
                 self.assertNotIn("allocation", spec)
+                self.assertEqual(spec["id"], key)
                 self.assertEqual(job["gpu"], "CPU")
                 self.assertEqual(dedicated.job_workflow_payload(job)["arguments"], body)
                 continue

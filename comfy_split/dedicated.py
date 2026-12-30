@@ -133,9 +133,8 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
             with ((Path(tmp) / "render.log").open("w+b") as log,
                   (output.open("wb") if read_stdout else nullcontext(log)) as stdout):
                 timeout_seconds = int(os.getenv("SPLIT_GENERATION_TIMEOUT", "1800"))
-                proc = await asyncio.create_subprocess_exec(
-                    *command(spec[backend], Path(storage.MOUNTS["models"]), output),
-                    stdout=stdout, stderr=log, start_new_session=True)
+                cmd = await asyncio.to_thread(command, spec[backend], Path(storage.MOUNTS["models"]), output)
+                proc = await asyncio.create_subprocess_exec(*cmd, stdout=stdout, stderr=log, start_new_session=True)
                 timeout = asyncio.timeout(timeout_seconds)
                 cancelled = False
                 try:

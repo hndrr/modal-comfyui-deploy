@@ -162,6 +162,25 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["history_expired"])
         process.start.assert_not_awaited()
 
+    async def test_prune_only_speakers_whose_input_is_gone(self):
+        self.volumes["input"] = Volume(self.root / "input", self.events)
+        reference = self.root / "input/ref.wav"
+        reference.touch()
+        folder = self.root / "data/voices/ref.wav"
+        folder.mkdir(parents=True)
+        saved = folder / ("1" * 64 + ".voice.gguf")
+        saved.touch()
+        os.utime(saved, (0, 0))
+        unrelated = folder / "other.gguf"
+        unrelated.touch()
+        await self.control.cleanup_storage()
+        self.assertTrue(saved.is_file())
+        reference.unlink()
+        self.control.cleanup_due = 0
+        await self.control.cleanup_storage()
+        self.assertFalse(saved.exists())
+        self.assertTrue(unrelated.is_file())
+
     async def test_commit_failure_keeps_all_recovery_files(self):
         self.volumes["data"].commit.aio.side_effect = OSError("commit failed")
         with self.assertRaises(OSError):
