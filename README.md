@@ -197,7 +197,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend) | 1.57.4 | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.57.4/LICENSE) |
 | [ComfyUI-Manager](https://github.com/Comfy-Org/ComfyUI-Manager) | 4.2.2 | [GPL-3.0-only](https://pypi.org/project/comfyui-manager/4.2.2/) |
 | [comfy-cli](https://github.com/Comfy-Org/comfy-cli) | 1.7.3 | [GPL-3.0-only](https://pypi.org/project/comfy-cli/1.7.3/) |
-| [comfyui-mcp](https://github.com/artokun/comfyui-mcp) | 1.3.0 | [MIT](https://github.com/artokun/comfyui-mcp/blob/8e62e70f05abde399af5986b1848e35d06bbef3e/LICENSE) |
+| [comfyui-mcp](https://github.com/artokun/comfyui-mcp) | 1.3.3 | [MIT](https://github.com/artokun/comfyui-mcp/blob/ca12b39eaf2193ddaa362fdde7095c299544f0cf/LICENSE) |
 | [Modal SDK](https://github.com/modal-labs/modal-client) | 1.7.1 | [Apache-2.0](https://pypi.org/project/modal/1.7.1/) |
 | [Gradio](https://github.com/gradio-app/gradio) | 6.34.0 | [Apache-2.0](https://pypi.org/project/gradio/6.34.0/) |
 | [Pillow](https://github.com/python-pillow/Pillow) | 13.0.0 | [MIT-CMU](https://pypi.org/project/pillow/13.0.0/) |
