@@ -299,17 +299,22 @@ class MediaServer:
             if kind not in {"input", "output"} or "preview" in q or "channel" in q:
                 raise ValueError("Only original media files are available")
             name, folder = q.get("filename", ""), q.get("subfolder", "")
-            if len(parts(name)) != 1 or (kind == "input" and folder):
-                raise ValueError("Filename must be a basename")
-            name = (folder + "/" if folder else "") + name
-            parts(name)
+            if kind == "input":
+                if (folder or not 0 < len(name) <= 255 or name.startswith(".") or
+                        any(c in "/\\" or ord(c) < 32 for c in name)):
+                    raise ValueError("Invalid input name")
+                names = [name]
+            else:
+                if "/" in name:
+                    raise ValueError("Filename must be a basename")
+                names = parts((folder + "/" if folder else "") + name)
             fmt = FORMATS.get(Path(name).suffix.lower()[1:])
             if not fmt or (kind == "input" and fmt[0] == "3d"):
                 raise ValueError("Unsupported media format")
             root = self.inputs if kind == "input" else self.output
 
             def file_info():
-                with regular(root, name) as fd:
+                with regular_file(root, names) as fd:
                     return os.fstat(fd)
 
             async with self.lock:
@@ -354,7 +359,7 @@ class MediaServer:
             return await send({"type": "http.response.body", "body": b""})
 
         def read_chunk(offset):
-            with regular(root, name) as fd:
+            with regular_file(root, names) as fd:
                 if version(os.fstat(fd)) != original:
                     raise OSError("Media changed during delivery; retry the read")
                 return os.pread(fd, min(BLOCK, end - offset), offset)

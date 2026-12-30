@@ -137,7 +137,8 @@ sequenceDiagram
 | MCP内の画像ビューア | HTMLはWorker、画像は `get_image` → 配信用CPU → output Volume。取得済みデータを表示し、認証付き閲覧リンクも返す | 起動しない |
 | MCP内の音声プレイヤー | HTMLはWorker、音声部分は `read_audio_part` → 配信用CPU → output Volume | 起動しない |
 | ブラウザで出力を再生・保存 | 通常のAccessブラウザログイン → Worker → 配信用CPU → output Volume | 配信対応形式の元の出力ファイルなら起動しない。GLB・SVGなどは従来のComfyUI経路 |
-| 入力画像・一時画像・`preview` / `channel` 指定の画像変換 | ブラウザ認証 → Worker → 通常のComfyUI API | 起動する |
+| Studio の保存済み入力素材（`GET /studio/api/v1/sources`） | ブラウザ認証（所有者のみ） → Worker → 配信用CPU → input Volume 直下 | `SPLIT_MEDIA_ORIGIN` 設定時は起動しない |
+| ComfyUI 画面の入力画像・一時画像・`preview` / `channel` 指定の画像変換 | ブラウザ認証 → Worker → 通常のComfyUI API | 起動する |
 
 MCP用OAuthとブラウザログインは別の認証経路です。リンクを開くブラウザ側ではログインが必要になる場合があります。公開バケットや認証なしURLは使いません。PNG・音声・動画を取得できることと、クライアントがその形式のプレイヤーを表示できることは別です。
 
