@@ -1,6 +1,10 @@
 # 依存の更新通知
 
-GitHub Actions は毎時17分に上流を確認します。ComfyUI・tela・comfyui-mcp・Modal SDK の新しい安定版は、公式の変更内容と、このリポジトリで影響を確認する箇所を Issue にまとめます。ComfyUI の Issue には、直前の安定版と新しい版が指定する frontend・Manager・comfy-kitchen の比較表が付きます。
+GitHub Actions の「Upstream releases」は毎日2回、日本時間の9時30分と21時30分にすべての対象をまとめて確認する設定です。必要なときは手動でも実行できます。
+
+ComfyUI・tela・comfyui-mcp・Modal SDK・Gradio の新しい安定版は、公式の変更内容と、このリポジトリで影響を確認する箇所を Issue にまとめます。ComfyUI の Issue には、直前の安定版と新しい版が指定する frontend・Manager・comfy-kitchen の比較表が付きます。
+
+Gradio は PyPI で公開された安定版のうち、`pyproject.toml` の固定版より新しいものを通知します。各バージョンの変更履歴に加え、PyPI の直接依存に `meteorjson` が含まれるかを記載します。更新時は `pyproject.toml` と `preserve_model.py` の固定版を揃え、`uv.lock` を更新します。ローカル版と Split のモデル保存画面も確認します。
 
 同じ依存に未対応の通知 Issue があれば、新しい版の情報をそこにコメントします。一度の確認で見つかった複数の版はまとめて掲載します。対応済みの Issue を閉じた後は、次の更新で新しい Issue を作成します。
 

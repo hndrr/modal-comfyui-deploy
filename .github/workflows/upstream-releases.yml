@@ -2,7 +2,7 @@ name: Upstream releases
 
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '30 0,12 * * *' # 毎日 09:30・21:30 JST
   workflow_dispatch:
 
 permissions:
