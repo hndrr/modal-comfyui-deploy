@@ -12,7 +12,7 @@ import wave
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
-from comfy_split import dedicated, music, stems, storage
+from comfy_split import dedicated, music, stems, storage, voice
 from comfy_split.media_server import output_rows
 from scripts import prepare_music
 from tests.split.support import remote_mock, volume_mocks
@@ -33,6 +33,18 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 path = self.root / "audio.cpp" / name / filename
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
+
+    def test_speech_limits_the_normalized_text_sent_to_the_model(self):
+        for text, expected in [
+            ("あ" * 333 + "a", None), ("漢" * 333 + "a", None), ("a" * 1000, None), ("🫠" * 250, None),
+            ("㍿" * 83 + "abcd", "株式会社" * 83 + "abcd"), ("[" + "Ａ" * 998 + "]", "[" + "A" * 998 + "]"),
+        ]:
+            with self.subTest(prefix=text[:2]):
+                request = {"text": text, "duration": 60, "voice_ref": "ref.wav"}
+                args, _, _ = voice.normalize_request("synthesize_speech", request)
+                self.assertEqual(args["text"], expected or text)
+                with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
+                    voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
 
     def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
         import runpy
