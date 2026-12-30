@@ -30,6 +30,7 @@ VOICES = DATA / "voices"
 ENVIRONMENTS = Path(MOUNTS["environment"])
 OUTPUT = Path(MOUNTS["output"])
 TEMP_ARCHIVE = OUTPUT / ".split-temp"
+MAX_INPUT_BYTES = 256 * 1024**2
 JST = timezone(timedelta(hours=9))
 HISTORY_SECONDS = 7 * 86400
 TEMP_SECONDS = 86400
@@ -229,6 +230,7 @@ async def remote_receipts(volume):
 
 async def prune_speakers(volumes):
     """Called with the controller idle. Only remove recognized files and empty directories."""
+    from modal.exception import InvalidError
     from comfy_split.voice import speaker_name, speaker_ref_key
 
     data = volumes["data"]
@@ -277,13 +279,22 @@ async def prune_speakers(volumes):
                     folders.discard("voices/" + ref)
             obsolete.extend(path for name, path in files if name != current)
 
+    async def remove(path, recursive=False):
+        # Volume v1 also reports an already removed path as InvalidError.
+        try:
+            await data.remove_file.aio("/" + path, recursive=recursive)
+        except FileNotFoundError:
+            pass
+        except InvalidError as exc:
+            if str(exc) != "No such file or directory.":
+                raise
+
     for path in obsolete:
-        with suppress(FileNotFoundError):
-            await data.remove_file.aio("/" + path)
+        await remove(path)
     for path in sorted(folders, key=lambda p: p.count("/"), reverse=True):
         with suppress(FileNotFoundError):
             if not [e async for e in data.iterdir.aio("/" + path, recursive=False)]:
-                await data.remove_file.aio("/" + path, recursive=True)
+                await remove(path, recursive=True)
 
 
 async def remote_files(volume, root):

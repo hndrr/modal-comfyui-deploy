@@ -1,6 +1,6 @@
 # 日本語の音声処理
 
-文字起こし、音声合成、声質変換は、それぞれ単独で実行できます。入力には利用許可のある PCM WAV を使います。動画やプロジェクトの準備は不要です。
+文字起こし、音声合成、声質変換は、それぞれ単独で実行できます。利用許可のある音声を使ってください。すべての処理で PCM WAV を使えます。声質変換では圧縮音声も使えます。
 
 ## モデルを準備する
 
@@ -13,7 +13,7 @@ scripts/modal.sh run -m scripts.prepare_music --model irodori_gpu
 scripts/modal.sh run -m scripts.prepare_music --model miocodec
 ```
 
-GPU では audio.cpp v0.9.9 を使います。Irodori-TTS v5 Small MF は実験的な対応です。合成は `--family irodori_tts_v5 --task clon` と `duration_sec`、声質変換は `--family miocodec --task vc` で実行します。
+GPU では audio.cpp v0.9.9 を使います。[Irodori-TTS v5 の対応表](https://github.com/0xShug0/audio.cpp/blob/v0.9.9/docs/models/irodori_tts_v5.md)では Small と Small MF の両方が参照音声付きの合成に対応しています。この構成は Small MF（Q8_0）に固定しています。合成は `--family irodori_tts_v5 --task clon` と `duration_sec`、声質変換は `--family miocodec --task vc` で実行します。
 
 ## REST API と MCP
 
@@ -43,6 +43,10 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 本文と時刻はジョブ履歴にだけ残ります。完了から7日以内に `transcript` を保存してください。保持期間が過ぎて履歴が整理された後や手動で履歴を削除した後は、REST と MCP ともに `completed` と `transcript_expired: true` を返します。同じジョブから結果を再取得することはできません。
 
+**字幕に使うとき**　開始時刻は推定値です。入力の先頭や無音の後では、直前の区間と重ならない範囲で最大0.5秒さかのぼり、音が立ち上がる位置に合わせます。終了時刻は認識結果の値を使います。声が続く箇所や雑音がある録音では語頭がずれることがあります。切り出す前に原音を聞いてください。
+
+**長い録音**　20秒ごとに機械的に切ると、単語の途中で切れることがあります。波形や原音で発話の切れ目を確認し、1発話ずつ20秒以内で保存します。切れ目がない場合は短い文節で分け、前後の重複や欠落を確認してください。元の録音での時刻は、各 WAV の切り出し開始秒を `segments` と `tokens` の `start`、`end` に足します。
+
 無音で正常に完了した場合は `{"text":"","segments":[],"tokens":[]}` です。認識の中断や時刻の欠落で `failed` になった場合は `error` を確認します。
 
 ### テキストから合成する
@@ -54,6 +58,8 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 ```json
 {"request_id":"speech-001","voice_ref":"ref.wav","text":"今夜、駅で会おう。","duration":2.5,"device":"L4"}
 ```
+
+**長文を合成するとき**　GPU で20秒を超える場合は、句点や感嘆符、疑問符を目印に約15秒ずつに分け、文字数に応じて指定時間を配分し、1本の WAV に結合します。分けられる文末がない場合や、注釈を含む本文（`[` または `<` を含むもの）は一度に合成します。読みや声質には試行ごとの差が残ります。気になる箇所だけ作り直したいときは、最初から文ごとに別の `request_id` で依頼してください。例えば60秒で長さが同程度の4文なら、各15秒から試し、語尾が欠けた文には時間を多めに割り当てます。
 
 ### CPU で同じ話者のセリフを作る
 
@@ -69,21 +75,21 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 ### 録音したセリフの声質を変える
 
-`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。どちらも0.5〜60秒の PCM WAV を使います。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
+`POST /jobs/voice-conversion` または `convert_voice` では、元のセリフを `filename`、変換先の声の見本を `voice_ref` に指定します。どちらも0.5〜60秒の PCM WAV、FLAC、MP3、M4A、Ogg、Opus を使えます。2つの形式やセリフは異なっていても構いません。圧縮音声は GPU の起動前に CPU で PCM WAV に変換します。短いセリフは子音や語尾が崩れやすいため、発話前後の余白も残してください。文字起こしは不要です。GPU は合成・変換とも `L4`（既定）と `L40S` が使えます。
 
 ```json
-{"request_id":"convert-001","filename":"line.wav","voice_ref":"ref.wav"}
+{"request_id":"convert-001","filename":"line.flac","voice_ref":"ref.mp3"}
 ```
 
 ### 結果を受け取る
 
-受付時の `prompt_id` を使い、REST では `GET /jobs/<prompt_id>`、MCP では `get_job_progress` で状態を確認します。合成と声質変換が `completed` になったら、`duration_seconds` で実際の秒数を確認し、REST の `outputs[0].url` または MCP の `get_audio` で WAV を取得します。
+受付時の `prompt_id` を使い、REST では `GET /jobs/<prompt_id>`、MCP では `get_job_progress` で状態を確認します。合成と声質変換が `completed` になったら、`model` で使用モデル、`duration_seconds` で実際の秒数を確認し、REST の `outputs[0].url` または MCP の `get_audio` で WAV を取得します。中止時は `cancelled`、失敗時は `failed` となり、失敗理由は `error` に入ります。
 
 中止には `POST /jobs/<prompt_id>/cancel` または `cancel_job` を使います。応答が届かなかったら同じ `request_id` と同じ引数で再送します。内容を変えたら新しい ID を使います。
 
 ## リポジトリの音声処理用スクリプト
 
-スクリプトは入力 WAV をワーカー内で検査します。GPU で合成や声質変換を行う場合、起動前に不正な WAV を検出できないため、長さと形式を手元で確認してください。
+スクリプトも GPU の起動前に CPU でモデルと入力を検査します。合成・声質変換では保存先とともに `model` と `duration_seconds` を表示します。
 
 入力用 Volume の直下に WAV を用意します。アップロード済みの名前を指定するか、`scripts/modal.sh volume put "$INPUT_VOLUME" ./ref.wav /ref.wav` のように転送します。次の例は Modal で実行し、結果を手元の新規ファイルに保存します。`--request` は上記の JSON から `request_id` を除いたものです。
 

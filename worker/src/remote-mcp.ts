@@ -381,16 +381,16 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     device:z.enum(["L4","L40S"]).optional()};
   const voiceAnnotations = {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
   server.registerTool("transcribe_speech",{
-    description:"Transcribe one Japanese utterance (PCM WAV, up to 20 seconds) verbatim on CPU. Split longer recordings by utterance first to avoid missing sentences. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with start and end in seconds from the start of the input. Silence returns an empty transcript. Save the result within 7 days of completion. If transcript_expired is true, the result is gone. Reuse request_id on retry.",
+    description:"Transcribe one Japanese utterance (PCM WAV, up to 20 seconds) verbatim on CPU. Split longer recordings by utterance first to avoid missing sentences. Pass the prompt_id to get_job_progress for transcript.text, segments and tokens with approximate start and end in seconds from the start of the input. Check timing against the audio before cutting. Silence returns an empty transcript. Save the result within 7 days of completion. If transcript_expired is true, the result is gone. Reuse request_id on retry.",
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:`Synthesize Japanese text with Irodori-TTS v5. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
+    description:`Synthesize Japanese text with Irodori-TTS v5 Small MF. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Long GPU requests may be split at sentence boundaries. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
     annotations:voiceAnnotations,
     inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
   server.registerTool("convert_voice",{
-    description:"Convert the source speech WAV (filename) to the voice of another uploaded WAV (voice_ref) with MioCodec v2 on GPU. Both inputs must be 0.5-60 second PCM WAVs. No transcript required. Use get_job_progress and get_audio. Reuse request_id on retry.",
+    description:"Convert source speech (filename) to the voice of another upload (voice_ref) with MioCodec v2 on GPU. Both inputs must be 0.5-60 seconds each (PCM WAV, FLAC, MP3, M4A, Ogg or Opus). No transcript required. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",
     annotations:voiceAnnotations,inputSchema:{...voiceRequest,filename:relative}
   },a=>call("convert_voice",a,browserOrigin));
   server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),

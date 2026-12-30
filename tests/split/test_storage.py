@@ -212,6 +212,25 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         await storage.prune_speakers(self.volumes)
         self.assertFalse(speaker.exists())
 
+    async def test_speaker_cleanup_tolerates_only_missing_volume_paths(self):
+        from modal.exception import InvalidError
+
+        data = self.volumes["data"]
+        folder = data.root / "voices/ref.wav"
+        folder.mkdir(parents=True)
+        with patch.object(data.remove_file, "aio", AsyncMock(side_effect=InvalidError("Permission denied"))):
+            with self.assertRaisesRegex(InvalidError, "Permission denied"):
+                await storage.prune_speakers(self.volumes)
+
+        async def already_removed(path, recursive=False):
+            await data.remove(path, recursive)
+            raise InvalidError("No such file or directory.")
+
+        with patch.object(data.remove_file, "aio", already_removed):
+            await storage.prune_speakers(self.volumes)
+            await storage.prune_speakers(self.volumes)
+        self.assertFalse(folder.exists())
+
     async def test_prune_speakers_tracks_wav_contents_model_and_encoder(self):
         from comfy_split import voice
 

@@ -1,14 +1,19 @@
 """Speech and voice conversion with the dedicated audio workers."""
 
+import asyncio
+from contextlib import nullcontext
 import hashlib
 import json
 import math
 from pathlib import Path
+import re
+import shutil
+import tempfile
 import unicodedata
 from uuid import uuid4
 import wave
 
-from comfy_split import music, storage
+from comfy_split import music, stems, storage
 from comfy_split.dedicated import require_existing_file, run_cli_worker
 from comfy_split.media_server import parts, regular
 
@@ -103,14 +108,15 @@ def normalize_request(task, raw):
         inputs = ("filename", "voice_ref")
     else:
         raise ValueError("Unknown voice task")
+    formats = stems.DEMUXERS if task == "convert_voice" else (".wav",)
     for key in inputs:
         name = raw.get(key)
         try:
-            valid = len(parts(name)) == 1 and name.lower().endswith(".wav")
+            valid = len(parts(name)) == 1 and Path(name).suffix.lower() in formats
         except ValueError:
             valid = False
         if not valid:
-            raise ValueError(f"Select an uploaded WAV for {key}")
+            raise ValueError(f"Select an uploaded audio file for {key} ({', '.join(formats)})")
         args[key] = name
     if "task" in raw or raw.keys() - args.keys():
         raise ValueError("Unsupported voice option")
@@ -152,6 +158,37 @@ def check_inputs(args):
             raise ValueError(f"Expected an available PCM WAV for {key}") from exc
 
 
+async def prepare_inputs(args, output_volume, output_lock=None):
+    """Keep original filenames in the public prompt and stage decoded audio privately."""
+    if args["task"] != "convert_voice":
+        await asyncio.to_thread(check_inputs, args)
+        return args
+    prepared = args.copy()
+    staged = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for key in ("filename", "voice_ref"):
+            if args[key].lower().endswith(".wav"):
+                continue
+            local = Path(folder) / (uuid4().hex + ".wav")
+            try:
+                frames = await asyncio.to_thread(stems.convert, Path(storage.MOUNTS["input"]), prepared.pop(key), local)
+            except ValueError as exc:
+                raise ValueError(f"{key}: {exc}") from exc
+            if not 0.5 <= frames / 44100 <= 60:
+                raise ValueError(f"{key} must be 0.5 to 60 seconds")
+            staged[key] = local.name
+        await asyncio.to_thread(check_inputs, prepared)
+        if staged:
+            async with output_lock or nullcontext():
+                root = storage.TEMP_ARCHIVE / "voice"
+                root.mkdir(parents=True, exist_ok=True)
+                for name in staged.values():
+                    await asyncio.to_thread(shutil.copyfile, Path(folder) / name, root / name)
+                await output_volume.commit.aio()
+            prepared["staged"] = staged
+    return prepared
+
+
 def speaker_name(digest):
     # Both creation and idle cleanup key the file by WAV bytes, tool version and model.
     digest.update((IRODORI_VERSION + WEIGHTS["irodori_cpu"][3]).encode())
@@ -182,44 +219,119 @@ def speech_steps(args, ref, model, name, output):
            "--seconds", str(args["duration"]), "-o", str(output)], None
 
 
+def gpu_speech_steps(cmd, text, duration, output):
+    # audio.cpp applies duration_sec to *each* chunk. Divide the total at sentence
+    # boundaries instead, keeping annotations and short utterances in one pass.
+    cuts = [0]
+    if duration > 20 and "[" not in text and "<" not in text:
+        ends = [m.end() for m in re.finditer(r"[。！？!?]+[」』]*\s*", text)]
+        count = math.ceil(duration / 15)
+        for i in range(1, count):
+            target = len(text) * i / count
+            end = min(ends, key=lambda n: abs(n - target), default=0)
+            if min(end - cuts[-1], len(text) - end) * duration >= len(text) * 0.5:
+                cuts.append(end)
+
+    def render(path, line, seconds):
+        return [*cmd, "--out", str(path), "--text", line, "--request-option", f"duration_sec={seconds}"]
+
+    if len(cuts) == 1:
+        return render(output, text, duration)
+    cuts.append(len(text))
+
+    def synthesize():
+        with wave.open(str(output), "wb") as joined:
+            joined.setparams((1, 2, 48000, 0, "NONE", ""))
+            for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
+                part = output.with_name(f"sentence-{index}.wav")
+                seconds = round(duration * right / len(text), 3) - round(duration * left / len(text), 3)
+                yield render(part, text[left:right], round(seconds, 3)), None
+                with wave.open(str(part), "rb") as wav:
+                    if wav.getparams()[:3] != joined.getparams()[:3]:
+                        raise ValueError("Inconsistent speech WAV format")
+                    data = wav.readframes(wav.getnframes())
+                    if not data or len(data) != wav.getnframes() * wav.getsampwidth() * wav.getnchannels():
+                        raise ValueError("Incomplete speech WAV")
+                    joined.writeframesraw(data)
+    return synthesize()
+
+
 def command(args, root, output):
     model = package(args, root)
-    inputs = Path(storage.MOUNTS["input"])
+
+    def audio(key):
+        if key in args.get("staged", {}):
+            return require_existing_file(storage.TEMP_ARCHIVE / "voice", args["staged"][key], key)
+        return require_existing_file(Path(storage.MOUNTS["input"]), args[key], key)
+
     if args["task"] == "transcribe_speech":
-        source = require_existing_file(inputs, args["filename"], "source WAV")
+        source = audio("filename")
         return ["/opt/speech/speech", "asr", str(model), "--device", "cpu", "--transcript-mode", "verbatim",
                 "--timestamps", "--format", "json", str(source)]
-    ref = require_existing_file(inputs, args["voice_ref"], "reference WAV")
+    ref = audio("voice_ref")
     if args["device"] == "CPU":
         with ref.open("rb") as source:
             name = speaker_name(hashlib.file_digest(source, "sha256"))
         return speech_steps(args, ref, model, name, output)
     cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--voice-ref", str(ref),
-           "--out-format", "pcm16", "--out", str(output)]
+           "--out-format", "pcm16"]
     if args["task"] == "convert_voice":
-        source = require_existing_file(inputs, args["filename"], "source WAV")
-        return cmd + ["--family", "miocodec", "--task", "vc", "--audio", str(source)]
-    return cmd + ["--family", "irodori_tts_v5", "--task", "clon", "--language", "ja",
-                  "--text", args["text"], "--request-option", f"duration_sec={args['duration']}"]
+        source = audio("filename")
+        return cmd + ["--family", "miocodec", "--task", "vc", "--audio", str(source), "--out", str(output)]
+    cmd += ["--family", "irodori_tts_v5", "--task", "clon", "--language", "ja"]
+    return gpu_speech_steps(cmd, args["text"], args["duration"], output)
 
 
 def inspect_output(output, args):
     waveform = music.waveform(output)
-    return "audio", "audio/wav", {"waveform": waveform, "duration_seconds": waveform["duration"]}
+    model = "MioCodec v2" if args["task"] == "convert_voice" else "Irodori-TTS v5 Small MF"
+    return "audio", "audio/wav", {"waveform": waveform, "duration_seconds": waveform["duration"], "model": model}
 
 
-def transcript(path):
+def speech_onsets(filename):
+    # Haas reports token emission times. Look for acoustic starts after pauses
+    # in 10 ms windows, using the most significant byte of each PCM sample.
+    onsets = []
+    with wave.open(str(Path(storage.MOUNTS["input"]) / filename), "rb") as wav:
+        rate, width = wav.getframerate(), wav.getsampwidth()
+        pause = round(rate * 0.12)
+        quiet = pause
+        zero = 0 if width > 1 else 128
+        while wav.tell() < wav.getnframes():
+            start = wav.tell()
+            pcm = wav.readframes(max(1, rate // 100))
+            if not pcm:
+                raise ValueError("Truncated speech WAV")
+            samples = memoryview(pcm).cast("b" if width > 1 else "B")[width - 1::width]
+            if max(samples) - zero < 2 and zero - min(samples) <= 2:
+                quiet += wav.tell() - start
+            else:
+                if quiet >= pause:
+                    onsets.append(round(start / rate, 3))
+                quiet = 0
+    return onsets
+
+
+def transcript(path, filename):
     result = json.loads(path.read_text(encoding="utf-8"))
     if result.get("stop") != "complete" or result.get("untimed") or not isinstance(result.get("text"), str):
         raise ValueError("Incomplete transcription")
+    onsets = speech_onsets(filename) if result["text"] else []
     for key in ("segments", "tokens"):
         rows = result.get(key)
         if not isinstance(rows, list) or (result["text"] and not rows):
             raise ValueError(f"Missing {key}")
+        previous = 0
         for row in rows:
             start, end = row["start"], row["end"]
             if not (isinstance(row["text"], str) and 0 <= start <= end and math.isfinite(end)):
                 raise ValueError(f"Invalid {key} timestamps")
+            # Preserve ends and ordering. Do not shift continuous speech by a
+            # fixed delay or cross the preceding token to reach a pause.
+            if row["text"] and start < end:
+                earliest = max(previous, start - 0.5)
+                row["start"] = next((t for t in reversed(onsets) if earliest <= t <= start), start)
+            previous = end
     return {key: result[key] for key in ("text", "segments", "tokens")}
 
 
@@ -228,4 +340,4 @@ async def voice_worker_cpu(spec):
         return await run_cli_worker(spec, "CPU", backend="voice", filename="voice.wav", command=command,
                                     inspect_output=inspect_output)
     return await run_cli_worker(spec, "CPU", backend="voice", filename="transcript.json", command=command,
-                                read_stdout=transcript)
+                                read_stdout=lambda path: transcript(path, spec["voice"]["filename"]))

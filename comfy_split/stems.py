@@ -68,7 +68,7 @@ def frames(path):
 
 
 def convert(root, name, destination):
-    from comfy_split.input_media import MAX
+    from comfy_split.storage import MAX_INPUT_BYTES as MAX
 
     fmt = DEMUXERS.get(Path(name).suffix.lower())
     if not fmt:

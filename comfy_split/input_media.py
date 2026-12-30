@@ -12,9 +12,8 @@ from pathlib import Path
 from aiohttp import web
 from PIL import Image, UnidentifiedImageError
 
-from comfy_split.storage import MOUNTS
+from comfy_split.storage import MAX_INPUT_BYTES as MAX, MOUNTS
 
-MAX = 256 * 1024**2
 PART = 8 * 1024**2
 EXTENSIONS = {
     "png", "jpg", "jpeg", "webp", "wav", "mp3", "m4a", "ogg", "opus", "flac",
