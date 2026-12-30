@@ -220,7 +220,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 
 動画トラックのクリップには、任意の `timeline.clips[].swap` で撮影元の動画ID `original`、時間差 `delta`、対象 `target`（`character`・`background`・`lip`）を保存できます。撮影元の開始位置は `clip.offset + swap.delta` 秒です。`swap` を省くと現在の素材が撮影元です。
 
-人物や背景を差し替えてからリップシンクした場合は、`lip` の `base` に同期前の動画ID `source`、時間差 `delta`、対象 `target`（`character`・`background`）を指定します。撮影元に直接同期した場合は `base` を省きます。各動画は `timeline.sources` に異なるIDで残し、時間差はそれぞれ −86400〜86400 秒で指定します。
+人物や背景を差し替えてからリップシンクした場合は、`lip` の `base` に同期前の動画ID `source`、時間差 `delta`、対象 `target`（`character`・`background`）を指定します。同期前の動画の開始位置は `clip.offset + swap.delta - base.delta` 秒です。撮影元に直接同期した場合は `base` を省きます。各動画は `timeline.sources` に異なるIDで残し、時間差はそれぞれ −86400〜86400 秒で指定します。
 
 ### MVプロジェクトを保存する
 

@@ -438,8 +438,8 @@ test("project saves retain visual swaps and lip sync, including videos used only
     compress:false,threshold:-24,ratio:4,attack:.003,release:.25,decay:1.5,wet:0};
   const clip={id:"cut",source:"take",track:"video",start:0,offset:2,length:1,fadeIn:0,fadeOut:0};
   const visual={original:"camera",delta:-1.25,target:"character"};
-  const lip={original:"camera",delta:3.5,target:"lip"};
-  const base={source:"base",delta:-.5,target:"background"};
+  const lip={original:"camera",delta:86400,target:"lip"};
+  const base={source:"base",delta:-86400,target:"background"};
   const timeline={sources,tracks:[track],master:1,from:0,to:0,clips:[
     clip,{...clip,id:"a",start:1,swap:visual},{...clip,id:"b",start:2,swap:{...visual,target:"background"}},
     {...clip,id:"c",start:3,swap:lip},{...clip,id:"d",start:4,swap:{...lip,base}}
