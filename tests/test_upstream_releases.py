@@ -17,6 +17,33 @@ class UpstreamReleaseTests(unittest.TestCase):
                  "- @example/team")
         self.assertEqual(watcher.excerpts(notes), "> Improve sampling\n\n> Fix caching\n\n> Reduce memory")
 
+    def test_gradio_notifies_only_newer_stable_versions_and_reports_meteorjson(self):
+        file = {"upload_time_iso_8601": "2026-12-02T00:00:00Z", "yanked": False}
+        releases = {v: [file] for v in ("6.8.0", "6.9.0", "6.9.0.post1", "6.10.0", "6.11.0rc1")}
+        releases["6.11.0"] = [dict(file, yanked=True)]
+        pypi = {
+            "https://pypi.org/pypi/gradio/json": {"releases": releases},
+            "https://pypi.org/pypi/gradio/6.9.0.post1/json": {"info": {"requires_dist": ["meteorjson>=3"]}},
+            "https://pypi.org/pypi/gradio/6.10.0/json": {"info": {"requires_dist": ["other"]}},
+        }
+        changelog = ("## 6.10.0\n### Fixes\n"
+                     "- [#23](https://github.com/example/project/pull/23) Update UI. Thanks @author!\n"
+                     "## 6.9.0\n- Old change")
+        with (
+            patch.object(Path, "read_text", return_value='[project]\ndependencies = ["gradio==6.9.0"]'),
+            patch.object(watcher, "web_json", side_effect=pypi.__getitem__),
+            patch.object(watcher, "upstream_file", return_value=changelog),
+            patch.object(watcher, "compare", side_effect=AssertionError("PyPI is not a GitHub repository")),
+        ):
+            patch_release, minor = watcher.stable_releases(watcher.GRADIO)
+            self.assertEqual(patch_release.tag, "6.9.0.post1")
+            self.assertIn("`meteorjson` の指定があります", watcher.release_body(patch_release))
+            body = watcher.release_body(minor)
+            self.assertIn("固定版 `6.9.0` → 今回 `6.10.0`", body)
+            self.assertIn("`meteorjson` の指定がありません", body)
+            self.assertIn("> Update UI.", body)
+            self.assertNotRegex(body, r"Old change|Thanks|@author|#23|/pull/")
+
     def test_catch_up_and_repeat_with_closed_issues(self):
         repository = "example/deploy"
         start = datetime.fromisoformat("2026-12-01T09:00:00+09:00")

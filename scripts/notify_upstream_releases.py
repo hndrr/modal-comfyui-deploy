@@ -20,6 +20,8 @@ from comfy_split import flashvsr, relayvsr
 UPSTREAMS = ("Comfy-Org/ComfyUI", "sfumato-ai/tela", "artokun/comfyui-mcp")
 COMFY, TELA, MCP = UPSTREAMS
 MODAL = "pypi/modal"
+GRADIO = "pypi/gradio"
+PYPI_NAMES = {MODAL: "Modal SDK", GRADIO: "Gradio"}
 SCOPE = {
     COMFY: "通常構成と Split の起動、カスタムノード、既存ワークフローの生成。",
     TELA: "H3 と RelayVSR X2/X4 が使う共通の Tela は Split のデプロイ時に安定版を選択します。今回追加・変更された生成モード、"
@@ -28,6 +30,8 @@ SCOPE = {
           "RelayVSR の C API と2倍・4倍拡大時の画角・時刻・音声を確認します。",
     MCP: "Split のワークフロー編集・ノード照会。上流のツールや引数をリモート MCP で公開できるか。",
     MODAL: "CLI と各イメージの SDK。通常構成・Split の起動、Volume 操作、HTTP 中継。",
+    GRADIO: "更新時は `pyproject.toml` と `preserve_model.py` の固定版を揃え、ローカル版と Split でモデル保存、進捗表示、リセットを確認します。"
+            "JSON 処理に使うライブラリの保守状況も確認します。",
 }
 ENGINES = (
     ("FlashVSR+", flashvsr.ENGINE_REPO, flashvsr.SOURCE_REV, "FlashVSR+ Turbo の推論コード・依存パッケージと L40S での2倍アップスケール。"),
@@ -74,8 +78,13 @@ def web_json(url):
         return json.load(response)
 
 
+def version_key(version):
+    release, _, post = version.partition(".post")
+    return tuple(map(int, release.split("."))), int(post or -1)
+
+
 def stable_releases(upstream):
-    if upstream != MODAL:
+    if upstream not in PYPI_NAMES:
         releases = api_items(f"repos/{upstream}/releases?per_page=100")
         previous = ""
         for r in sorted(releases, key=lambda r: (r["published_at"] or "", r["id"])):
@@ -85,12 +94,18 @@ def stable_releases(upstream):
             previous = r["tag_name"]
         return
 
+    package = upstream.split("/")[1]
+    deps = tomllib.loads(Path("pyproject.toml").read_text())["project"]["dependencies"]
+    pin = next(d.split("==")[1] for d in deps if d.startswith(f"{package}=="))
     releases = []
-    for version, files in web_json("https://pypi.org/pypi/modal/json")["releases"].items():
+    for version, files in web_json(f"https://pypi.org/{upstream}/json")["releases"].items():
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?", version) or not any(not f["yanked"] for f in files):
             continue
+        if upstream == GRADIO and version_key(version) <= version_key(pin):
+            continue
         published = min(f["upload_time_iso_8601"] for f in files)
-        releases.append(Release(MODAL, version, version, published, f"https://pypi.org/project/modal/{version}/"))
+        releases.append(Release(upstream, version, version, published,
+                                f"https://pypi.org/project/{package}/{version}/", previous=pin))
     yield from sorted(releases, key=lambda r: r.published)
 
 
@@ -156,19 +171,25 @@ def release_body(r):
     notes = r.notes
     url = f"[公式リリース]({r.url})"
     if r.source == MODAL:
-        deps = tomllib.loads(Path("pyproject.toml").read_text())["project"]["dependencies"]
-        base = next(d.removeprefix("modal==") for d in deps if d.startswith("modal=="))
         changelog = upstream_file("modal-labs/modal-client", "py/CHANGELOG.md", "HEAD")
         section = re.search(rf"^### {re.escape(r.tag)}(?= |$)[^\n]*\n(.*?)(?=^#{{1,3}} |\Z)", changelog, re.S | re.M)
         notes = section[1].replace("](/docs/", "](https://modal.com/docs/") if section else ""
         url += " · [Python SDK の変更履歴](https://modal.com/docs/sdk/py/releases)"
+    elif r.source == GRADIO:
+        changelog = upstream_file("gradio-app/gradio", "gradio/CHANGELOG.md", f"gradio@{r.tag}")
+        section = re.search(rf"^## {re.escape(r.tag)}\n(.*?)(?=^## |\Z)", changelog, re.S | re.M)
+        notes = re.sub(r" +Thanks @.*$", "", section[1], flags=re.M) if section else ""
+        info = web_json(f"https://pypi.org/pypi/gradio/{r.tag}/json")["info"]
+        uses_meteorjson = any(re.match(r"meteorjson(?![\w.-])", d, re.I) for d in info.get("requires_dist") or [])
+        url += " · [Gradio の変更履歴](https://gradio.app/changelog)"
+        url += f"\n\nPyPI の直接依存に `meteorjson` の指定が{'あります' if uses_meteorjson else 'ありません'}。"
     elif r.source == MCP:
         base = "v" + json.loads(Path("mcp/package.json").read_text())["dependencies"]["comfyui-mcp"]
     baseline = "直前の安定版" if r.source in (COMFY, TELA) else "リポジトリの固定版"
     text = (f"@hndrr {baseline} `{base or '不明'}` → 今回 `{r.tag}`（公開 {r.published[:10]} UTC）\n\n"
             f"{url}\n\n## 公式の変更内容（抜粋）\n\n"
             f"{excerpts(notes) or 'この版の変更説明は公式ノートに掲載されていません。'}")
-    if r.source != MODAL and base and base != r.tag:
+    if r.source not in PYPI_NAMES and base and base != r.tag:
         text += f"\n\n## {baseline}からの差分\n\n" + compare(r.source, base, r.tag)
     if r.source == COMFY:
         old, new = comfy_versions(base), comfy_versions(r.tag)
@@ -279,7 +300,7 @@ def notify_releases(repository, installed_at):
             number = post(repository, number, title, body)
 
     count = 0
-    for source in (*UPSTREAMS, MODAL):
+    for source in (*UPSTREAMS, *PYPI_NAMES):
         entries = []
         for release in stable_releases(source):
             key = marker(source, release.key)
@@ -288,7 +309,7 @@ def notify_releases(repository, installed_at):
             entries.append((release_body(release), key))
             seen.add(key)
         if entries:
-            name = "Modal SDK" if source == MODAL else source.split("/")[1]
+            name = PYPI_NAMES.get(source, source.split("/")[1])
             title = (f"{name} の更新を MCP・Studio に反映するか確認する" if source == TELA
                      else f"{name} の安定版の更新を確認する")
             publish(source, title, entries)
