@@ -1164,6 +1164,9 @@ def build_serve_command(spec: dict, *, listen: str | None = "127.0.0.1:8765") ->
     """The full startup command is the warm-server cache key. CLI exports use the same model flags."""
     models = Path(MOUNTS["models"])
     cmd = ["tela", "serve", "--listen", listen] if listen else ["tela", "render"]
+    if listen and TELA_VERSION >= (0, 6, 2):
+        # SIGTERM should cancel the active render before our 10-second kill deadline.
+        cmd.extend(["--drain-timeout-s", "0"])
     cmd.extend(["--models", str(models), "--checkpoint", str(models / "diffusion_models" / spec["checkpoint"])])
     if native_preset := PRESETS.get(spec.get("preset"), {}).get("tela_preset"):
         cmd.extend(["--preset", native_preset])

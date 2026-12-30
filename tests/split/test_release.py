@@ -39,6 +39,27 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(api.call_args_list, [call("releases/latest", repo=release.TELA_REPO),
                                                   call("releases/tags/v0.6.0", repo=release.TELA_REPO)])
 
+    def test_tela_serve_skips_drain_only_on_supported_releases(self):
+        def metadata(tag):
+            digest = release.TELA_VERIFIED_SHA256.get(tag, "c" * 64)
+            asset = {"name": release.TELA_TARBALL, "digest": "sha256:" + digest}
+            return {"tag_name": tag, "draft": False, "prerelease": False, "assets": [asset]}
+
+        for requested, latest, expected in [
+            ("v0.6.0", None, []), ("v0.6.1", None, []), ("v0.6.2", None, ["0"]),
+            ("", "v0.6.1", []), ("", "v0.6.2", ["0"]), ("", "v0.6.3", ["0"]),
+        ]:
+            with self.subTest(requested=requested, latest=latest), \
+                 patch.dict(release.os.environ, SPLIT_TELA_VERSION=requested), \
+                 patch.object(release, "github_json", side_effect=[metadata(requested or latest), metadata("v0.6.0")]):
+                _, _, tag = release.tela_release()
+                release.os.environ["SPLIT_TELA_VERSION"] = tag
+                worker = runpy.run_path(str(Path(release.__file__).with_name("tela.py")))
+                spec = {"mode": "fl2va", "checkpoint": "test.safetensors"}
+                cmd = worker["build_serve_command"](spec)
+                self.assertEqual([cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--drain-timeout-s"], expected)
+                self.assertNotIn("--drain-timeout-s", worker["build_serve_command"](spec, listen=None))
+
     def test_tela_requires_a_stable_release_with_verifiable_linux_asset(self):
         asset = {"name": release.TELA_TARBALL, "digest": "sha256:" + "a" * 64}
         data = {"tag_name": "v0.5.20", "draft": False, "prerelease": False, "assets": [asset]}
