@@ -1,6 +1,6 @@
 # 依存の更新通知
 
-GitHub Actions の「Upstream releases」は毎日1回、日本時間の午前9時30分にすべての対象をまとめて確認する設定です。必要なときは手動でも実行できます。
+GitHub Actions の「Upstream releases」は毎日2回、日本時間の9時30分と21時30分にすべての対象をまとめて確認する設定です。必要なときは手動でも実行できます。
 
 ComfyUI・tela・comfyui-mcp・Modal SDK・Gradio の新しい安定版は、公式の変更内容と、このリポジトリで影響を確認する箇所を Issue にまとめます。ComfyUI の Issue には、直前の安定版と新しい版が指定する frontend・Manager・comfy-kitchen の比較表が付きます。
 
