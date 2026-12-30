@@ -199,8 +199,8 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [comfy-cli](https://github.com/Comfy-Org/comfy-cli) | 1.7.3 | [GPL-3.0-only](https://pypi.org/project/comfy-cli/1.7.3/) |
 | [comfyui-mcp](https://github.com/artokun/comfyui-mcp) | 1.3.0 | [MIT](https://github.com/artokun/comfyui-mcp/blob/8e62e70f05abde399af5986b1848e35d06bbef3e/LICENSE) |
 | [Modal SDK](https://github.com/modal-labs/modal-client) | 1.7.1 | [Apache-2.0](https://pypi.org/project/modal/1.7.1/) |
-| [Gradio](https://github.com/gradio-app/gradio) | 5.47.2 | [Apache-2.0](https://pypi.org/project/gradio/5.47.2/) |
-| [Pillow](https://github.com/python-pillow/Pillow) | 11.3.0 | [MIT-CMU](https://pypi.org/project/pillow/11.3.0/) |
+| [Gradio](https://github.com/gradio-app/gradio) | 6.34.0 | [Apache-2.0](https://pypi.org/project/gradio/6.34.0/) |
+| [Pillow](https://github.com/python-pillow/Pillow) | 13.0.0 | [MIT-CMU](https://pypi.org/project/pillow/13.0.0/) |
 | [python-dotenv](https://github.com/theskumar/python-dotenv) | 1.2.2 | [BSD-3-Clause](https://pypi.org/project/python-dotenv/1.2.2/) |
 | [aiohttp](https://github.com/aio-libs/aiohttp) | 3.12.15 | [Apache-2.0 AND MIT](https://pypi.org/project/aiohttp/3.12.15/) |
 | [Hugging Face Hub](https://github.com/huggingface/huggingface_hub) | Split app は 0.35.1、モデル保存用イメージは版固定なし | [Apache-2.0](https://github.com/huggingface/huggingface_hub/blob/v0.35.1/LICENSE) |
@@ -243,7 +243,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk) | Worker は 1.32.1、MCP は 1.32.2 | [MIT](https://github.com/modelcontextprotocol/typescript-sdk/blob/3b73021a0a2272c0c04c3917bcdb03398b3ec63f/LICENSE) |
 | [jose](https://github.com/panva/jose) | 6.2.8 | [MIT](https://github.com/panva/jose/blob/v6.2.8/LICENSE.md) |
 | [Zod](https://github.com/colinhacks/zod) | 4.6.7 | [MIT](https://github.com/colinhacks/zod/blob/v4.6.7/LICENSE) |
-| [Hono](https://github.com/honojs/hono) | 4.12.34 | [MIT](https://github.com/honojs/hono/blob/v4.12.34/LICENSE) |
+| [Hono](https://github.com/honojs/hono) | 4.13.28 | [MIT](https://github.com/honojs/hono/blob/v4.13.28/LICENSE) |
 | [Hono Node Server](https://github.com/honojs/node-server) | 1.19.17 | [MIT](https://github.com/honojs/node-server/blob/v1.19.17/LICENSE) |
 | [Busboy](https://github.com/mscdex/busboy) | 1.6.0 | [MIT](https://github.com/mscdex/busboy/blob/v1.6.0/LICENSE) |
 | [React / React DOM](https://github.com/facebook/react) | 19.2.8 | [MIT](https://github.com/facebook/react/blob/v19.2.8/LICENSE) |
