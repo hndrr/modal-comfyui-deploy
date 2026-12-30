@@ -131,7 +131,7 @@
 ### 構築手順
 1. **索引の作成と mediaapp デプロイ**:
    - 既存の split と同じ Modal プロファイル・環境で、更新済みの `splitapp.py` をデプロイし、一度 CPU を起動します（起動時に既存台帳からジョブ別の保存記録と索引を作成します）。
-   - 続いて `scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します（既存の output / data / models Volume を参照し、モデルはメタデータのみ読み込みます）。
+   - 続いて `scripts/modal.sh deploy -m comfy_split.mediaapp` を実行します。既存の output / data / models Volume を参照し、Studio の保存素材用に input Volume を読み取り専用で接続します。既存環境の更新でも Worker より先に mediaapp を反映してください。
 2. **Worker のデプロイ**: テスト・型検査後、`worker/` で `npm run deploy` を実行します。ビューアーも自動でビルドされます。
 3. **Worker へのシークレット登録**:
    Worker のシークレット `SPLIT_MEDIA_ORIGIN` に以下を登録します（認証情報は既存 split の Proxy Auth を再利用します）。
@@ -142,6 +142,7 @@
    - Modal の直接 URL が未認証アクセスで拒否されることを確認します。
    - split CPU / GPU がともに 0 台の状態で、MCP 経由の出力一覧、画像・音声・動画・GLB/SPZ、モデル一覧、ワークフロー一覧・JSON、履歴が取得できることを確認します（この間、配信用 CPU のみが起動します）。
    - 通常・途中・末尾の Range リクエストを検証し、取得停止後は配信用 CPU も 0 台へ戻ることを確認します。
+   - Studio の所有者として `GET /studio/api/v1/sources?filename=<入力名>` で保存した動画を取得し、ComfyUI が起動しないことを確認します。プロジェクトの一覧や編集内容の取得には Split のゲートウェイを使います。
 
 ### 対応フォーマットと読み込み仕様
 - **対応フォーマット**:
@@ -149,7 +150,7 @@
   - 音声: MP3, WAV, FLAC, Ogg, Opus, M4A
   - 動画: MP4, MOV, WebM, MKV
   - 3D: GLB, SPZ
-- **ComfyUI経路の対象**: SVGなど未対応の形式、入力・一時プレビュー・`.split-temp` 配下・画像変換処理は従来のComfyUI経路で配信します（詳細は [メディア配信の設計](../design/split-media-delivery.md) を参照）。
+- **ComfyUI経路の対象**: SVGなど未対応の形式、ComfyUI 画面の入力表示・一時プレビュー・`.split-temp` 配下・画像変換処理は従来のComfyUI経路で配信します（詳細は [メディア配信の設計](../design/split-media-delivery.md) を参照）。
 - **履歴読み込みの軽量化**:
   - 保存済み履歴は `data/state/saved-jobs.jsonl` と `data/state/saved-jobs/` を使用してジョブ単位で取得されます。
   - これにより、台帳ファイル `controller.json` が 32 MiB を超えている場合でも安全に取得できます（旧形式の互換読み込み上限は 32 MiB）。

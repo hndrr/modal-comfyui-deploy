@@ -568,6 +568,8 @@ test("music uses the dedicated idempotent route, projects and library stay owner
   assert.equal((await call(base+"sources?filename=../bad.wav",owner)).status,400);
   assert.equal((await call(base+"library?limit=200",owner)).status,400);
   assert.equal(hits.length,0);
+  assert.equal((await call(base+"sources?filename=take.mp4",owner,{headers:{Range:"bytes=0-2"}})).status,206);
+  assert.equal(new URL(hits.pop().url).origin,origin);
   const clip={source:"image",track:"video",length:3,offset:0,fadeIn:0,fadeOut:0};
   const withCut=start=>JSON.stringify({name:"Mix",timeline:{...timeline,
     sources:[{id:"image",kind:"image",name:"Still",file:"still.png"}],
@@ -588,6 +590,27 @@ test("music uses the dedicated idempotent route, projects and library stay owner
   assert.equal(hits.at(-1).url,origin+"/_remote_mcp/music");
   assert.equal(hits.at(-1).headers.get("Idempotency-Key"),"remote-mcp:track1");
   assert.deepEqual(await hits.at(-1).json(),args);
+});
+
+test("Studio inputs use saved media without waking ComfyUI, including on read errors",async t=>{
+  const delivery="https://media.modal.run";
+  const {sign,hits,call}=await setup(t,{SPLIT_MEDIA_ORIGIN:JSON.stringify({hostname:host,origin:delivery})});
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const path="/studio/api/v1/sources?filename=take.mp4";
+  assert.equal((await call(path,await sign({sub:"",common_name:"studio.access"}))).status,403);
+  assert.equal(hits.length,0);
+  const read=range=>call(path,owner,{headers:{Range:range}});
+  assert.equal((await read("bytes=0-2")).status,206);
+  assert.equal(hits[0].headers.get("Range"),"bytes=0-2");
+  assert.equal((await read("bytes=9-")).status,404);
+  assert.equal((await read("bytes=5-")).status,503);
+  assert.equal(hits.length,3);
+  for(const hit of hits){
+    const url=new URL(hit.url);
+    assert.equal(url.origin+url.pathname,delivery+"/view");
+    assert.equal(url.searchParams.get("type"),"input");
+    assert.equal(url.searchParams.get("filename"),"take.mp4");
+  }
 });
 
 test("Library ranges use saved media, fall back on expired metadata and report upstream errors",async t=>{

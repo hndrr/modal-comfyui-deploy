@@ -1,4 +1,4 @@
-"""Read saved outputs without importing or starting ComfyUI.
+"""Read saved outputs and Studio inputs without importing or starting ComfyUI.
 
 Volume reloads and bounded disk reads share a lock. No file descriptor remains
 open while sending to a slow client, so another request can reload the Volume.
@@ -205,9 +205,10 @@ def byte_range(value, size):
 
 
 class MediaServer:
-    def __init__(self, output, data, volumes=(), *, models=None):
+    def __init__(self, output, data, volumes=(), *, models=None, inputs, input_volume):
         from comfy_split.saved_catalog import SavedCatalog
         self.output, self.data, self.volumes = Path(output), Path(data), volumes
+        self.inputs, self.input_volume = Path(inputs), input_volume
         self.catalog = SavedCatalog(data, models)
         self.lock = asyncio.Lock()
 
@@ -294,23 +295,28 @@ class MediaServer:
                 return await send({"type": "http.response.body", "body": b"" if method == "HEAD" else body})
             if path not in {"/view", "/api/view"}:
                 return await reply(404, {"error": "Not found"})
-            if q.get("type", "output") != "output" or "preview" in q or "channel" in q:
-                raise ValueError("Only original saved outputs are available")
+            kind = q.get("type", "output")
+            if kind not in {"input", "output"} or "preview" in q or "channel" in q:
+                raise ValueError("Only original media files are available")
             name, folder = q.get("filename", ""), q.get("subfolder", "")
-            if len(parts(name)) != 1:
+            if len(parts(name)) != 1 or (kind == "input" and folder):
                 raise ValueError("Filename must be a basename")
             name = (folder + "/" if folder else "") + name
             parts(name)
             fmt = FORMATS.get(Path(name).suffix.lower()[1:])
-            if not fmt:
+            if not fmt or (kind == "input" and fmt[0] == "3d"):
                 raise ValueError("Unsupported media format")
+            root = self.inputs if kind == "input" else self.output
 
             def file_info():
-                with regular(self.output, name) as fd:
+                with regular(root, name) as fd:
                     return os.fstat(fd)
 
             async with self.lock:
-                await self.refresh()
+                if kind == "input":
+                    await self.input_volume.reload.aio()
+                else:
+                    await self.refresh()
                 info = await self.disk(file_info)
             original = version(info)
             file_etag = etag(info).encode()
@@ -348,9 +354,9 @@ class MediaServer:
             return await send({"type": "http.response.body", "body": b""})
 
         def read_chunk(offset):
-            with regular(self.output, name) as fd:
+            with regular(root, name) as fd:
                 if version(os.fstat(fd)) != original:
-                    raise OSError("Output changed during delivery; retry the read")
+                    raise OSError("Media changed during delivery; retry the read")
                 return os.pread(fd, min(BLOCK, end - offset), offset)
 
         # Stop on client disconnect, including when ASGI send itself does not raise.

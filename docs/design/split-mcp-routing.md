@@ -28,7 +28,7 @@ flowchart TD
   Download -->|"重みを追加"| Store
 ```
 
-図のVolumeは用途ごとの表記で、一部は同じ `data` Volumeです。**配信用CPU（参照用CPU）とComfyUI CPUは別コンテナ**です。配信用CPUは `output / data / models` を読み、ComfyUI・PyTorch・Node.jsを起動しません。モデルは名前・サイズなどだけを読み、重みをロードしません。
+図のVolumeは用途ごとの表記で、一部は同じ `data` Volumeです。**配信用CPU（参照用CPU）とComfyUI CPUは別コンテナ**です。配信用CPUは `output / data / models` を読み、ComfyUI・PyTorch・Node.jsを起動しません。モデルは名前・サイズなどだけを読み、重みをロードしません。Studio の保存素材を取得するため、`input` も読み取り専用で接続します。
 
 artokun版はCPU内で必要な操作に使うライブラリです。HTTPSで公開するツール一覧・認証・配信・splitのジョブ管理はこのリポジトリが担当します。artokunのリポジトリを改修する必要はありません。[上流との対応表](../mcp/upstream.md)に、直接使用・splitで代替・未提供の範囲があります。
 

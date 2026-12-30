@@ -193,7 +193,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `GET /library/<prompt_id>/<index>` | 所有者専用。保存された作品のファイルを取得 |
 | `GET /projects`、`GET /projects/<uuid>` | 所有者専用。一覧の応答には `items` と `capabilities.timeline_mv` を含む。詳細では保存したタイムラインを返す |
 | `PUT /projects/<uuid>` | 所有者専用。[プロジェクト形式](../../worker/src/studio-project.ts) の `name` と `timeline` を保存。本文は256 KiBまで |
-| `GET /sources?filename=<入力名>` | 所有者専用。保存した入力素材を取得 |
+| `GET /sources?filename=<入力名>` | 所有者専用。保存した入力素材を取得。`SPLIT_MEDIA_ORIGIN` 設定時は[配信用 CPU](../mcp/setup.md#保存済みメディア配信用-cpumediaappの設定)で読み、ComfyUI を起動しない |
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
 | `GET /jobs/<prompt_id>` | 1件の進捗。文字起こしは完了時に `transcript` が入る。ほかの生成が完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
