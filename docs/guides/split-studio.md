@@ -185,6 +185,8 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/sdcpp` | [画像生成と編集](#画像生成と編集)。本文は `generate_sdcpp` の引数（`request_id` を含む） |
 | `GET /models/loras?offset=0` | 保存済み LoRA の候補。続きは `next_offset` を `offset` に渡す |
 | `POST /jobs/music` | 音楽を生成する。本文は `generate_music` の引数。例は `{"request_id":"song-001","model":"ace_music","prompt":"Slow piano","duration":30}` |
+| `POST /jobs/speech` | [日本語を合成する](voice.md)。本文は `synthesize_speech` の引数 |
+| `POST /jobs/voice-conversion` | [録音の声質を変える](voice.md)。本文は `convert_voice` の引数 |
 | `POST /jobs/stems` | [音源をパートに分ける](#音源をパートに分ける)。入力素材または完了したジョブの音声を指定 |
 | `GET /library?kind=&offset=&limit=` | 所有者専用。作品一覧。種類は空欄、`audio`、`video`、`image`、`visual`（動画と画像）、`upscale`。既定32件、最大64件。次ページは `next_offset` を指定 |
 | `GET /library/<prompt_id>/<index>` | 所有者専用。保存された作品のファイルを取得 |
@@ -194,7 +196,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
 | `GET /jobs/<prompt_id>` | 1件の進捗。完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
-| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`separate_stems`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`synthesize_speech`・`convert_voice`・`separate_stems`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs/scenes` | 所有者専用。カット点を解析できる環境では `{"enabled":true}` を返す |
@@ -208,7 +210,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 - `upload_id` は、クライアントが決める64桁の小文字の16進数（`0-9a-f`）です。大文字を含むと 404 になります。上限は1ファイル 256 MiB です。
   - 内容が同じで名前が異なるファイルに同じ ID を使うと、2件目の開始時に 409 が返ります。ファイルの内容と名前の両方から ID を作ることを推奨します。
   - 例えば、ファイル内容の SHA-256（32バイト）に UTF-8 で符号化したファイル名を連結し、そのバイト列の SHA-256 を小文字の16進数で表します。
-- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_sdcpp`・`generate_music`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
+- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_sdcpp`・`generate_music`・`synthesize_speech`・`convert_voice`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
 - `request_id` は英数字・`_`・`-` の1〜96文字で、新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
 - 応答のステータスは次のとおりです。
   - 400: Worker が受け付けない形式。`request_id` や一覧の条件が不正な場合など

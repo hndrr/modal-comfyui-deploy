@@ -26,6 +26,7 @@ import { audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedi
 const dedicatedRoutes = new Map([
   ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
   ["separate_stems","/_remote_mcp/stems"],
+  ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
   ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
 const graph = z.record(z.string(), z.unknown());
@@ -358,6 +359,18 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       bpm:z.number().int().min(30).max(300).optional(),keyscale:z.string().optional(),timesignature:z.enum(["2","3","4","6"]).optional(),
       gpu:z.enum(["L4","L40S"]).optional()}
   }, a=>call("generate_music",a,browserOrigin));
+  const voiceRequest = {request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),voice_ref:relative,
+    device:z.enum(["L4","L40S"]).optional()};
+  const voiceAnnotations = {readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false};
+  server.registerTool("synthesize_speech",{
+    description:"Synthesize Japanese text with Irodori-TTS v5. Supply an uploaded reference WAV in voice_ref and target duration in seconds. Use get_job_progress for actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",
+    annotations:voiceAnnotations,
+    inputSchema:{...voiceRequest,text:z.string().min(1).max(4096),duration:z.number().min(0.5).max(60)}
+  },a=>call("synthesize_speech",a,browserOrigin));
+  server.registerTool("convert_voice",{
+    description:"Convert the source speech WAV (filename) to the voice of another uploaded WAV (voice_ref) with MioCodec v2 on GPU. No transcript required. Use get_job_progress and get_audio. Reuse request_id on retry.",
+    annotations:voiceAnnotations,inputSchema:{...voiceRequest,filename:relative}
+  },a=>call("convert_voice",a,browserOrigin));
   server.registerTool("upscale_video",{_meta:dashboard("upscale_video"),
     description:"Upscale one video with FlashVSR+ Turbo (default, 2x) or RelayVSR (2x or 4x) on the dedicated Split GPU. Preserve timing and original audio. For an H3 or other completed video, pass source_prompt_id and the video output_index from list_outputs (defaults to 0). For a local video, use upload_media and pass its returned filename. Specify one source. Returns prompt_id for get_job_progress, cancel_job and get_video. Reuse the same request_id and arguments on retries.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},

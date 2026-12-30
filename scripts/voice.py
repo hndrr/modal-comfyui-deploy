@@ -1,0 +1,37 @@
+"""Run a voice task on Modal with WAV files already in the input Volume."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+import modal
+
+from comfy_split import music, storage, voice
+
+app = modal.App("split-voice")
+options = dict(cpu=4, memory=16384, block_network=True, retries=0, timeout=600, scaledown_window=2,
+               volumes={storage.MOUNTS[k]: modal.Volume.from_name(storage.VOLUME_NAMES[k]).read_only()
+                        for k in ("input", "models")})
+
+
+def infer(args):
+    voice.check_inputs(args)
+    with tempfile.TemporaryDirectory() as folder:
+        output = Path(folder) / "voice.wav"
+        subprocess.run(voice.command(args, Path(storage.MOUNTS["models"]), output), check=True)
+        return output.read_bytes(), voice.inspect_output(output, args)[2]["duration_seconds"]
+
+
+workers = {gpu: app.function(name="voice_" + gpu.lower(), image=music.image(), gpu=gpu, **options)(infer)
+           for gpu in music.GPUS}
+
+
+@app.local_entrypoint()
+def main(task: str, request: str, out: str):
+    args, device, _ = voice.normalize_request(task, json.loads(request))
+    if Path(out).exists():
+        raise FileExistsError(out)
+    data, seconds = workers[device].remote(args)
+    with open(out, "xb") as file:
+        file.write(data)
+    print(json.dumps({"output": out, "duration_seconds": seconds}))

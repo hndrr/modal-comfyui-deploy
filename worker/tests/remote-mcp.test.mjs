@@ -4,6 +4,26 @@ import {exportJWK,generateKeyPair,SignJWT} from 'jose';
 import worker,{buildUpstreamHeaders} from '../src/index.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
 
+test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
+  for(const [name,path,args] of [
+    ["synthesize_speech","speech",{text:"今夜、駅で会おう",duration:2.5,voice_ref:"ref.wav"}],
+    ["convert_voice","voice_conversion",{voice_ref:"ref.wav",filename:"source.wav"}],
+  ]){
+    let sent;
+    const send=async(route,init)=>{
+      if(route==="/split/startup")return Response.json({ready:true});
+      sent={route,payload:JSON.parse(init.body),key:init.headers["Idempotency-Key"]};
+      return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555",backend:"voice"});
+    };
+    const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+      "content-type":"application/json",accept:"application/json, text/event-stream"},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{request_id:"voice",...args}}})});
+    const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
+    assert.ok(!result.isError);
+    assert.deepEqual(sent,{route:"/_remote_mcp/"+path,payload:args,key:"remote-mcp:voice"});
+  }
+});
+
 test('dashboard polling treats CPU startup as a status and still reports initialization failure', async () => {
   const poll = (send) => callSplit(send, 'read_split_dashboard_jobs', {});
   const starting = [

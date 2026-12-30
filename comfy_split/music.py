@@ -145,6 +145,10 @@ async def music_worker_l40s(spec):
 
 
 async def run_worker(spec, gpu):
+    if spec.get("backend") == "voice":
+        from comfy_split import voice
+        return await run_cli_worker(spec, gpu, backend="voice", filename="voice.wav", command=voice.command,
+                                    inspect_output=voice.inspect_output)
     if spec.get("backend") == "stems":
         from comfy_split import stems
         return await run_cli_worker(spec, gpu, backend="stems", filename="stems", command=stems.command,

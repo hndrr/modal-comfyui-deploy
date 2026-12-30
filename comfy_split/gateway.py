@@ -16,7 +16,7 @@ import modal
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from comfy_split.proxy import proxy
-from comfy_split import stems, storage
+from comfy_split import stems, storage, voice
 from comfy_split import node_packs
 from comfy_split.dedicated import require_existing_file
 from comfy_split.extensions import load_extensions, check_requirements, reserved_route
@@ -398,10 +398,11 @@ class Controller:
         if upscaling:
             # A job queued before a deployment runs on the currently deployed worker.
             target = record["gpu"] = flashvsr.MODEL_GPUS[backend]
-        pools = {"music": self.music_workers, "stems": self.music_workers, "sdcpp": self.sdcpp_workers, "tela": self.tela_workers}
+        pools = {"music": self.music_workers, "stems": self.music_workers, "voice": self.music_workers,
+                 "sdcpp": self.sdcpp_workers, "tela": self.tela_workers}
         dedicated = backend in pools or upscaling
         extra = {}
-        if operation == "generate" and backend not in ("music", "stems", "sdcpp"):
+        if operation == "generate" and backend not in ("music", "stems", "voice", "sdcpp"):
             await self.volumes["input"].commit.aio()
             if not upscaling:
                 await self.volumes["models"].reload.aio()
@@ -609,7 +610,7 @@ class Controller:
                     await self.finish(job, result)
                 elif (waiting_for_gpu(job) and fallback["enabled"] and not job.get("gpu_switched")
                       and job.get("gpu", self.session_gpu) != fallback["gpu"]
-                      and job.get("backend") not in ("music", "stems", "sdcpp") and job.get("backend") not in flashvsr.NODE_TYPES
+                      and job.get("backend") not in ("music", "stems", "voice", "sdcpp") and job.get("backend") not in flashvsr.NODE_TYPES
                       and (job.get("backend") != "tela" or fallback["gpu"] in tela.allowed_gpus(job))
                       and time.time() - job["submitted_at"] >= 60 * fallback["minutes"]):
                     await self.switch_gpu(job, fallback["gpu"], "自動")
@@ -1064,7 +1065,7 @@ class Controller:
                         return web.json_response({"error": f"このアップスケールモデルは {device} 専用です。"}, status=409)
                     if job.get("backend") == "sdcpp" and device not in sdcpp.WORKERS:
                         return web.json_response({"error": "stable-diffusion.cpp は L40S と RTX PRO 6000 に対応しています。"}, status=409)
-                    if job.get("backend") in ("music", "stems") and device not in music.GPUS:
+                    if job.get("backend") in ("music", "stems", "voice") and device not in music.GPUS:
                         return web.json_response({"error": "audio.cpp は L4 と L40S に対応しています。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
                         return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
@@ -1104,7 +1105,7 @@ class Controller:
             if path == "/_remote_mcp/studio":
                 from comfy_split.studio import handle
                 return await handle(self, request)
-            if path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
+            if path in voice.ROUTES or path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
                         "/_remote_mcp/stems", "/_remote_mcp/sdcpp"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
@@ -1115,7 +1116,10 @@ class Controller:
                 body = await request.clone(client_max_size=MAX_BODY + 1).json()
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
-                    if path.endswith("/sdcpp"):
+                    if path in voice.ROUTES:
+                        backend, node_type = "voice", voice.NODE
+                        arguments, selected_gpu, gpu_reason = voice.normalize_request(voice.ROUTES[path], body)
+                    elif path.endswith("/sdcpp"):
                         backend, node_type = "sdcpp", sdcpp.NODE
                         arguments, selected_gpu, gpu_reason = sdcpp.normalize_request(body)
                     elif path.endswith("/music"):
@@ -1172,14 +1176,18 @@ class Controller:
                             jobs = {source: archived(self.journal.path.parent, source)}
                         worker_args = flashvsr.resolve_output(arguments, jobs)
                     else:
-                        if backend in ("tela", "sdcpp"):
+                        if backend in ("tela", "sdcpp", "voice"):
                             await self.volumes["models"].reload.aio()
                             if "resume_from" in arguments:
                                 await self.volumes["data"].reload.aio()
                         async with input_media._lock:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])
-                            if backend in ("tela", "sdcpp"):
+                            if backend == "voice":
+                                voice.package(arguments, Path(storage.MOUNTS["models"]))
+                                await asyncio.to_thread(voice.check_inputs, arguments)
+                                worker_args = arguments
+                            elif backend in ("tela", "sdcpp"):
                                 verify = tela.verify_request_files if backend == "tela" else sdcpp.verify_request_files
                                 await asyncio.to_thread(verify, arguments,
                                                         models_root=Path(storage.MOUNTS["models"]), input_root=input_root)

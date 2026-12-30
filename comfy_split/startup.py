@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from aiohttp import web
+from comfy_split import voice
 
 log = logging.getLogger(__name__)
 PAGE = Path(__file__).with_name("startup.html").read_text()
@@ -16,7 +17,7 @@ RETRY_SECONDS = 2
 
 async def needs_comfy(request, path):
     # Dedicated workers, their media and job management run directly on the gateway.
-    if path in {"/split/status", "/modal-control/v1/status", "/split/gpu-fallback",
+    if path in voice.ROUTES or path in {"/split/status", "/modal-control/v1/status", "/split/gpu-fallback",
                 "/queue", "/interrupt", "/free", "/history", "/_remote_mcp/studio", "/_remote_mcp/call",
                 "/_remote_mcp/sdcpp", "/_remote_mcp/music", "/_remote_mcp/stems", "/_remote_mcp/h3", "/_remote_mcp/upscale_video",
                 "/_remote_mcp/progress", "/_remote_mcp/cancel", "/_remote_mcp/media"}:
