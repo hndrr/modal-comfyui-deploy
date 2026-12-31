@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -171,7 +172,9 @@ async def prepare_inputs(args, output_volume, output_lock=None):
                 continue
             local = Path(folder) / (uuid4().hex + ".wav")
             try:
-                frames = await asyncio.to_thread(stems.convert, Path(storage.MOUNTS["input"]), prepared.pop(key), local)
+                # Decode one extra frame to distinguish exactly 60 seconds from an overlong clip.
+                frames = await asyncio.to_thread(stems.convert, Path(storage.MOUNTS["input"]), prepared.pop(key),
+                                                 local, max_frames=60 * 44100 + 1)
             except ValueError as exc:
                 raise ValueError(f"{key}: {exc}") from exc
             if not 0.5 <= frames / 44100 <= 60:
@@ -219,12 +222,32 @@ def speech_steps(args, ref, model, name, output):
            "--seconds", str(args["duration"]), "-o", str(output)], None
 
 
+def _sentence_ends(text):
+    start = 0
+    for match in re.finditer(r"[。！？!?]+", text):
+        if not any(c.isalnum() for c in text[start:match.start()]):
+            continue
+        # Keep trailing punctuation, symbols and whitespace, but leave opening
+        # brackets and quotation marks with the next sentence.
+        end = match.end()
+        while end < len(text) and not text[end].isalnum() and unicodedata.category(text[end]) not in ("Ps", "Pi"):
+            end += 1
+        if not any(c.isalnum() for c in text[end:]):
+            break
+        # An attached word can continue a quotation or contain ASCII punctuation.
+        last = text[end - 1]
+        if text[end].isalnum() and (last in "!?" or unicodedata.category(last) in ("Pe", "Pf")):
+            continue
+        yield end
+        start = end
+
+
 def gpu_speech_steps(cmd, text, duration, output):
     # audio.cpp applies duration_sec to *each* chunk. Divide the total at sentence
     # boundaries instead, keeping annotations and short utterances in one pass.
     cuts = [0]
     if duration > 20 and "[" not in text and "<" not in text:
-        ends = [m.end() for m in re.finditer(r"[。！？!?]+[」』]*\s*", text)]
+        ends = list(_sentence_ends(text))
         count = math.ceil(duration / 15)
         for i in range(1, count):
             target = len(text) * i / count
@@ -242,10 +265,13 @@ def gpu_speech_steps(cmd, text, duration, output):
     def synthesize():
         with wave.open(str(output), "wb") as joined:
             joined.setparams((1, 2, 48000, 0, "NONE", ""))
+            total, elapsed = Decimal(str(duration)), Decimal(0)
             for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
                 part = output.with_name(f"sentence-{index}.wav")
-                seconds = round(duration * right / len(text), 3) - round(duration * left / len(text), 3)
-                yield render(part, text[left:right], round(seconds, 3)), None
+                # Round only internal boundaries so the last part keeps the exact remainder.
+                end = total if right == len(text) else round(total * right / len(text), 3)
+                yield render(part, text[left:right], end - elapsed), None
+                elapsed = end
                 with wave.open(str(part), "rb") as wav:
                     if wav.getparams()[:3] != joined.getparams()[:3]:
                         raise ValueError("Inconsistent speech WAV format")
@@ -328,7 +354,7 @@ def transcript(path, filename):
                 raise ValueError(f"Invalid {key} timestamps")
             # Preserve ends and ordering. Do not shift continuous speech by a
             # fixed delay or cross the preceding token to reach a pause.
-            if row["text"] and start < end:
+            if row["text"]:
                 earliest = max(previous, start - 0.5)
                 row["start"] = next((t for t in reversed(onsets) if earliest <= t <= start), start)
             previous = end

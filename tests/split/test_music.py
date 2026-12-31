@@ -84,6 +84,17 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["start"] for t in result["tokens"]], [0.1, 0.9, 1.24])
         self.assertEqual([t["end"] for t in result["tokens"]], [t["end"] for t in words])
 
+    def test_transcript_aligns_zero_duration_leading_token_with_segment(self):
+        path = self.root / "text.json"
+        tokens = [dict(text=text, start=start, end=end) for text, start, end in
+                  [("明", 1.2, 1.2), ("日", 1.2, 1.44), ("。", 1.44, 1.44)]]
+        path.write_text(json.dumps(dict(text="明日。", stop="complete", tokens=tokens,
+                                        segments=[dict(text="明日。", start=1.2, end=1.44)])))
+        with patch.object(voice, "speech_onsets", return_value=[0.95]):
+            result = voice.transcript(path, "clip.wav")
+        self.assertEqual(result["segments"][0]["start"], 0.95)
+        self.assertEqual(result["tokens"], [dict(tokens[0], start=0.95), *tokens[1:]])
+
     def cpu_speech(self):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
         self.enterContext(patch.object(storage, "VOICES", self.root / "data/voices"))
@@ -180,6 +191,33 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         tagged = f"<slow>{text}</slow>"
         self.assertIn(tagged, voice.gpu_speech_steps(["tts"], tagged, 60, output))
 
+    def test_gpu_speech_keeps_continuations_and_symbols_with_their_sentence(self):
+        output = self.root / "voice.wav"
+        for duration, expected in [
+            (24, ["彼女は笑って「もう帰るの？」と聞いた。", "私は少し迷って答えた。"]),
+            (24, ["いつものようにYahoo!ニュースを読んでいた。"]),
+            (24, ["少し驚いた彼は本当に?と聞いた。"]),
+            (30, ["あ" * 93 + "できました！♪♪"]),
+            (55, ["（" + "あ" * 98 + "。）"]),
+            (30, ["♪♪。最初の文です！♪♪ ", "「次の文です。」"]),
+            (24.1234, ["「帰る？」 ", "「もう少しいるよ。」"]),
+            (60, ["あ" * 90 + "。", "い" * 9 + "。"]),
+        ]:
+            with self.subTest(text=expected):
+                lines, seconds = [], []
+                commands = voice.gpu_speech_steps(["tts"], "".join(expected), duration, output)
+                with dedicated.cli_steps(commands) as steps:
+                    for cmd, _ in steps:
+                        lines.append(cmd[cmd.index("--text") + 1])
+                        seconds.append(float(cmd[-1].split("=")[1]))
+                        with wave.open(cmd[cmd.index("--out") + 1], "wb") as wav:
+                            wav.setparams((1, 2, 48000, 0, "NONE", ""))
+                            wav.writeframes(bytes(2))
+                self.assertEqual(lines, expected)
+                self.assertAlmostEqual(sum(seconds), duration)
+                if duration == 60:
+                    self.assertEqual(seconds, [54.059, 5.941])
+
     def test_speech_text_byte_budget(self):
         for text in (
             "が" * 333 + "a", "漢" * 333 + "a", "a" * 1000, "🫠" * 250, "㍿" * 83 + "abcd",
@@ -254,6 +292,22 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             entry = result["history"]["outputs"]["1"]["audio"][0]
             self.assertTrue((storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    async def test_voice_conversion_accepts_sixty_seconds_and_rejects_long_mp3(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        self.enterContext(patch.object(storage, "TEMP_ARCHIVE", self.root / "temp"))
+        for seconds in (60, 1800):
+            cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                   "-t", str(seconds), str(self.root / f"{seconds}.mp3")]
+            await asyncio.to_thread(subprocess.run, cmd, check=True)
+        args = dict(task="convert_voice", filename="60.mp3", voice_ref="60.mp3")
+        prepared = await voice.prepare_inputs(args, self.volumes["output"])
+        for name in prepared["staged"].values():
+            self.assertEqual(stems.frames(storage.TEMP_ARCHIVE / "voice" / name), 60 * 44100)
+        with self.assertRaisesRegex(ValueError, "filename must be 0.5 to 60 seconds"):
+            await voice.prepare_inputs(dict(args, filename="1800.mp3"), self.volumes["output"])
+        self.volumes["output"].commit.aio.assert_awaited_once()
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
     def test_stem_input_conversion_preserves_track_length(self):

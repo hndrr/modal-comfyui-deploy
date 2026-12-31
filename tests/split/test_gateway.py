@@ -405,7 +405,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         body = {"filename": "line.flac", "voice_ref": "ref.mp3", "device": "L40S"}
         headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1", "Idempotency-Key": "converted"}
 
-        def convert(folder, name, target):
+        def convert(folder, name, target, *, max_frames):
+            self.assertEqual(max_frames, 60 * 44100 + 1)
             target.write_text(name)
             return 44100
 

@@ -67,7 +67,7 @@ def frames(path):
         return count
 
 
-def convert(root, name, destination):
+def convert(root, name, destination, *, max_frames=None):
     from comfy_split.storage import MAX_INPUT_BYTES as MAX
 
     fmt = DEMUXERS.get(Path(name).suffix.lower())
@@ -87,9 +87,11 @@ def convert(root, name, destination):
                 seconds = probe.stdout.strip()
                 if seconds and seconds != "N/A":
                     duration = ["-t", seconds]
+            # Count samples at the output rate, independently of input timestamps.
+            trim = ["-af", f"aresample=44100,atrim=end_sample={max_frames}"] if max_frames is not None else []
             # Bound decompression and reject the entire result if it exceeded the limit.
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *source,
-                            "-map", "0:a:0", "-vn", *duration, "-ar", "44100",
+                            "-map", "0:a:0", "-vn", *duration, *trim, "-ar", "44100",
                             "-ac", "2", "-c:a", "pcm_s16le", "-fs", str(MAX + 1), str(destination)],
                            pass_fds=(fd,), timeout=30, check=True, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
