@@ -59,6 +59,18 @@ class UpstreamReleaseTests(unittest.TestCase):
             self.assertIn("> Update UI.", body)
             self.assertNotRegex(body, r"Old change|Thanks|@author|#23|/pull/")
 
+    def test_gradio_ignores_trailing_zeros_before_comparing_post_releases(self):
+        file = {"upload_time_iso_8601": "2026-12-02T00:00:00Z", "yanked": False}
+        releases = {v: [file] for v in ("6.34", "6.34.0.0", "6.34.post1", "6.34.0.post2", "6.34.1")}
+        with (
+            patch.object(Path, "read_text", return_value='[project]\ndependencies = ["gradio==6.34.0"]'),
+            patch.object(watcher, "web_json", return_value={"releases": releases}),
+        ):
+            updates = list(watcher.stable_releases(watcher.GRADIO))
+        self.assertEqual([(r.tag, r.notes_since) for r in updates], [
+            ("6.34.post1", "6.34.0"), ("6.34.0.post2", "6.34.post1"), ("6.34.1", "6.34.0.post2"),
+        ])
+
     def test_gradio_excerpts_cover_unpublished_and_yanked_sections_once(self):
         file = {"upload_time_iso_8601": "2026-12-02T00:00:00Z", "yanked": False}
         releases = {"6.17.1": [dict(file, yanked=True)], "6.17.3": [file], "6.18.0": [file]}

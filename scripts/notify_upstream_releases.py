@@ -91,7 +91,11 @@ def web_json(url):
 
 def version_key(version):
     release, _, post = version.partition(".post")
-    return tuple(map(int, release.split("."))), int(post or -1)
+    # PEP 440 treats 6.34 and 6.34.0 as equal before comparing post releases.
+    parts = list(map(int, release.split(".")))
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts), int(post or -1)
 
 
 def stable_releases(upstream):
