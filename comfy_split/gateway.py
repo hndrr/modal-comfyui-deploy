@@ -1151,7 +1151,14 @@ class Controller:
                         await self.volumes["models"].reload.aio()
                         stems.package(arguments["model"], Path(storage.MOUNTS["models"]))
                     elif backend == "voice":
-                        await self.volumes["models"].reload.aio()
+                        starting = self.starting
+                        try:
+                            await self.volumes["models"].reload.aio()
+                        except RuntimeError as exc:
+                            if not starting or "there are open files preventing the operation" not in str(exc):
+                                raise
+                            # ComfyUI startup can hold the mount open. Check the mounted
+                            # weights here; the voice worker reloads and checks them again.
                         voice.package(arguments, Path(storage.MOUNTS["models"]))
 
                 if probe_media:

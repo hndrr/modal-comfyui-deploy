@@ -394,6 +394,33 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job_progress.snapshot(job)["duration_seconds"], 2.45)
             self.assertEqual((await (await self.client.post(path, json=body, headers=headers)).json())["prompt_id"], key)
 
+    async def test_transcription_during_comfy_startup_checks_mounted_model_and_replays(self):
+        import wave
+        from comfy_split import storage, voice
+
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root), input=str(root)))
+        with wave.open(str(root / "clip.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            wav.writeframes(bytes(32000))
+        self.control.starting = True
+        self.volumes["models"].reload.aio.side_effect = RuntimeError("there are open files preventing the operation")
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1", "Idempotency-Key": "asr-startup"}
+
+        async def submit():
+            return await self.client.post("/_remote_mcp/transcription", json={"filename": "clip.wav"}, headers=headers)
+
+        missing = await submit()
+        self.assertEqual(missing.status, 409)
+        self.assertIn("voice model not found", (await missing.json())["error"])
+        (root / "voice").mkdir()
+        (root / "voice" / voice.WEIGHTS["haas"][1]).write_bytes(b"GGUFfixture")
+        first, retry = await asyncio.gather(submit(), submit())
+        self.assertEqual((first.status, retry.status), (200, 200))
+        key = (await first.json())["prompt_id"]
+        self.assertEqual((await retry.json())["prompt_id"], key)
+        self.assertEqual(list(self.control.journal.data["jobs"]), [key])
+
     async def test_voice_conversion_stages_encoded_inputs_once_and_replays_original_names(self):
         from comfy_split import dedicated, stems, storage, voice
 
