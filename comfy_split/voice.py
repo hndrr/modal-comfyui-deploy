@@ -321,9 +321,14 @@ def _sentence_ends(text):
     def latin(i):
         return 0 <= i < len(text) and "LATIN" in unicodedata.name(text[i], "")
 
-    decades = {m.start() for m in re.finditer(r"['＇]\d{2}[sSＳｓ]", text)}
+    def cased_letter(i):
+        # Japanese letters can surround a quotation, as in 彼は'はい'と言った.
+        return 0 <= i < len(text) and unicodedata.category(text[i]) in ("Lu", "Ll", "Lt")
 
-    # Index the marks once. A unit or decade (?) can also be a quote.
+    decades = {m.start() for m in re.finditer(r"['＇]\d{2}[sSＳｓ年]", text)}
+    standalone_n = {m.start() for m in re.finditer(r"(?<=\s)['＇][nNｎＮ](?=\s)", text)}
+
+    # Index the marks once. A unit or abbreviation (?) can also be a quote.
     # A word-final apostrophe (a) can close a quote but cannot open one.
     marks = {q: [] for q in candidates}
     for match in re.finditer(rf"(?<=\s)['＇]\w['＇](?=\s)|([{_STRAIGHT_QUOTES}])\s*", text):
@@ -342,7 +347,8 @@ def _sentence_ends(text):
                 role = "?"
         elif q in "'＇" and latin(i - 1) and (latin(match.end()) or text.startswith("の", i + 1)):
             role = "a"
-        elif i in decades:
+        elif i in decades or i in standalone_n or (q in "'＇" and cased_letter(i - 1) and cased_letter(i + 1)):
+            # Keep both readings for possible apostrophes in п'ять or rock 'n roll.
             role = "?"
         marks[q].append((i, role))
 
