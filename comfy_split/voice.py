@@ -1,6 +1,7 @@
 """Speech and voice conversion with the dedicated audio workers."""
 
 import asyncio
+from bisect import bisect_left
 from contextlib import nullcontext
 from decimal import Decimal
 import hashlib
@@ -230,17 +231,46 @@ def _speech_particle(text, i):
             and not text.startswith(("とても", "ところ", "とにかく", "とりあえず", "とうとう"), i))
 
 
-def _opens_quote(text, start, i):
-    # Only decide at a potential cut. An apostrophe or unit in the body
-    # must not toggle the interpretation of every subsequent quote.
+def _quote_marks(text):
+    def latin(i):
+        return 0 <= i < len(text) and "LATIN" in unicodedata.name(text[i], "")
+
+    # Index each kind once, including marks that may denote feet or inches.
+    positions = {quote: ([], []) for quote in _STRAIGHT_QUOTES}
+    # Skip both apostrophes of a standalone elision such as rock 'n' roll.
+    for match in re.finditer(rf"(?<=\s)['＇]\w['＇](?=\s)|([{_STRAIGHT_QUOTES}])\s*", text):
+        i, quote = match.start(), match[1]
+        if quote is None:
+            continue
+        if quote in "'＇":
+            # Abbreviated decades, contractions and word-final apostrophes
+            # ('90s, don't, dogs' food, Guns N' Roses) do not form quote pairs.
+            if re.match(r"\d{2}[sSｓＳ]", text[i + 1:i + 4]) or (latin(i - 1) and latin(match.end())):
+                continue
+        marks, units = positions[quote]
+        marks.append(i)
+        if i and text[i - 1].isdecimal():
+            units.append(i)
+    return positions
+
+
+def _opens_quote(text, start, i, positions):
     quote = text[i]
+    marks, units = positions[quote]
+    index = bisect_left(marks, i)
+    if index == len(marks) or marks[index] != i:
+        return True  # A leading apostrophe belongs with the next word.
     if i + 1 == len(text) or text[i + 1] == quote:
         return False
     if text[i - 1] == quote:
         return True
 
+    first = bisect_left(marks, start)
+    paired_right = (len(marks) - index) % 2 == 0
     if text[start] == quote and text.count(quote, start, i) == 1:
-        return False
+        # A leading decade abbreviation can precede a separate pair.
+        if marks[first] == start or not paired_right:
+            return False
 
     # Prefer an explicit end of a quotation to whitespace, which can
     # also occur just inside the quotes.
@@ -259,27 +289,26 @@ def _opens_quote(text, start, i):
     # and retain the original double-quote convention.
     if text[i + 1].isspace():
         return False
-    if text[i - 1].isspace() and text.count(quote, start, i) % 2 == 0:
+    if text[i - 1].isspace() and (index - first) % 2 == 0:
         return following >= 0 or quote == '"'
     if quote != '"' and following < 0:
         return False
-    if quote in "'＇":
-        def latin(j):
-            return 0 <= j < len(text) and "LATIN" in unicodedata.name(text[j], "")
 
-        # Ignore apostrophes inside words. A word-final mark may close 'a'
-        # or belong to Guns N' Roses, so in that case pair from the right.
-        marks = [j for j, char in enumerate(text) if char == quote and not (latin(j - 1) and latin(j + 1))]
-        if any(j < i and latin(j - 1) for j in marks):
-            return sum(j >= i for j in marks) % 2 == 0
-        return marks[-1] > i and sum(j < i for j in marks) % 2 == 0
-    # A possible inch mark (27") makes the count on the left unreliable.
-    if quote == '"' and re.search(r'\d"', text[:i]):
-        return text.count(quote, i) % 2 == 0
-    return text.count(quote, 0, i) % 2 == 0
+    # Pair from the right after a possible unit. Retain the closing
+    # preference for a quoted measurement or possible units on both sides.
+    if units and units[0] < i:
+        quoted_measurement = marks[first] == start and start < units[-1] < i
+        if quote != '"' and (quoted_measurement or units[-1] > i):
+            return False
+        return paired_right
+    # Do not infer a new pair after an unmatched quote.
+    if quote != '"' and index and not units and len(marks) % 2:
+        return False
+    return index % 2 == 0
 
 
 def _sentence_ends(text):
+    positions = _quote_marks(text)
     start = 0
     for match in re.finditer(r"[。！？!?]+", text):
         if not any(c.isalnum() for c in text[start:match.start()]):
@@ -288,7 +317,7 @@ def _sentence_ends(text):
         # brackets and quotation marks with the next sentence.
         end = match.end()
         while end < len(text) and not text[end].isalnum() and unicodedata.category(text[end]) not in ("Ps", "Pi"):
-            if text[end] in _STRAIGHT_QUOTES and _opens_quote(text, start, end):
+            if text[end] in positions and _opens_quote(text, start, end, positions):
                 break
             end += 1
         if not any(c.isalnum() for c in text[end:]):
