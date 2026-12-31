@@ -19,7 +19,8 @@ export const audioSchema = z.object(audioInputs);
 const mediaOutput = {
   prompt_id:z.uuid(), index:z.number().int().nonnegative(),
   delivery:z.enum(["player","starting","link","inline","chunk"]),
-  filename:z.string().optional(), mimeType:z.string().optional(), url:z.url().optional(),
+  filename:z.string().optional(), subfolder:z.string().optional(), etag:z.string().optional(),
+  mimeType:z.string().optional(), url:z.url().optional(),
   size:z.number().int().positive().optional(),
   byte_offset:z.number().int().nonnegative().optional(), byte_length:z.number().int().positive().optional(),
   next_offset:z.number().int().nonnegative().nullable().optional(),

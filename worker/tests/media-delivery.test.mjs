@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {MediaDelivery} from '../src/media-delivery.ts';
 import {isDeliveryLink} from '../src/delivery-link.ts';
 import {callSplit,remoteMcp} from '../src/remote-mcp.ts';
@@ -149,6 +151,24 @@ test('explicit original-route CLI chunks continue when a copy appears, and CPU r
     assert.equal(startups,separate?0:2);assert.equal(external,0);
     assert.deepEqual(Buffer.from(next.content[1].resource.blob,'base64'),f.files[0].bytes.subarray(4*1024*1024));
   }
+});
+
+test('MCP client validates the delivered audio and reads its pinned bytes',async t=>{
+  const f=fixture(),bytes=mediaBytes('audio/wav',32);
+  Object.assign(f.files[0],{kind:'audio',filename:'clip.wav',subfolder:'voice',mime:'audio/wav',bytes});
+  const client=new Client({name:'audio-test',version:'1'});
+  t.after(()=>client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(browser+'/mcp'),{
+    fetch:(url,init)=>remoteMcp(new Request(url,init),noGeneration,browser,undefined,f.send,f.adapter()),
+  }));
+  await client.listTools(); // Registers the published output schemas with the SDK.
+  const result=await client.callTool({name:'get_audio',arguments:{prompt_id:job}});
+  assert.equal(result.structuredContent.subfolder,'voice');
+  assert.equal(result.structuredContent.etag,'"copy-v1"');
+  const part=await client.callTool({name:'read_audio_part',arguments:{
+    prompt_id:job,byte_offset:0,delivery_ref:result.structuredContent.delivery_ref,
+  }});
+  assert.deepEqual(Buffer.from(part._meta['split/audioPart'],'base64'),bytes);
 });
 
 test('copy references cannot be reused for another audio output or job',async()=>{
