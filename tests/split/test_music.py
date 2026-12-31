@@ -227,6 +227,15 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             (30, ["'2024'は年です。", "'いいえ'とも言った。"]),
             (30, ["＇2024＇は年です。", "＇いいえ＇とも言った。"]),
             (30, ["＂2024＂は年です。", "＂いいえ＂とも言った。"]),
+            (30, ['"レベル5"です。', '"レベル6"です。']),
+            (30, ['議題は"第1"です。', '"第2"は明日です。']),
+            (30, ['"合計は10"です。', '"残りは3"です。']),
+            (30, ["'James' bookです。'", "彼は'レベル5'と言った。"]),
+            # Both possessives can be read as quotes. Keep the original cuts
+            # rather than letting the last two marks reassign the first closer.
+            (45, ["'James' bookです。'", "dogs' foodです。'", "'90sの曲です。'"]),
+            (30, ["dogs' foodです。", "''90sの曲です。'"]),
+            (45, ["彼は'はい'と言った。", "'いいえ'とも言った。", "'はい'です。"]),
             (30, ["'A4'の紙です。", "'A3'もあります。"]),
             (30, ["＂Ａ４＂の紙です。", "＂Ａ３＂もあります。"]),
             (30, ["He said 'yes' and smiled。", "'いいえ'とも言った。"]),
