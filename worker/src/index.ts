@@ -54,7 +54,7 @@ export interface Env {
   /** Workers AI and its daily free-allocation counter, used by Studio's prompt enhancement. */
   AI?: Ai;
   AI_BUDGET?: DurableObjectNamespace;
-  /** Fixed saved-output endpoint: {hostname, origin}. Uses the split's existing Proxy Auth. */
+  /** Fixed endpoint for saved outputs and Studio inputs: {hostname, origin}. Uses the split's existing Proxy Auth. */
   SPLIT_MEDIA_ORIGIN?: string;
   /** Optional external delivery service: {origin, source_id, token}. */
   MEDIA_DELIVERY?: string;

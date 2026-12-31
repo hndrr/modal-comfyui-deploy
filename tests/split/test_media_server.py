@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
 
 from comfy_split.media_server import BLOCK, MediaServer
 from comfy_split.production import outputs
@@ -19,11 +20,16 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.output, self.data = self.root / "output", self.root / "data"
+        self.inputs = self.root / "input"
+        self.inputs.mkdir()
         self.output.mkdir()
         (self.data / "jobs").mkdir(parents=True)
         self.reload = AsyncMock()
-        self.server = MediaServer(self.output, self.data,
-                                 [SimpleNamespace(reload=SimpleNamespace(aio=self.reload))])
+        self.reload_inputs = AsyncMock()
+        self.server = MediaServer(
+            self.output, self.data, [SimpleNamespace(reload=SimpleNamespace(aio=self.reload))],
+            inputs=self.inputs, input_volume=SimpleNamespace(reload=SimpleNamespace(aio=self.reload_inputs)),
+        )
         self.content = b"RIFFxxxxWAVE" + bytes(range(256)) * 2050
         (self.output / "音 楽.wav").write_bytes(self.content)
         self.id = str(uuid.uuid4())
@@ -71,6 +77,36 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         code, _, body, _ = await self.request(headers=[(b"range", b"bytes=1-3"), (b"if-range", b'"old"')])
         self.assertEqual((code, body), (200, self.content))
 
+    async def test_studio_input_uses_only_the_input_volume_and_serves_ranges(self):
+        (self.inputs / "take.mp4").write_bytes(b"input video")
+        (self.output / "take.mp4").write_bytes(b"output video")
+        query = "type=input&filename=take.mp4&subfolder="
+        code, headers, body, _ = await self.request(query=query, headers=[(b"range", b"bytes=0-4")])
+        self.assertEqual((code, body, headers[b"content-type"]), (206, b"input", b"video/mp4"))
+        self.assertEqual(headers[b"content-range"], b"bytes 0-4/11")
+        self.reload_inputs.assert_awaited_once()
+        self.reload.assert_not_awaited()
+        self.assertEqual((await self.request(query=query))[2], b"input video")
+        self.assertEqual((await self.request(query="filename=take.mp4"))[2], b"output video")
+        self.assertEqual(self.reload_inputs.await_count, 2)
+
+        (self.inputs / "link.mp4").symlink_to(self.output / "take.mp4")
+        self.assertEqual((await self.request(query="type=input&filename=link.mp4"))[0], 404)
+        for name in ("take.mp4&subfolder=private", "../take.mp4", ".mcp-transfers/test.mp4", "mesh.glb",
+                     "dir/take.mp4", "dir%5Ctake.mp4", ".take.mp4", "take%00.mp4", "take%1F.mp4"):
+            self.assertEqual((await self.request(query="type=input&filename=" + name))[0], 400)
+
+    async def test_colon_and_del_in_studio_input_names_only(self):
+        for name in ("take:01.mp4", "take\x7f01.mp4"):
+            with self.subTest(name=name):
+                (self.inputs / name).write_bytes(b"input video")
+                query = "type=input&filename=" + quote(name)
+                code, _, body, _ = await self.request(query=query)
+                self.assertEqual((code, body), (200, b"input video"))
+                code, _, body, _ = await self.request(query=query, headers=[(b"range", b"bytes=6-10")])
+                self.assertEqual((code, body), (206, b"video"))
+                self.assertEqual((await self.request(query="type=output&filename=" + quote(name)))[0], 400)
+
     async def test_read_only_paths_and_symlinks(self):
         (self.root / "private.wav").write_text("secret")
         (self.output / "link.wav").symlink_to(self.root / "private.wav")
@@ -78,7 +114,7 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         os.mkfifo(self.output / "fifo.wav")
         for query in ["filename=../private.wav", "filename=private.wav&subfolder=..", "filename=link.wav",
                       "filename=private.wav&subfolder=linked", "filename=fifo.wav", "filename=.secret.wav",
-                      "filename=x.html", "filename=x.wav&type=input", "filename=x.wav&preview=webp",
+                      "filename=x.html", "filename=x.wav&type=temp", "filename=x.wav&preview=webp",
                       "filename=x.wav&filename=private.wav", "filename=x.wav&subfolder=a//b"]:
             code, _, body, _ = await self.request(query=query)
             self.assertIn(code, (400, 404))
@@ -162,10 +198,10 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((code, headers[b"content-type"], body), (200, b"image/gif", gif))
         for error in (FileNotFoundError(), OSError(errno.ENOENT, "missing"),
                       OSError(errno.ENOTDIR, "not a directory"), OSError(errno.ELOOP, "symlink")):
-            with patch("comfy_split.media_server.regular", side_effect=error):
+            with patch("comfy_split.media_server.regular_file", side_effect=error):
                 self.assertEqual((await self.request())[0], 404)
         for number in (errno.EIO, errno.ESTALE, errno.EMFILE, errno.EACCES):
-            with patch("comfy_split.media_server.regular", side_effect=OSError(number, "private details")):
+            with patch("comfy_split.media_server.regular_file", side_effect=OSError(number, "private details")):
                 code, headers, body, _ = await self.request()
                 self.assertEqual((code, headers[b"retry-after"]), (503, b"2"))
                 self.assertNotIn(b"private", body)

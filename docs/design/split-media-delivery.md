@@ -8,9 +8,8 @@
 Worker が認証したリクエストを、独立した `comfy_split/mediaapp.py` の配信用 CPU に渡す。
 ここでいう「アプリ」は Modal のデプロイ単位。利用者が別の画面やログイン先を使うという意味ではない。
 既存の HTTPS URL を使い、ファイルも複製せず同じ Volume から読む。
-このアプリは Python 標準ライブラリで出力ファイル・保存グラフ・ジョブ記録・モデルのファイル情報を読む。
-ComfyUI・PyTorch・Node.js・artokun MCP を起動せず、output・data・models Volume だけを接続する。
-モデルの重みはロードせずファイル情報だけを読む。入力・ノード環境の Volume は接続しない。
+このアプリは output・data・models Volume に加え、Studio の保存素材を読むために input Volume を読み取り専用で接続する。
+ComfyUI・PyTorch・Node.js・artokun MCP は起動しない。モデルはファイル情報だけを読み、ノード環境の Volume は接続しない。
 
 ```mermaid
 flowchart TD
@@ -20,7 +19,7 @@ flowchart TD
   Access --> Worker
   Worker -->|初期化・ツール一覧| Edge[Worker 内で応答]
   Worker -->|保存済みメディア・グラフ・履歴・モデル一覧| Media[参照用 CPU：必要時だけ起動]
-  Media --> Output[Modal Volume：出力・グラフ・モデル・ジョブ記録]
+  Media --> Output[Modal Volume：入力・出力・グラフ・モデル・ジョブ記録]
   Worker -->|変換・編集・素材保存・生成| Split[ComfyUI CPU：詳しい経路は別図]
 ```
 
@@ -33,8 +32,9 @@ flowchart TD
 | `get_history(list/diagnose)`・`get_job_workflow` | 参照用 CPU のみ。保存時点の記録 |
 | `list_models(source:runtime)`、UI→API 変換、グラフ解析・検証 | 従来の split CPU。現在のノード定義を使う |
 | `/view`・`/api/view` の元の output ファイル（下記の対応形式） | 配信用 CPU のみ |
+| Studio の `GET /studio/api/v1/sources` | 配信用 CPU のみ。所有者に限り input 直下の素材を取得できる |
 | SVGなど配信未対応形式の `/view` | 従来の split CPU |
-| 入力・一時プレビュー・`.split-temp` 配下、`preview` / `channel` 付き変換、ノード・ライブ進捗照会 | 従来の split CPU |
+| ComfyUI 画面の入力表示・一時プレビュー・`.split-temp` 配下、`preview` / `channel` 付き変換、ノード・ライブ進捗照会 | 従来の split CPU |
 | 生成 | 従来の split CPU と GPU |
 
 配信用 CPU は 0.25 CPU / 512 MiB、最小0台・最大1台。起動待ちは実際のファイル要求で処理し、

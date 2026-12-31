@@ -214,7 +214,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       const filename=q.get("filename")??"";
       if(!/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.(wav|mp3|ogg|opus|flac|m4a|mp4|webm|mkv|mov|png|webp|jpe?g)$/i.test(filename))
         return json({error:"Invalid media filename"},400);
-      return await serveMedia(request,send,{filename},"input");
+      return await serveMedia(request,mediaSend??send,{filename},"input");
     }
     if (parts[0] === "jobs") {
       if (parts.length === 1 && method === "GET") {
