@@ -1152,6 +1152,7 @@ class Controller:
                         stems.package(arguments["model"], Path(storage.MOUNTS["models"]))
                     elif backend == "voice":
                         starting = self.starting
+                        reload_skipped = False
                         try:
                             await self.volumes["models"].reload.aio()
                         except RuntimeError as exc:
@@ -1159,7 +1160,16 @@ class Controller:
                                 raise
                             # ComfyUI startup can hold the mount open. Check the mounted
                             # weights here; the voice worker reloads and checks them again.
-                        voice.package(arguments, Path(storage.MOUNTS["models"]))
+                            reload_skipped = True
+                        try:
+                            voice.package(arguments, Path(storage.MOUNTS["models"]))
+                        except ValueError:
+                            if not reload_skipped:
+                                raise
+                            return web.json_response(
+                                {"error": "Cannot verify the voice model yet. Retry with the same request_id."},
+                                status=503, headers={"Retry-After": "2"},
+                            )
 
                 if probe_media:
                     await tela.check_uploaded_media(arguments, self.volumes["input"])

@@ -404,17 +404,27 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             wav.setparams((1, 2, 16000, 0, "NONE", ""))
             wav.writeframes(bytes(32000))
         self.control.starting = True
-        self.volumes["models"].reload.aio.side_effect = RuntimeError("there are open files preventing the operation")
         headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1", "Idempotency-Key": "asr-startup"}
 
         async def submit():
             return await self.client.post("/_remote_mcp/transcription", json={"filename": "clip.wav"}, headers=headers)
 
+        reloaded = await submit()
+        self.assertEqual(reloaded.status, 409)
+        self.assertIn("voice model not found", (await reloaded.json())["error"])
+
+        self.volumes["models"].reload.aio.side_effect = RuntimeError("there are open files preventing the operation")
         missing = await submit()
-        self.assertEqual(missing.status, 409)
-        self.assertIn("voice model not found", (await missing.json())["error"])
+        self.assertEqual(missing.status, 503)
+        self.assertEqual(missing.headers["Retry-After"], "2")
+        self.assertIn("same request_id", (await missing.json())["error"])
         (root / "voice").mkdir()
-        (root / "voice" / voice.WEIGHTS["haas"][1]).write_bytes(b"GGUFfixture")
+        model = root / "voice" / voice.WEIGHTS["haas"][1]
+        model.write_bytes(b"invalid")
+        self.assertEqual((await submit()).status, 503)
+        self.assertFalse(self.control.journal.data["jobs"])
+
+        model.write_bytes(b"GGUFfixture")
         first, retry = await asyncio.gather(submit(), submit())
         self.assertEqual((first.status, retry.status), (200, 200))
         key = (await first.json())["prompt_id"]

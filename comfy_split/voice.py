@@ -231,9 +231,11 @@ def _sentence_ends(text):
         # brackets and quotation marks with the next sentence.
         end = match.end()
         while end < len(text) and not text[end].isalnum() and unicodedata.category(text[end]) not in ("Ps", "Pi"):
-            # ASCII double quotes use the same character to open and close.
-            if text[end] == '"' and text.count('"', 0, end) % 2 == 0:
-                break
+            # Whitespace disambiguates ASCII quotes even after an inch mark (27").
+            # Only count earlier quotes when the quote touches text on both sides.
+            if text[end] == '"' and end + 1 < len(text) and not text[end + 1].isspace():
+                if text[end - 1].isspace() or text.count('"', 0, end) % 2 == 0:
+                    break
             end += 1
         if not any(c.isalnum() for c in text[end:]):
             break
@@ -250,10 +252,12 @@ def _sentence_ends(text):
                 end -= 1
         # An attached word can continue a quotation or contain ASCII punctuation.
         last = text[end - 1]
-        if text[end].isalnum() and (last in '!?"' or unicodedata.category(last) in ("Pe", "Pf")):
+        if text[end].isalnum() and (last in "!?" or unicodedata.category(last) in ("Pe", "Pf")):
             continue
-        if last in "！？" and text.startswith(("と", "って"), end):
-            continue
+        if last in '！？"' and text.startswith(("と", "って"), end):
+            # A sentence-opening adverb or conjunction can also start with と.
+            if not text.startswith(("とても", "ところ", "とにかく", "とりあえず", "とうとう"), end):
+                continue
         yield end
         start = end
 
