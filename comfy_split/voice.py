@@ -222,6 +222,58 @@ def speech_steps(args, ref, model, name, output):
            "--seconds", str(args["duration"]), "-o", str(output)], None
 
 
+_STRAIGHT_QUOTES = "\"'＂＇"
+
+
+def _speech_particle(text, i):
+    return (text.startswith(("と", "って"), i)
+            and not text.startswith(("とても", "ところ", "とにかく", "とりあえず", "とうとう"), i))
+
+
+def _opens_quote(text, start, i):
+    # Only decide at a potential cut. An apostrophe or unit in the body
+    # must not toggle the interpretation of every subsequent quote.
+    quote = text[i]
+    if i + 1 == len(text) or text[i + 1] == quote:
+        return False
+    if text[i - 1] == quote:
+        return True
+
+    if text[start] == quote and text.count(quote, start, i) == 1:
+        return False
+
+    # Prefer an explicit end of a quotation to whitespace, which can
+    # also occur just inside the quotes.
+    def closing_hint(j):
+        if j + 1 == len(text) or text[j + 1] == quote or _speech_particle(text, j + 1):
+            return 2
+        return 1 if text[j + 1].isspace() else 0
+
+    following = text.find(quote, i + 1)
+    if following >= 0 and text[:following].rstrip().endswith(tuple("。！？!?")):
+        here, there = closing_hint(i), closing_hint(following)
+        if here != there:
+            return here < there
+
+    # In a tie keep ambiguous apostrophes with the preceding sentence
+    # and retain the original double-quote convention.
+    if text[i + 1].isspace():
+        return False
+    if text[i - 1].isspace() and text.count(quote, start, i) % 2 == 0:
+        return following >= 0 or quote == '"'
+    if quote != '"':
+        # A Latin apostrophe (including accented and fullwidth text) is
+        # not evidence that a quotation has already started.
+        return following >= 0 and all(
+            quote in "'＇" and j > 0 and "LATIN" in unicodedata.name(text[j - 1], "")
+            for j, char in enumerate(text[:i]) if char == quote
+        )
+    # A possible inch mark (27") makes the count on the left unreliable.
+    if re.search(r'\d"', text[:i]):
+        return text.count(quote, i) % 2 == 0
+    return text.count(quote, 0, i) % 2 == 0
+
+
 def _sentence_ends(text):
     start = 0
     for match in re.finditer(r"[。！？!?]+", text):
@@ -231,11 +283,8 @@ def _sentence_ends(text):
         # brackets and quotation marks with the next sentence.
         end = match.end()
         while end < len(text) and not text[end].isalnum() and unicodedata.category(text[end]) not in ("Ps", "Pi"):
-            # Whitespace disambiguates ASCII quotes even after an inch mark (27").
-            # Only count earlier quotes when the quote touches text on both sides.
-            if text[end] == '"' and end + 1 < len(text) and not text[end + 1].isspace():
-                if text[end - 1].isspace() or text.count('"', 0, end) % 2 == 0:
-                    break
+            if text[end] in _STRAIGHT_QUOTES and _opens_quote(text, start, end):
+                break
             end += 1
         if not any(c.isalnum() for c in text[end:]):
             break
@@ -254,10 +303,8 @@ def _sentence_ends(text):
         last = text[end - 1]
         if text[end].isalnum() and (last in "!?" or unicodedata.category(last) in ("Pe", "Pf")):
             continue
-        if last in '！？"' and text.startswith(("と", "って"), end):
-            # A sentence-opening adverb or conjunction can also start with と.
-            if not text.startswith(("とても", "ところ", "とにかく", "とりあえず", "とうとう"), end):
-                continue
+        if (last in '！？' or last in _STRAIGHT_QUOTES) and _speech_particle(text, end):
+            continue
         yield end
         start = end
 

@@ -961,6 +961,37 @@ class Controller:
                 return web.json_response(self.receipt(existing))
         return None
 
+    async def check_submission_models(self, backend, arguments):
+        starting = self.starting
+        try:
+            await self.volumes["models"].reload.aio()
+            reloaded = True
+        except RuntimeError as exc:
+            if not starting or "there are open files preventing the operation" not in str(exc):
+                raise
+            reloaded = False
+
+        # Audio workers reload and check the same package again before inference.
+        # H3 and sd.cpp need a fresh mount for their combined model/input checks.
+        if backend in ("voice", "stems", "music"):
+            root = Path(storage.MOUNTS["models"])
+            try:
+                if backend == "voice":
+                    voice.package(arguments, root)
+                elif backend == "stems":
+                    stems.package(arguments["model"], root)
+                else:
+                    music.package(arguments["model"], root)
+                return None
+            except ValueError:
+                if reloaded:
+                    raise
+        if not reloaded:
+            return web.json_response(
+                {"error": f"Cannot verify the {backend} model yet. Retry with the same request_id."},
+                status=503, headers={"Retry-After": "2"},
+            )
+
     def prepare_prompt(self, body):
         for extension in self.plugins:
             body = extension.prepare(body)
@@ -1147,29 +1178,9 @@ class Controller:
                     if probe_media or backend in ("stems", "voice"):
                         if (receipt := await self.existing_submission(key, submission, digest)) is not None:
                             return receipt
-                    if backend == "stems":
-                        await self.volumes["models"].reload.aio()
-                        stems.package(arguments["model"], Path(storage.MOUNTS["models"]))
-                    elif backend == "voice":
-                        starting = self.starting
-                        reload_skipped = False
-                        try:
-                            await self.volumes["models"].reload.aio()
-                        except RuntimeError as exc:
-                            if not starting or "there are open files preventing the operation" not in str(exc):
-                                raise
-                            # ComfyUI startup can hold the mount open. Check the mounted
-                            # weights here; the voice worker reloads and checks them again.
-                            reload_skipped = True
-                        try:
-                            voice.package(arguments, Path(storage.MOUNTS["models"]))
-                        except ValueError:
-                            if not reload_skipped:
-                                raise
-                            return web.json_response(
-                                {"error": "Cannot verify the voice model yet. Retry with the same request_id."},
-                                status=503, headers={"Retry-After": "2"},
-                            )
+                    if backend in ("stems", "voice"):
+                        if (retry := await self.check_submission_models(backend, arguments)) is not None:
+                            return retry
 
                 if probe_media:
                     await tela.check_uploaded_media(arguments, self.volumes["input"])
@@ -1189,12 +1200,13 @@ class Controller:
                     # Allow an identical retry to return a pre-existing SeedVR2 receipt.
                     if backend == "seedvr2":
                         raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
+                    if backend in ("music", "tela", "sdcpp"):
+                        if (retry := await self.check_submission_models(backend, arguments)) is not None:
+                            return retry
                     from comfy_split import input_media
                     if backend in ("stems", "voice"):
                         worker_args = prepared
                     elif backend == "music":
-                        await self.volumes["models"].reload.aio()
-                        music.package(arguments["model"], Path(storage.MOUNTS["models"]))
                         if arguments["seed"] == -1:
                             arguments["seed"] = secrets.randbelow(2**32)
                         worker_args = arguments
@@ -1206,10 +1218,8 @@ class Controller:
                             jobs = {source: archived(self.journal.path.parent, source)}
                         worker_args = flashvsr.resolve_output(arguments, jobs)
                     else:
-                        if backend in ("tela", "sdcpp"):
-                            await self.volumes["models"].reload.aio()
-                            if "resume_from" in arguments:
-                                await self.volumes["data"].reload.aio()
+                        if backend in ("tela", "sdcpp") and "resume_from" in arguments:
+                            await self.volumes["data"].reload.aio()
                         async with input_media._lock:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])

@@ -431,6 +431,40 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await retry.json())["prompt_id"], key)
         self.assertEqual(list(self.control.journal.data["jobs"]), [key])
 
+    async def test_dedicated_submissions_during_comfy_startup_model_conflict(self):
+        from comfy_split import music, stems, storage
+
+        root = Path(self.temp.name)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(root)))
+        self.control.starting = True
+        self.volumes["models"].reload.aio.side_effect = RuntimeError("there are open files preventing the operation")
+        headers = {"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"}
+
+        async def submit(route, body):
+            return await self.client.post("/_remote_mcp/" + route, json=body,
+                                          headers={**headers, "Idempotency-Key": route})
+
+        audio = {"music": {"prompt": "piano"}, "stems": {"filename": "clip.wav"}}
+        for route, body in {**audio, "h3": {"mode": "image", "prompt": "cat"},
+                            "sdcpp": {"model": "flux3_klein", "prompt": "cat"}}.items():
+            response = await submit(route, body)
+            self.assertEqual(response.status, 503, route)
+            self.assertEqual(response.headers["Retry-After"], "2")
+            self.assertIn("same request_id", (await response.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+
+        models = root / "audio.cpp"
+        models.mkdir()
+        (models / music.PACKAGES["ace_music"]).write_bytes(b"fixture")
+        (models / Path(stems.WEIGHTS["bs_roformer"]).name).write_bytes(b"GGUFfixture")
+        with patch.object(stems, "prepare", return_value={"wav": "prepared.wav"}) as prepare:
+            for route, body in audio.items():
+                first = await submit(route, body)
+                self.assertEqual(first.status, 200, await first.text())
+                self.assertEqual(await (await submit(route, body)).json(), await first.json())
+            prepare.assert_awaited_once()
+        self.assertEqual(len(self.control.journal.data["jobs"]), 2)
+
     async def test_voice_conversion_stages_encoded_inputs_once_and_replays_original_names(self):
         from comfy_split import dedicated, stems, storage, voice
 
