@@ -261,15 +261,20 @@ def _opens_quote(text, start, i):
         return False
     if text[i - 1].isspace() and text.count(quote, start, i) % 2 == 0:
         return following >= 0 or quote == '"'
-    if quote != '"':
-        # A Latin apostrophe (including accented and fullwidth text) is
-        # not evidence that a quotation has already started.
-        return following >= 0 and all(
-            quote in "'＇" and j > 0 and "LATIN" in unicodedata.name(text[j - 1], "")
-            for j, char in enumerate(text[:i]) if char == quote
-        )
+    if quote != '"' and following < 0:
+        return False
+    if quote in "'＇":
+        def latin(j):
+            return 0 <= j < len(text) and "LATIN" in unicodedata.name(text[j], "")
+
+        # Ignore apostrophes inside words. A word-final mark may close 'a'
+        # or belong to Guns N' Roses, so in that case pair from the right.
+        marks = [j for j, char in enumerate(text) if char == quote and not (latin(j - 1) and latin(j + 1))]
+        if any(j < i and latin(j - 1) for j in marks):
+            return sum(j >= i for j in marks) % 2 == 0
+        return marks[-1] > i and sum(j < i for j in marks) % 2 == 0
     # A possible inch mark (27") makes the count on the left unreliable.
-    if re.search(r'\d"', text[:i]):
+    if quote == '"' and re.search(r'\d"', text[:i]):
         return text.count(quote, i) % 2 == 0
     return text.count(quote, 0, i) % 2 == 0
 
