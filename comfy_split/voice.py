@@ -222,7 +222,27 @@ def speech_steps(args, ref, model, name, output):
            "--seconds", str(args["duration"]), "-o", str(output)], None
 
 
+_STRAIGHT_QUOTES = "\"'＂＇"
+
+
 def _sentence_ends(text):
+    # A measurement (27") cannot open a quote. A quoted number ("27")
+    # still needs its closing mark, and apostrophes in words are neither.
+    pending = set()
+    openings = set()
+    for i, char in enumerate(text):
+        if char not in _STRAIGHT_QUOTES:
+            continue
+        before = text[i - 1] if i else ""
+        after = text[i + 1:i + 2]
+        if char in "'＇" and before.isascii() and before.isalpha() and after.isascii() and after.isalpha():
+            continue
+        if after.isspace() or (char in pending and not before.isspace()):
+            pending.discard(char)
+        elif not before.isdecimal():
+            pending.add(char)
+            openings.add(i)
+
     start = 0
     for match in re.finditer(r"[。！？!?]+", text):
         if not any(c.isalnum() for c in text[start:match.start()]):
@@ -231,11 +251,8 @@ def _sentence_ends(text):
         # brackets and quotation marks with the next sentence.
         end = match.end()
         while end < len(text) and not text[end].isalnum() and unicodedata.category(text[end]) not in ("Ps", "Pi"):
-            # Whitespace disambiguates ASCII quotes even after an inch mark (27").
-            # Only count earlier quotes when the quote touches text on both sides.
-            if text[end] == '"' and end + 1 < len(text) and not text[end + 1].isspace():
-                if text[end - 1].isspace() or text.count('"', 0, end) % 2 == 0:
-                    break
+            if end in openings:
+                break
             end += 1
         if not any(c.isalnum() for c in text[end:]):
             break
@@ -254,7 +271,7 @@ def _sentence_ends(text):
         last = text[end - 1]
         if text[end].isalnum() and (last in "!?" or unicodedata.category(last) in ("Pe", "Pf")):
             continue
-        if last in '！？"' and text.startswith(("と", "って"), end):
+        if (last in '！？' or last in _STRAIGHT_QUOTES) and text.startswith(("と", "って"), end):
             # A sentence-opening adverb or conjunction can also start with と.
             if not text.startswith(("とても", "ところ", "とにかく", "とりあえず", "とうとう"), end):
                 continue
