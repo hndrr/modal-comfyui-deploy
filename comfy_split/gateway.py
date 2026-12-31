@@ -1144,16 +1144,25 @@ class Controller:
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
                     probe_media = backend == "tela" and any(k in arguments for k in ("audio_window", "dub", "extend"))
-                    if (probe_media or backend == "stems") and (receipt := await self.existing_submission(key, submission, digest)) is not None:
-                        return receipt
+                    if probe_media or backend in ("stems", "voice"):
+                        if (receipt := await self.existing_submission(key, submission, digest)) is not None:
+                            return receipt
                     if backend == "stems":
                         await self.volumes["models"].reload.aio()
                         stems.package(arguments["model"], Path(storage.MOUNTS["models"]))
+                    elif backend == "voice":
+                        await self.volumes["models"].reload.aio()
+                        voice.package(arguments, Path(storage.MOUNTS["models"]))
 
                 if probe_media:
                     await tela.check_uploaded_media(arguments, self.volumes["input"])
                 elif backend == "stems":
                     prepared = await stems.prepare(self, arguments)
+                elif backend == "voice":
+                    from comfy_split import input_media
+                    async with input_media._lock:
+                        await self.volumes["input"].reload.aio()
+                        prepared = await voice.prepare_inputs(arguments, self.volumes["output"], self.output_lock)
 
                 async with self.lock:
                     authorize(request, self.journal.data["mode"])
@@ -1164,7 +1173,7 @@ class Controller:
                     if backend == "seedvr2":
                         raise ValueError("SeedVR2 3B の新規受付は終了しました。RelayVSR X2（relayvsr）を選んでください。")
                     from comfy_split import input_media
-                    if backend == "stems":
+                    if backend in ("stems", "voice"):
                         worker_args = prepared
                     elif backend == "music":
                         await self.volumes["models"].reload.aio()
@@ -1180,18 +1189,14 @@ class Controller:
                             jobs = {source: archived(self.journal.path.parent, source)}
                         worker_args = flashvsr.resolve_output(arguments, jobs)
                     else:
-                        if backend in ("tela", "sdcpp", "voice"):
+                        if backend in ("tela", "sdcpp"):
                             await self.volumes["models"].reload.aio()
                             if "resume_from" in arguments:
                                 await self.volumes["data"].reload.aio()
                         async with input_media._lock:
                             await self.volumes["input"].reload.aio()
                             input_root = Path(storage.MOUNTS["input"])
-                            if backend == "voice":
-                                voice.package(arguments, Path(storage.MOUNTS["models"]))
-                                await asyncio.to_thread(voice.check_inputs, arguments)
-                                worker_args = arguments
-                            elif backend in ("tela", "sdcpp"):
+                            if backend in ("tela", "sdcpp"):
                                 verify = tela.verify_request_files if backend == "tela" else sdcpp.verify_request_files
                                 await asyncio.to_thread(verify, arguments,
                                                         models_root=Path(storage.MOUNTS["models"]), input_root=input_root)

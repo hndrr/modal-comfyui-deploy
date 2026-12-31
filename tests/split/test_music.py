@@ -38,7 +38,9 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
         (self.root / "voice").mkdir()
         (self.root / "voice" / voice.WEIGHTS["haas"][1]).write_bytes(b"GGUF")
-        (self.root / "clip.wav").touch()
+        with wave.open(str(self.root / "clip.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            wav.writeframes(bytes(32000))
         args = voice.normalize_request("transcribe_speech", {"filename": "clip.wav"})[0]
         token = {"text": "はい", "start": 0.16, "end": 0.56}
         line = {"text": "はい", "segments": [token], "tokens": [token]}
@@ -65,6 +67,33 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["history"]["outputs"], {})
                 self.assertEqual(job_progress.snapshot(dict(spec, **result))["transcript"], data)
         self.volumes["output"].commit.aio.assert_not_awaited()
+
+    def test_transcript_uses_pauses_without_moving_continuous_speech_or_token_ends(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        with wave.open(str(self.root / "clip.wav"), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            sound = struct.pack("<h", 8000) * 8000
+            wav.writeframes(bytes(3200) + sound + bytes(9600) + sound)
+        words = [dict(text=text, start=start, end=end) for text, start, end in
+                 [("ほら", 0.32, 0.64), ("今", 1.12, 1.24), ("夜", 1.24, 1.36)]]
+        path = self.root / "text.json"
+        path.write_text(json.dumps(dict(text="ほら今夜", stop="complete", tokens=words,
+                                        segments=[dict(text="ほら今夜", start=0.32, end=1.36)])))
+        result = voice.transcript(path, "clip.wav")
+        self.assertEqual(result["segments"][0]["start"], 0.1)
+        self.assertEqual([t["start"] for t in result["tokens"]], [0.1, 0.9, 1.24])
+        self.assertEqual([t["end"] for t in result["tokens"]], [t["end"] for t in words])
+
+    def test_transcript_aligns_zero_duration_leading_token_with_segment(self):
+        path = self.root / "text.json"
+        tokens = [dict(text=text, start=start, end=end) for text, start, end in
+                  [("明", 1.2, 1.2), ("日", 1.2, 1.44), ("。", 1.44, 1.44)]]
+        path.write_text(json.dumps(dict(text="明日。", stop="complete", tokens=tokens,
+                                        segments=[dict(text="明日。", start=1.2, end=1.44)])))
+        with patch.object(voice, "speech_onsets", return_value=[0.95]):
+            result = voice.transcript(path, "clip.wav")
+        self.assertEqual(result["segments"][0]["start"], 0.95)
+        self.assertEqual(result["tokens"], [dict(tokens[0], start=0.95), *tokens[1:]])
 
     def cpu_speech(self):
         self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
@@ -98,6 +127,8 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             result = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": dict(args, text=line)})
             self.assertEqual(result["status"], "completed", result)
             self.assertEqual(result["history"]["duration_seconds"], 2.501)
+            job = dict(id="cpu", backend="voice", **result)
+            self.assertEqual(job_progress.snapshot(job)["model"], "Irodori-TTS v5 Small MF")
         self.assertEqual([c.args[1] for c in runner.await_args_list], ["voice", "say", "say", "voice", "say"])
         ref.unlink()
         with self.assertRaisesRegex(ValueError, "not found"):
@@ -144,6 +175,54 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                                 Path(cmd[3]).write_bytes(b"speaker")
                     self.assertEqual(cmd[cmd.index("--text") + 1], text)
 
+    def test_gpu_speech_splits_at_sentences_and_joins_one_wav_with_total_duration(self):
+        output = self.root / "voice.wav"
+        text = "一つ目です。二つ目です。三つ目です。四つ目です。"
+        lines = []
+        for cmd, _ in voice.gpu_speech_steps(["tts"], text, 60, output):
+            lines.append(cmd[cmd.index("--text") + 1])
+            seconds = float(cmd[-1].split("=")[1])
+            with wave.open(cmd[cmd.index("--out") + 1], "wb") as wav:
+                wav.setparams((1, 2, 48000, 0, "NONE", ""))
+                wav.writeframes(bytes(int(96000 * seconds)))
+        self.assertEqual(lines, ["一つ目です。", "二つ目です。", "三つ目です。", "四つ目です。"])
+        with wave.open(str(output)) as wav:
+            self.assertEqual(wav.getnframes(), 60 * 48000)
+        tagged = f"<slow>{text}</slow>"
+        self.assertIn(tagged, voice.gpu_speech_steps(["tts"], tagged, 60, output))
+
+    def test_gpu_speech_keeps_continuations_and_symbols_with_their_sentence(self):
+        output = self.root / "voice.wav"
+        for duration, expected in [
+            (24, ["彼女は笑って「もう帰るの？」と聞いた。", "私は少し迷って答えた。"]),
+            (24, ["いつものようにYahoo!ニュースを読んでいた。"]),
+            (24, ["少し驚いた彼は本当に?と聞いた。"]),
+            (24, ["明日は冷え込む見込みです。", "-5度まで下がる地域もあります。"]),
+            (24, ["お菓子をご紹介します。", "￥500の焼き菓子と紅茶です。"]),
+            (24, ["予想値を示します。", "±.5度の誤差があります。"]),
+            (24, ["（期間限定です。）♪ ", "-＄.50の値引きです。"]),
+            (24, ["予報は次のとおりです。", "（−5度まで下がります。）"]),
+            (30, ["あ" * 93 + "できました！♪♪"]),
+            (55, ["（" + "あ" * 98 + "。）"]),
+            (30, ["♪♪。最初の文です！♪♪ ", "「次の文です。」"]),
+            (24.1234, ["「帰る？」 ", "「もう少しいるよ。」"]),
+            (60, ["あ" * 90 + "。", "い" * 9 + "。"]),
+        ]:
+            with self.subTest(text=expected):
+                lines, seconds = [], []
+                commands = voice.gpu_speech_steps(["tts"], "".join(expected), duration, output)
+                with dedicated.cli_steps(commands) as steps:
+                    for cmd, _ in steps:
+                        lines.append(cmd[cmd.index("--text") + 1])
+                        seconds.append(float(cmd[-1].split("=")[1]))
+                        with wave.open(cmd[cmd.index("--out") + 1], "wb") as wav:
+                            wav.setparams((1, 2, 48000, 0, "NONE", ""))
+                            wav.writeframes(bytes(2))
+                self.assertEqual(lines, expected)
+                self.assertAlmostEqual(sum(seconds), duration)
+                if duration == 60:
+                    self.assertEqual(seconds, [54.059, 5.941])
+
     def test_speech_text_byte_budget(self):
         for text in (
             "が" * 333 + "a", "漢" * 333 + "a", "a" * 1000, "🫠" * 250, "㍿" * 83 + "abcd",
@@ -156,6 +235,23 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(args["text"], text)
                     with self.assertRaisesRegex(ValueError, "1000 UTF-8 bytes"):
                         voice.normalize_request("synthesize_speech", dict(request, text=text + "a"))
+
+    async def test_voice_gpu_interruption_and_failure_never_publish_partial_audio(self):
+        ref, _ = self.cpu_speech()
+        for model in ("irodori_gpu", "miocodec"):
+            (self.root / "voice" / Path(voice.WEIGHTS[model][1]).name).write_bytes(b"GGUF")
+        for task, fields in [("synthesize_speech", {"text": "朝です。夜です。", "duration": 30}),
+                             ("convert_voice", {"filename": ref.name})]:
+            args = voice.normalize_request(task, dict(fields, voice_ref=ref.name))[0]
+            for outcome in ("cancelled", "failed"):
+                step = AsyncMock(return_value=False)
+                if outcome == "failed":
+                    step.side_effect = RuntimeError("decoder failed")
+                with patch.object(dedicated, "_run_step", step):
+                    result = await music.music_worker_l4({"id": str(uuid4()), "backend": "voice", "voice": args})
+                self.assertEqual(result["status"], outcome, result)
+                step.assert_awaited_once()
+        self.volumes["output"].commit.aio.assert_not_called()
 
     def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
         import runpy
@@ -171,6 +267,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         for out, error in [(self.root / "missing" / "out.wav", NotADirectoryError), (dangling, FileExistsError)]:
             with self.assertRaises(error):
                 script["main"]("synthesize_speech", request, str(out))
+        script["prepare_gpu"].remote.assert_not_called()
         script["workers"]["L4"].remote.assert_not_called()
 
     async def test_cli_contract_and_durable_output(self):
@@ -200,6 +297,22 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             entry = result["history"]["outputs"]["1"]["audio"][0]
             self.assertTrue((storage.OUTPUT / entry["subfolder"] / entry["filename"]).is_file())
         self.assertEqual(len(calls), 4)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    async def test_voice_conversion_accepts_sixty_seconds_and_rejects_long_mp3(self):
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        self.enterContext(patch.object(storage, "TEMP_ARCHIVE", self.root / "temp"))
+        for seconds in (60, 1800):
+            cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                   "-t", str(seconds), str(self.root / f"{seconds}.mp3")]
+            await asyncio.to_thread(subprocess.run, cmd, check=True)
+        args = dict(task="convert_voice", filename="60.mp3", voice_ref="60.mp3")
+        prepared = await voice.prepare_inputs(args, self.volumes["output"])
+        for name in prepared["staged"].values():
+            self.assertEqual(stems.frames(storage.TEMP_ARCHIVE / "voice" / name), 60 * 44100)
+        with self.assertRaisesRegex(ValueError, "filename must be 0.5 to 60 seconds"):
+            await voice.prepare_inputs(dict(args, filename="1800.mp3"), self.volumes["output"])
+        self.volumes["output"].commit.aio.assert_awaited_once()
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires ffmpeg")
     def test_stem_input_conversion_preserves_track_length(self):
