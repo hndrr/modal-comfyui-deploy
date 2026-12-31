@@ -234,6 +234,17 @@ def _sentence_ends(text):
             end += 1
         if not any(c.isalnum() for c in text[end:]):
             break
+        # Keep a leading decimal point and any adjacent signs or currency
+        # symbols with the number. Only normalize for classification.
+        if text[end].isdecimal():
+            if text[end - 1] in ".．":
+                end -= 1
+            while end > match.end():
+                char = text[end - 1]
+                sign = unicodedata.normalize("NFKC", char) in {"+", "-", "−", "±", "∓"}
+                if not sign and unicodedata.category(char) != "Sc":
+                    break
+                end -= 1
         # An attached word can continue a quotation or contain ASCII punctuation.
         last = text[end - 1]
         if text[end].isalnum() and (last in "!?" or unicodedata.category(last) in ("Pe", "Pf")):
