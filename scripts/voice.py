@@ -72,9 +72,12 @@ def main(task: str, request: str, out: str):
     with modal.Queue.ephemeral() as results:
         count, metadata = workers[device].remote(args, results)
         data = b"".join(results.get(timeout=10) for _ in range(count))
-    # Publish only a complete result, without replacing an existing destination.
-    with tempfile.TemporaryDirectory(dir=Path(out).parent) as folder:
-        pending = Path(folder) / "result"
-        pending.write_bytes(data)
-        os.link(pending, out)
+    # Create exclusively before entering cleanup, so a competing file is never removed.
+    file = open(out, "xb")
+    try:
+        with file:
+            file.write(data)
+    except BaseException:
+        Path(out).unlink(missing_ok=True)
+        raise
     print(json.dumps({"output": out, **metadata}))

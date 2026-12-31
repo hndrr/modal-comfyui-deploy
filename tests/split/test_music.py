@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import shutil
 import struct
@@ -209,6 +210,20 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             (30, ['27"のモニターを買った。', '"いいね。"と言われた。']),
             (30, ['番号は"27"です。', '"次です。"']),
             (30, ["Don't worry。", "'大丈夫。'って言った。"]),
+            (30, ['彼は" はい"と答えた。', '"次です。"と言った。']),
+            (30, ['"はい "と答えた。', '"次です。"と言った。']),
+            (30, ['レベル5"最高！"と叫んだ。', '次の文です。']),
+            (45, ['2024"春が来た。"と言った。', '"次です。"と言った。']),
+            (30, ["'Guns N' Rosesが好きです。'", "次は映画の話です。"]),
+            (30, ["'James'の本です。'", "次の話です。"]),
+            (30, ["'rock 'n' rollが好きです。'", "次の話です。"]),
+            (30, ["Ｉｔ＇ｓ　ｆｉｎｅ。", "＇次です。＇と言った。"]),
+            (30, ["Café's menuです。", "'次です。'と言った。"]),
+            (45, ["Café's menuです。", "'次です。'", "彼女が喜んだ。"]),
+            (30, ["彼は答えた。", "'Don't worry。'って言った。"]),
+            (45, ['"文頭です。', '文末です。"と答えた。', '"次です。"と言った。']),
+            (45, ['27"のモニターを買った。', '"いいね。"', '次の話です。']),
+            (45, ['"この画面は27"です。"', '次の話です。', '"最後です。"と答えた。']),
             (30, ['"今日の会議は午後からです。"', '明日の会議は朝からです。']),
             (30, ['"本当に？"と聞いた。']),
             (30, ['"やった！"って言った。']),
@@ -279,7 +294,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 step.assert_awaited_once()
         self.volumes["output"].commit.aio.assert_not_called()
 
-    def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
+    def voice_script(self):
         import runpy
         from unittest.mock import MagicMock
 
@@ -288,6 +303,12 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(sys.modules, modal=modal):
             script = runpy.run_module("scripts.voice")
         request = json.dumps({"text": "はい", "voice_ref": "ref.wav", "duration": 1})
+        script["workers"]["L4"].remote.return_value = (1, {})
+        modal.Queue.ephemeral.return_value.__enter__.return_value.get.return_value = b"audio"
+        return script, request
+
+    def test_voice_script_rejects_missing_parent_and_dangling_link_before_inference(self):
+        script, request = self.voice_script()
         dangling = self.root / "dangling.wav"
         dangling.symlink_to(self.root / "missing.wav")
         for out, error in [(self.root / "missing" / "out.wav", NotADirectoryError), (dangling, FileExistsError)]:
@@ -295,6 +316,47 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                 script["main"]("synthesize_speech", request, str(out))
         script["prepare_gpu"].remote.assert_not_called()
         script["workers"]["L4"].remote.assert_not_called()
+
+    def test_voice_script_saves_without_hard_links(self):
+        script, request = self.voice_script()
+        out = self.root / "out.wav"
+        with patch("os.link", side_effect=OSError(errno.ENOTSUP, "No hard links")):
+            script["main"]("synthesize_speech", request, str(out))
+        self.assertEqual(out.read_bytes(), b"audio")
+
+    def test_voice_script_does_not_follow_a_substituted_result_link(self):
+        script, request = self.voice_script()
+        out, other = self.root / "out.wav", self.root / "other.wav"
+        other.write_bytes(b"original")
+        (self.root / "result").symlink_to(other)
+        with patch.object(tempfile, "TemporaryDirectory") as folder:
+            folder.return_value.__enter__.return_value = str(self.root)
+            script["main"]("synthesize_speech", request, str(out))
+        self.assertEqual(other.read_bytes(), b"original")
+        self.assertEqual(out.read_bytes(), b"audio")
+
+    def test_voice_script_cleans_up_only_its_own_incomplete_output(self):
+        script, request = self.voice_script()
+        out = self.root / "out.wav"
+
+        def interrupted(path, mode):
+            file = Path(path).open(mode)
+            file.write(b"partial")
+            self.enterContext(patch.object(file, "write", side_effect=KeyboardInterrupt))
+            return file
+
+        with patch("builtins.open", interrupted), self.assertRaises(KeyboardInterrupt):
+            script["main"]("synthesize_speech", request, str(out))
+        self.assertFalse(out.exists())
+
+        def competing_write(timeout):
+            out.write_bytes(b"other")
+            return b"audio"
+
+        script["modal"].Queue.ephemeral.return_value.__enter__.return_value.get.side_effect = competing_write
+        with self.assertRaises(FileExistsError):
+            script["main"]("synthesize_speech", request, str(out))
+        self.assertEqual(out.read_bytes(), b"other")
 
     async def test_cli_contract_and_durable_output(self):
         spawn = asyncio.create_subprocess_exec
