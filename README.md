@@ -195,7 +195,6 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | 依存先 | 確認した版 | ライセンス・出典 |
 | --- | --- | --- |
 | [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | v0.43.0（ライセンス確認時の参照版） | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI/blob/426f5eea52a7ece1dd599fff4cb6cd1f352ddd24/LICENSE) |
-| [ACE Music](https://github.com/ACE-Music/ACE-Music-V1-Flash/tree/v0.4.4)（[Split の歌声・曲調参照ノード](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md)で使用） | v0.4.4 | [Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.4.4/LICENSE) |
 | [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend) | 1.57.4 | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.57.4/LICENSE) |
 | [ComfyUI-Manager](https://github.com/Comfy-Org/ComfyUI-Manager) | 4.2.2 | [GPL-3.0-only](https://pypi.org/project/comfyui-manager/4.2.2/) |
 | [comfy-cli](https://github.com/Comfy-Org/comfy-cli) | 1.7.3 | [GPL-3.0-only](https://pypi.org/project/comfy-cli/1.7.3/) |
@@ -270,7 +269,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [ComfyUI-Image-Browsing](https://github.com/hayden-cn/ComfyUI-Image-Browsing) | 通常構成・Split app | [GNU GPL v3](https://github.com/hayden-cn/ComfyUI-Image-Browsing/blob/3d0b5f8233d9d6b322ed3ff9a6cb15efbcf7bed7/LICENSE) |
 | [rgthree-comfy](https://github.com/rgthree/rgthree-comfy) | 通常構成・Split app | [MIT](https://github.com/rgthree/rgthree-comfy/blob/2c5342a8cb0eaecaabf61435a5f37dd594c510ba/LICENSE) |
 | [ComfyUI-MiniMax-H3-MotionCache-FastVAE](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE) | Split app | [MIT（ノードのコード）](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE/blob/b719329e0ecf35f0ae08d241c363ed1e56adbb95/LICENSE) |
-| [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference) | Split app | [ACE Music と ComfyUI からの移植箇所とライセンス](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/93151e6711c08ed6ea1ec129972071cec883ddb7/README.ja.md#対応環境とライセンス) |
+| [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference) | Split app | [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash)（[Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)）・[移植箇所とライセンスの詳細](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/9c218336956d42be134d2f25691a220b372d8006/README.ja.md#対応環境とライセンス) |
 
 </details>
 

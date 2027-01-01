@@ -46,7 +46,7 @@ if settings.node_packs or enabled_sources(settings):
         github_secrets = [github_build_secret]
 COMFY_REVISION = comfy_revision(local=modal.is_local())
 ACE_REFERENCE_NAME = "ComfyUI-ACE-Music-Reference"
-ACE_REFERENCE_REVISION = "93151e6711c08ed6ea1ec129972071cec883ddb7"
+ACE_REFERENCE_REVISION = "9c218336956d42be134d2f25691a220b372d8006"
 NODE_REVISIONS = {
     "crystian/ComfyUI-Crystools": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
     "Firetheft/ComfyUI_Local_Media_Manager": "5e74ce0cc708798ed25a77097d6059b6c796da87",
