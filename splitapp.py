@@ -204,6 +204,12 @@ media_delivery_secret = os.environ.get("SPLIT_MEDIA_DELIVERY_SECRET", "").strip(
 media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, required_keys=["MEDIA_DELIVERY"])]
                           if media_delivery_secret else [])
 
+image = image.add_local_dir(
+    "extensions/ComfyUI-ACE-Music-Reference",
+    "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference",
+    copy=True,
+    ignore=["**/__pycache__/**", "**/*.pyc"],
+)
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
     "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,

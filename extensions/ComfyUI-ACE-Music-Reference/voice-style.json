@@ -1,0 +1,349 @@
+{
+  "last_node_id": 6,
+  "last_link_id": 8,
+  "nodes": [
+    {
+      "id": 5,
+      "type": "CheckpointLoaderSimple",
+      "pos": [
+        30,
+        30
+      ],
+      "size": [
+        390,
+        105
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            2
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            3,
+            7
+          ],
+          "slot_index": 2
+        }
+      ],
+      "title": "ACE Music v1 Flash",
+      "properties": {
+        "Node name for S&R": "CheckpointLoaderSimple"
+      },
+      "widgets_values": [
+        "ace_music_v1_flash_int8_convrot.safetensors"
+      ]
+    },
+    {
+      "id": 1,
+      "type": "LoadAudio",
+      "pos": [
+        30,
+        220
+      ],
+      "size": [
+        390,
+        180
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            4
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "歌声 · 分離済みのボーカル",
+      "properties": {
+        "Node name for S&R": "LoadAudio"
+      },
+      "widgets_values": [
+        "vocals.wav"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "LoadAudio",
+      "pos": [
+        30,
+        480
+      ],
+      "size": [
+        390,
+        180
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            5
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "曲調 · ミックスまたは伴奏",
+      "properties": {
+        "Node name for S&R": "LoadAudio"
+      },
+      "widgets_values": [
+        "style.wav"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "AceMusicReference",
+      "pos": [
+        500,
+        30
+      ],
+      "size": [
+        485,
+        635
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 2
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 3
+        },
+        {
+          "name": "voice_audio",
+          "type": "AUDIO",
+          "link": 4
+        },
+        {
+          "name": "style_audio",
+          "type": "AUDIO",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "song",
+          "type": "LATENT",
+          "links": [
+            6
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "ACE Music Flash · 歌声と曲調の参照",
+      "properties": {
+        "Node name for S&R": "AceMusicReference"
+      },
+      "widgets_values": [
+        "Japanese indie pop, intimate female lead in Japanese, a clear soaring melody over a full band, soft at first then gradually opening out.",
+        "[Verse]\n水たまりを飛び越えて\n風のほうへ走ろう\n[Chorus]\n遠くで呼んでる\nあの夏の声",
+        22,
+        952361,
+        "fixed",
+        "そっと窓をあけて",
+        1,
+        9,
+        6,
+        24,
+        "turn"
+      ]
+    },
+    {
+      "id": 6,
+      "type": "VAEDecodeAudio",
+      "pos": [
+        1080,
+        30
+      ],
+      "size": [
+        310,
+        92
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 6
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            8
+          ],
+          "slot_index": 0
+        }
+      ],
+      "title": "VAE Decode Audio",
+      "properties": {
+        "Node name for S&R": "VAEDecodeAudio"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 4,
+      "type": "SaveAudioAdvanced",
+      "pos": [
+        1080,
+        222
+      ],
+      "size": [
+        370,
+        238
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "links": [],
+          "slot_index": 0
+        }
+      ],
+      "title": "生成した曲を保存 · FLAC",
+      "properties": {
+        "Node name for S&R": "SaveAudioAdvanced"
+      },
+      "widgets_values": [
+        "audio/ace_music_vocal_style",
+        "flac"
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      5,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      5,
+      1,
+      3,
+      1,
+      "CLIP"
+    ],
+    [
+      3,
+      5,
+      2,
+      3,
+      2,
+      "VAE"
+    ],
+    [
+      4,
+      1,
+      0,
+      3,
+      3,
+      "AUDIO"
+    ],
+    [
+      5,
+      2,
+      0,
+      3,
+      4,
+      "AUDIO"
+    ],
+    [
+      6,
+      3,
+      0,
+      6,
+      0,
+      "LATENT"
+    ],
+    [
+      7,
+      5,
+      2,
+      6,
+      1,
+      "VAE"
+    ],
+    [
+      8,
+      6,
+      0,
+      4,
+      0,
+      "AUDIO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.85,
+      "offset": [
+        55,
+        90
+      ]
+    }
+  },
+  "version": 0.4
+}
