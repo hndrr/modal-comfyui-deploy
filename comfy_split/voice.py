@@ -1,6 +1,7 @@
 """Speech and voice conversion with the dedicated audio workers."""
 
 import asyncio
+from bisect import bisect_left
 from contextlib import nullcontext
 from decimal import Decimal
 import hashlib
@@ -274,7 +275,7 @@ def _opens_quote(text, start, i):
     return text.count(quote, 0, i) % 2 == 0
 
 
-def _sentence_ends(text):
+def _initial_sentence_ends(text):
     start = 0
     for match in re.finditer(r"[。！？!?]+", text):
         if not any(c.isalnum() for c in text[start:match.start()]):
@@ -309,12 +310,99 @@ def _sentence_ends(text):
         start = end
 
 
+def _sentence_ends(text):
+    """Repair a misplaced opening mark only if it removes an unmatched quote."""
+    cuts = [0, *_initial_sentence_ends(text), len(text)]
+    candidates = {text[end - 1] for end in cuts[1:-1]
+                  if text[end - 1] in _STRAIGHT_QUOTES and text[end - 2] in "。！？!?"}
+    if not candidates:
+        return cuts[1:-1]
+
+    def latin(i):
+        return 0 <= i < len(text) and "LATIN" in unicodedata.name(text[i], "")
+
+    def cased_letter(i):
+        # Japanese letters can surround a quotation, as in 彼は'はい'と言った.
+        return 0 <= i < len(text) and unicodedata.category(text[i]) in ("Lu", "Ll", "Lt")
+
+    decades = {m.start() for m in re.finditer(r"['＇]\d{2}[sSＳｓ年]", text)}
+    standalone_n = {m.start() for m in re.finditer(r"(?<=\s)['＇][nNｎＮ](?=\s)", text)}
+
+    # Index the marks once. A unit or abbreviation (?) can also be a quote.
+    # A word-final apostrophe (a) can close a quote but cannot open one.
+    marks = {q: [] for q in candidates}
+    for match in re.finditer(rf"(?<=\s)['＇]\w['＇](?=\s)|([{_STRAIGHT_QUOTES}])\s*", text):
+        i, q = match.start(), match[1]
+        # Skip both marks in rock 'n' roll, and contractions like don't.
+        if q not in marks or (q in "'＇" and latin(i - 1) and latin(i + 1)):
+            continue
+        role = q
+        if i and text[i - 1].isdecimal():
+            # A4 is an identifier. A number in レベル5 or 27" can end a
+            # quote or denote a measurement, regardless of the preceding script.
+            j = i - 1
+            while j and text[j - 1].isdecimal():
+                j -= 1
+            if not latin(j - 1):
+                role = "?"
+        elif q in "'＇" and latin(i - 1) and (latin(match.end()) or text.startswith("の", i + 1)):
+            role = "a"
+        elif i in decades or i in standalone_n or (q in "'＇" and cased_letter(i - 1) and cased_letter(i + 1)):
+            # Keep both readings for possible apostrophes in п'ять or rock 'n roll.
+            role = "?"
+        marks[q].append((i, role))
+
+    for q, entries in marks.items():
+        positions, roles = zip(*entries)
+        roles = "".join(roles)
+
+        def unmatched(start, stop):
+            # Leading possessives have no opener to close. Elsewhere even
+            # one optional mark permits both parities, so keep both readings.
+            span = roles[bisect_left(positions, start):bisect_left(positions, stop)].lstrip("a")
+            # A mark separated from its digits cannot abbreviate a decade.
+            if stop - 1 in decades and text[stop - 1] == q:
+                span = span[:-1] + q
+            if "?" in span or "a" in span:
+                return None
+            return len(span) % 2 == 1
+
+        proposed = cuts.copy()
+        for j, end in enumerate(cuts[1:-1], 1):
+            i = end - 1
+            if text[i] != q or text[i - 1] not in "。！？!?":
+                continue
+            if text[end] == q and end not in decades:
+                continue
+            # Check the whole prefix and suffix to allow multi-sentence quotes.
+            # A cut followed by an unclosed quote is not evidence of a closer.
+            left, right = unmatched(0, i), unmatched(end, len(text))
+            if left:
+                continue
+            if left is False and (i in decades or end in decades or right or unmatched(end, cuts[j + 1])):
+                proposed[j] = i
+            elif right:
+                following = text.find(q, end)
+                at_cut = text[:following].rstrip().endswith(tuple("。！？!?"))
+                if not at_cut or following + 1 == len(text) or _speech_particle(text, following + 1):
+                    proposed[j] = i
+
+        # Moving consecutive openers together can fix two outer sentences
+        # while leaving a middle one paired. Keep the original cuts on ties.
+        def errors(points):
+            return sum(unmatched(a, b) is True for a, b in zip(points, points[1:]))
+
+        if proposed != cuts and errors(proposed) < errors(cuts):
+            cuts = proposed
+    return cuts[1:-1]
+
+
 def gpu_speech_steps(cmd, text, duration, output):
     # audio.cpp applies duration_sec to *each* chunk. Divide the total at sentence
     # boundaries instead, keeping annotations and short utterances in one pass.
     cuts = [0]
     if duration > 20 and "[" not in text and "<" not in text:
-        ends = list(_sentence_ends(text))
+        ends = _sentence_ends(text)
         count = math.ceil(duration / 15)
         for i in range(1, count):
             target = len(text) * i / count
