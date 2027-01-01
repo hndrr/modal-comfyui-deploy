@@ -9,6 +9,8 @@ from urllib.request import Request, urlopen
 
 REVISION_ENV = "SPLIT_COMFYUI_REVISION"
 API = "https://api.github.com/repos"
+ACE_REFERENCE_REPO = "hndrr/ComfyUI-ACE-Music-Reference"
+ACE_REFERENCE_REVISION_ENV = "SPLIT_ACE_REFERENCE_REVISION"
 TELA_REPO = "sfumato-ai/tela"
 TELA_TARBALL = "tela-linux-x86_64.tar.gz"
 # Also check previously verified binaries independently of GitHub's live metadata.
@@ -56,6 +58,24 @@ def comfy_revision(*, local):
         raise ValueError("Missing or invalid split ComfyUI commit SHA")
     if local:
         print(f"Split ComfyUI revision: {sha}", flush=True)
+    return sha
+
+
+def ace_reference_revision(*, local):
+    """Resolve main once per deployment and reuse the image SHA at container startup."""
+    if local:
+        ref = quote("refs/heads/main", safe="")
+        try:
+            commit = github_json(f"commits/{ref}", repo=ACE_REFERENCE_REPO)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"Cannot resolve {ACE_REFERENCE_REPO} main on GitHub: {exc}") from exc
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+    else:
+        sha = os.environ.get(ACE_REFERENCE_REVISION_ENV)
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"Missing or invalid commit SHA for {ACE_REFERENCE_REPO} main")
+    if local:
+        print(f"Split {ACE_REFERENCE_REPO} main revision: {sha}", flush=True)
     return sha
 
 

@@ -27,6 +27,7 @@ ADAPTER_SECRET, ADAPTER_TOKEN = ADAPTER["secrets"][0]
 
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
+        self.github_json = self.enterContext(patch("comfy_split.release.github_json", return_value={"sha": "d" * 40}))
         self.tela_release = self.enterContext(patch(
             "comfy_split.release.tela_release", return_value=("https://example.org/tela.tar.gz", "c" * 64, "v0.5.18")))
 
@@ -97,6 +98,7 @@ with (
     patch('dotenv.load_dotenv', side_effect=lambda path, **kwargs:
           load_dotenv(stream=StringIO(f'{REVISION_ENV}={"a" * 40}'), **kwargs)),
     patch('comfy_split.release.github_json', side_effect=AssertionError('Unexpected GitHub lookup')),
+    patch('comfy_split.release.ace_reference_revision', return_value='d' * 40),
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
 ):
     runpy.run_path('scripts/verify_split_gpus.py')
@@ -129,6 +131,7 @@ def record(image, source, *args, **kwargs):
     return original(image, source, *args, **kwargs)
 with (
     patch('comfy_split.release.comfy_revision', return_value='a' * 40),
+    patch('comfy_split.release.ace_reference_revision', return_value='d' * 40),
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
@@ -146,43 +149,66 @@ print(json.dumps({'standalone': True}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"standalone": true', result.stdout)
 
-    def test_ace_reference_is_pinned_and_not_updatable_by_manager(self):
+    def test_ace_reference_follows_main_once_per_deployment_and_ignores_manager_updates(self):
         import modal
 
-        with (patch.dict(os.environ, PLAIN),
-              patch("comfy_split.release.comfy_revision", return_value="a" * 40),
-              patch.object(modal.Image, "run_commands", autospec=True, side_effect=modal.Image.run_commands) as build):
-            app = runpy.run_path(str(ROOT / "splitapp.py"))
         url = "https://github.com/hndrr/ComfyUI-ACE-Music-Reference.git"
         path = "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference"
-        revision = app["ACE_REFERENCE_REVISION"]
-        command, = (cmd for call in build.call_args_list for cmd in call.args[1:] if url in cmd)
-        self.assertRegex(revision, r"^[0-9a-f]{40}$")
-        self.assertIn(f"git -C {path} checkout --detach {revision}", command)
-
-        # Run the image command against a local repository whose main has moved past the pin.
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         source = root / "source"
         subprocess.run(["git", "init", "-q", "-b", "main", source], check=True)
-        for version in ("pinned", "newer"):
+        run_commands = modal.Image.run_commands
+        layers = {}
+
+        def capture(image, *commands, **kwargs):
+            result = run_commands(image, *commands, **kwargs)
+            for command in commands:
+                if url in command:
+                    layers[result] = command
+            return result
+
+        def includes_layer(image, layer):
+            return image is layer or any(includes_layer(parent, layer) for parent in image._deps_()
+                                         if isinstance(parent, modal.Image))
+
+        builds = {}
+        for version in ("first", "next"):
             (source / "__init__.py").write_text(version)
             subprocess.run(["git", "add", "__init__.py"], cwd=source, check=True)
             subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                             "commit", "-qm", version], cwd=source, check=True)
-        pin = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=source, text=True).strip()
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+            self.github_json.reset_mock()
+            self.github_json.return_value = {"sha": sha}
+            layers.clear()
+            with (patch.dict(os.environ, PLAIN),
+                  patch("comfy_split.release.comfy_revision", return_value="a" * 40),
+                  patch.object(modal.Image, "run_commands", capture)):
+                app = runpy.run_path(str(ROOT / "splitapp.py"))
+            self.github_json.assert_called_once_with(
+                "commits/refs%2Fheads%2Fmain", repo="hndrr/ComfyUI-ACE-Music-Reference")
+            (layer, command), = layers.items()
+            for image in (app["cpu_image"], app["worker_options"]["image"]):
+                self.assertTrue(includes_layer(image, layer))
+            self.assertIn(f"git -C {path} checkout --detach {sha}", command)
+            builds[version] = command
 
-        def install(remote, commit, target):
-            local = command.replace(url, remote).replace(path, target).replace(revision, commit)
+        # Both builds run after main advances. The SHA changes the cached command
+        # and keeps the first build on the revision resolved for that deployment.
+        def install(command, remote, target):
+            local = command.replace(url, remote).replace(path, target)
             return subprocess.run(["sh", "-c", local], cwd=root, capture_output=True, text=True,
                                   env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
 
-        result = install("source", pin, "node")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((root / "node/__init__.py").read_text(), "pinned")
-        # Manager reads .git/config and can switch a detached checkout back to main.
-        self.assertFalse((root / "node/.git").exists())
-        self.assertNotEqual(install("missing", pin, "bad-clone").returncode, 0)
-        self.assertNotEqual(install("source", "0" * 40, "bad-pin").returncode, 0)
+        self.assertNotEqual(builds["first"], builds["next"])
+        for version, command in builds.items():
+            result = install(command, "source", version)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / version / "__init__.py").read_text(), version)
+            self.assertFalse((root / version / ".git").exists())
+        self.assertNotEqual(install(builds["next"], "missing", "bad-clone").returncode, 0)
+        missing = builds["next"].replace(sha, "0" * 40)
+        self.assertNotEqual(install(missing, "source", "bad-checkout").returncode, 0)
 
     def test_named_provider_secrets_do_not_capture_local_keys(self):
         """Include only enabled providers' named secrets, never local credential values."""
@@ -252,7 +278,7 @@ print(json.dumps({'standalone': True}))
         commits = ("a" * 40, "b" * 40)
         def deploy_release(sha):
             return patch("comfy_split.release.github_json", side_effect=[
-                {"tag_name": "v1", "draft": False, "prerelease": False}, {"sha": sha}])
+                {"tag_name": "v1", "draft": False, "prerelease": False}, {"sha": sha}, {"sha": "d" * 40}])
 
         with patch.dict(os.environ, settings), patch.object(modal.Image, "env", capture), deploy_release(commits[0]):
             local = runpy.run_path(path)
@@ -276,6 +302,7 @@ print(json.dumps({'standalone': True}))
             remote = runpy.run_path(path)
         self.tela_release.assert_not_called()
         self.assertEqual(remote["COMFY_REVISION"], local["COMFY_REVISION"])
+        self.assertEqual(remote["ACE_REFERENCE_REVISION"], local["ACE_REFERENCE_REVISION"])
         self.assertEqual(remote["DEPLOYMENT_ID"], local["DEPLOYMENT_ID"])
         with patch.dict(os.environ, settings), deploy_release(commits[1]):
             redeployed = runpy.run_path(path)

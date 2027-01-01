@@ -77,12 +77,12 @@ Split は任意パッケージの設定にかかわらず、CPU 実行制御の 
 
 ### ACE Music で歌声と曲調を参照する
 
-Split はイメージのビルド時に [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/9c218336956d42be134d2f25691a220b372d8006/README.ja.md) を取得します。\
-取得するコミットは `splitapp.py` の `ACE_REFERENCE_REVISION` で指定します。\
-既存の環境にも再デプロイで反映されます。Manager での追加は不要で、Manager の「すべて更新」でもこのノードの版は変わりません。
+Split はデプロイのたびに [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md) の `main` の最新コミットを一度だけ取得し、CPU と GPU で同じ版を使います。採用したコミットの SHA はデプロイ時のログに表示されます。GitHub から版を取得できない場合はデプロイが停止します。
+
+[Split を再デプロイ](comfyui-split.md#1-デプロイ)すると、既存の環境でも参照ノードが最新版になります。Manager での追加は不要です。CPU 側だけが更新されるのを防ぐため、Manager の「すべて更新」でもこのノードの版は変わりません。
 
 モデル用 Volume の直下が ComfyUI の `models/` に相当します。\
-[モデルの配置](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/9c218336956d42be134d2f25691a220b372d8006/README.ja.md#モデルの配置)に従い、チェックポイントを `/checkpoints/` に置いてください。
+[モデルの配置](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#モデルの配置)に従い、チェックポイントを `/checkpoints/` に置いてください。
 
 参照用の重みの配置先 `ace_music_v1_flash/` は、`scripts/prepare_models.py` や MCP からは指定できません。\
 リポジトリのルートから手元の3ファイルを転送します。モデル用 Volume の名前が既定の `comfy-model` と異なる場合だけ、`MODEL_VOLUME` を変更してください。
@@ -101,11 +101,7 @@ ComfyUI のテンプレートから **ComfyUI-ACE-Music-Reference** の **voice-
 本体の更新後に互換性の問題が生じた場合は、[Split のデプロイ手順](comfyui-split.md#1-デプロイ)に従って ComfyUI v0.50.0 に固定できます。\
 `SPLIT_COMFYUI_REVISION` に `908b255d84823bcd8449ce149bdd1ef3706a6490` を指定してください。
 
-#### 参照ノードの固定版を更新する
-
-1. [独立リポジトリ](https://github.com/hndrr/ComfyUI-ACE-Music-Reference)で更新先のコミットをチェックアウトし、NumPy が入った環境でリポジトリのルートから `python -m unittest discover -s tests` を実行します。7件すべての成功を確認してください。Split の CI ではこれらのテストは実行されません。
-2. 独立リポジトリで `git rev-parse HEAD` を実行し、表示された40桁の SHA を Split の `splitapp.py` にある `ACE_REFERENCE_REVISION` に設定します。この節の手順リンクと[ルート README のカスタムノード欄](../../README.md#導入するカスタムノード)の出典リンクも同じ SHA に更新します。
-3. [Split を再デプロイ](comfyui-split.md#1-デプロイ)して固定版を更新します。
+参照ノードの単体テスト（現在7件）は Split の CI には含まれません。手元で確認するには、[独立リポジトリの `main`](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/tree/main) を取得し、NumPy が入った環境でリポジトリのルートから `python -m unittest discover -s tests` を実行します。
 
 ## ローカル検証
 

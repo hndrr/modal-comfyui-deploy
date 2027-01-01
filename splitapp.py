@@ -16,7 +16,10 @@ from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
 from comfy_split.extension_sources import enabled_sources
-from comfy_split.release import REVISION_ENV, TELA_TARBALL, comfy_revision, tela_release
+from comfy_split.release import (
+    ACE_REFERENCE_REPO, ACE_REFERENCE_REVISION_ENV, REVISION_ENV, TELA_TARBALL,
+    ace_reference_revision, comfy_revision, tela_release,
+)
 from comfy_split.storage import MOUNTS, VOLUME_NAMES
 from comfy_split.state import GENERATION_LIMIT
 from comfyapp import (
@@ -45,8 +48,8 @@ if settings.node_packs or enabled_sources(settings):
     if settings.node_packs:
         github_secrets = [github_build_secret]
 COMFY_REVISION = comfy_revision(local=modal.is_local())
-ACE_REFERENCE_NAME = "ComfyUI-ACE-Music-Reference"
-ACE_REFERENCE_REVISION = "9c218336956d42be134d2f25691a220b372d8006"
+ACE_REFERENCE_NAME = ACE_REFERENCE_REPO.split("/")[-1]
+ACE_REFERENCE_REVISION = ace_reference_revision(local=modal.is_local())
 NODE_REVISIONS = {
     "crystian/ComfyUI-Crystools": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
     "Firetheft/ComfyUI_Local_Media_Manager": "5e74ce0cc708798ed25a77097d6059b6c796da87",
@@ -208,13 +211,14 @@ media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, require
 
 # Existing environments keep their custom_nodes on the Volume. Use the shared
 # extension path so both CPU and GPU pick up the same revision on redeploy.
-# Remove Git metadata because Manager can switch a detached checkout to the default branch.
+# The SHA in the command invalidates the cached layer when main advances.
+# Remove Git metadata so Manager cannot update only the CPU container.
 ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
 image = image.run_commands(
-    f"git clone --no-checkout https://github.com/hndrr/{ACE_REFERENCE_NAME}.git {ace_reference_path} && "
+    f"git clone --no-checkout https://github.com/{ACE_REFERENCE_REPO}.git {ace_reference_path} && "
     f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION} && "
     f"rm -rf {ace_reference_path}/.git",
-)
+).env({ACE_REFERENCE_REVISION_ENV: ACE_REFERENCE_REVISION})
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
     "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
