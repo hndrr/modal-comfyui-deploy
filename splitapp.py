@@ -50,6 +50,7 @@ if settings.node_packs or enabled_sources(settings):
 COMFY_REVISION = comfy_revision(local=modal.is_local())
 ACE_REFERENCE_NAME = ACE_REFERENCE_REPO.split("/")[-1]
 ACE_REFERENCE_REVISION = ace_reference_revision(local=modal.is_local())
+ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
 NODE_REVISIONS = {
     "crystian/ComfyUI-Crystools": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
     "Firetheft/ComfyUI_Local_Media_Manager": "5e74ce0cc708798ed25a77097d6059b6c796da87",
@@ -113,12 +114,23 @@ image = (
         "-C /opt/comfy-template/custom_nodes/ComfyUI-Image-Browsing web/",
         "rm /tmp/image-browsing-dist.tar.gz",
     )
+    # Use the shared extension path even for existing volumes. The SHA invalidates
+    # this layer when main advances. Remove .git to prevent CPU-only Manager updates.
+    # Install under the same constraints and environment checks as the other nodes.
+    .run_commands(
+        f"git clone --no-checkout https://github.com/{ACE_REFERENCE_REPO}.git {ace_reference_path} && "
+        f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION} && "
+        f"rm -rf {ace_reference_path}/.git && "
+        f"if test -f {ace_reference_path}/requirements.txt; then "
+        f"python -m pip install -r {ace_reference_path}/requirements.txt; fi",
+    )
     .run_commands(
         "python -m pip freeze > /opt/split-base-requirements.txt",
     )
     .env(
         {
             **secret_names,
+            ACE_REFERENCE_REVISION_ENV: ACE_REFERENCE_REVISION,
             "SPLIT_APP": APP_NAME,
             "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
             **settings.environment(),
@@ -209,16 +221,6 @@ media_delivery_secret = os.environ.get("SPLIT_MEDIA_DELIVERY_SECRET", "").strip(
 media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, required_keys=["MEDIA_DELIVERY"])]
                           if media_delivery_secret else [])
 
-# Existing environments keep their custom_nodes on the Volume. Use the shared
-# extension path so both CPU and GPU pick up the same revision on redeploy.
-# The SHA in the command invalidates the cached layer when main advances.
-# Remove Git metadata so Manager cannot update only the CPU container.
-ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
-image = image.run_commands(
-    f"git clone --no-checkout https://github.com/{ACE_REFERENCE_REPO}.git {ace_reference_path} && "
-    f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION} && "
-    f"rm -rf {ace_reference_path}/.git",
-).env({ACE_REFERENCE_REVISION_ENV: ACE_REFERENCE_REVISION})
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
     "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,

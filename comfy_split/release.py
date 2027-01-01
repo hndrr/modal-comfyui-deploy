@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from http.client import HTTPException
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -67,7 +68,7 @@ def ace_reference_revision(*, local):
         ref = quote("refs/heads/main", safe="")
         try:
             commit = github_json(f"commits/{ref}", repo=ACE_REFERENCE_REPO)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             raise RuntimeError(f"Cannot resolve {ACE_REFERENCE_REPO} main on GitHub: {exc}") from exc
         sha = commit.get("sha") if isinstance(commit, dict) else None
     else:

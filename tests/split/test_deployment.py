@@ -159,12 +159,15 @@ print(json.dumps({'standalone': True}))
         subprocess.run(["git", "init", "-q", "-b", "main", source], check=True)
         run_commands = modal.Image.run_commands
         layers = {}
+        checks = []
 
         def capture(image, *commands, **kwargs):
             result = run_commands(image, *commands, **kwargs)
             for command in commands:
                 if url in command:
                     layers[result] = command
+                if command.startswith("python -m comfy_split.check_environment --requirements"):
+                    checks.append(result)
             return result
 
         def includes_layer(image, layer):
@@ -174,13 +177,16 @@ print(json.dumps({'standalone': True}))
         builds = {}
         for version in ("first", "next"):
             (source / "__init__.py").write_text(version)
-            subprocess.run(["git", "add", "__init__.py"], cwd=source, check=True)
+            if version == "next":
+                (source / "requirements.txt").write_text("example-dependency==1.0\n")
+            subprocess.run(["git", "add", "."], cwd=source, check=True)
             subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                             "commit", "-qm", version], cwd=source, check=True)
             sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
             self.github_json.reset_mock()
             self.github_json.return_value = {"sha": sha}
             layers.clear()
+            checks.clear()
             with (patch.dict(os.environ, PLAIN),
                   patch("comfy_split.release.comfy_revision", return_value="a" * 40),
                   patch.object(modal.Image, "run_commands", capture)):
@@ -190,15 +196,22 @@ print(json.dumps({'standalone': True}))
             (layer, command), = layers.items()
             for image in (app["cpu_image"], app["worker_options"]["image"]):
                 self.assertTrue(includes_layer(image, layer))
+            self.assertTrue(any(includes_layer(check, layer) for check in checks))
             self.assertIn(f"git -C {path} checkout --detach {sha}", command)
             builds[version] = command
 
         # Both builds run after main advances. The SHA changes the cached command
         # and keeps the first build on the revision resolved for that deployment.
-        def install(command, remote, target):
+        # Record pip arguments without installing anything or reaching a package index.
+        python = root / "python"
+        python.write_text('#!/bin/sh\necho "$@"\nexit "$PIP_STATUS"\n')
+        python.chmod(0o755)
+
+        def install(command, remote, target, pip_status=0):
             local = command.replace(url, remote).replace(path, target)
             return subprocess.run(["sh", "-c", local], cwd=root, capture_output=True, text=True,
-                                  env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
+                                  env={**os.environ, "GIT_ALLOW_PROTOCOL": "file",
+                                       "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "PIP_STATUS": str(pip_status)})
 
         self.assertNotEqual(builds["first"], builds["next"])
         for version, command in builds.items():
@@ -206,6 +219,9 @@ print(json.dumps({'standalone': True}))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / version / "__init__.py").read_text(), version)
             self.assertFalse((root / version / ".git").exists())
+            expected = "-m pip install -r next/requirements.txt" if version == "next" else ""
+            self.assertEqual(result.stdout.strip(), expected)
+        self.assertNotEqual(install(builds["next"], "source", "bad-pip", pip_status=1).returncode, 0)
         self.assertNotEqual(install(builds["next"], "missing", "bad-clone").returncode, 0)
         missing = builds["next"].replace(sha, "0" * 40)
         self.assertNotEqual(install(missing, "source", "bad-checkout").returncode, 0)

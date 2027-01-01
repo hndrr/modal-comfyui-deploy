@@ -97,9 +97,10 @@ scripts/modal.sh volume put "$MODEL_VOLUME" ./flash-audiotok-lm-projector.safete
 ComfyUI のテンプレートから **ComfyUI-ACE-Music-Reference** の **voice-style** を開きます。\
 既存のワークフローで参照区間を表示するには、`reference_ranges` を **Preview as Text** につなぎます。
 
-このノードは ComfyUI の内部 API を使います。\
-本体の更新後に互換性の問題が生じた場合は、[Split のデプロイ手順](comfyui-split.md#1-デプロイ)に従って ComfyUI v0.50.0 に固定できます。\
-`SPLIT_COMFYUI_REVISION` に `908b255d84823bcd8449ce149bdd1ef3706a6490` を指定してください。
+このノードは ComfyUI の内部 API を使います。ComfyUI 本体の版を固定しても、参照ノードは再デプロイ時の `main` の最新版になります。固定する前に、独立リポジトリの [対応環境とライセンス](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#対応環境とライセンス)で、動作確認済みの ComfyUI の版を確認してください。
+
+- 本体の更新で互換性の問題が生じ、参照ノードが ComfyUI v0.50.0 に対応している場合は、[Split のデプロイ手順](comfyui-split.md#1-デプロイ)に従って `SPLIT_COMFYUI_REVISION` に `908b255d84823bcd8449ce149bdd1ef3706a6490` を指定し、本体を v0.50.0 に固定できます。
+- 参照ノードの変更が原因の場合は、独立リポジトリの `main` に修正が入ってから Split を再デプロイしてください。
 
 参照ノードの単体テスト（現在7件）は Split の CI には含まれません。手元で確認するには、[独立リポジトリの `main`](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/tree/main) を取得し、NumPy が入った環境でリポジトリのルートから `python -m unittest discover -s tests` を実行します。
 
