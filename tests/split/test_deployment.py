@@ -4,6 +4,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,6 +27,7 @@ ADAPTER_SECRET, ADAPTER_TOKEN = ADAPTER["secrets"][0]
 
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
+        self.github_json = self.enterContext(patch("comfy_split.release.github_json", return_value={"sha": "d" * 40}))
         self.tela_release = self.enterContext(patch(
             "comfy_split.release.tela_release", return_value=("https://example.org/tela.tar.gz", "c" * 64, "v0.5.18")))
 
@@ -96,6 +98,7 @@ with (
     patch('dotenv.load_dotenv', side_effect=lambda path, **kwargs:
           load_dotenv(stream=StringIO(f'{REVISION_ENV}={"a" * 40}'), **kwargs)),
     patch('comfy_split.release.github_json', side_effect=AssertionError('Unexpected GitHub lookup')),
+    patch('comfy_split.release.ace_reference_revision', return_value='d' * 40),
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
 ):
     runpy.run_path('scripts/verify_split_gpus.py')
@@ -128,6 +131,7 @@ def record(image, source, *args, **kwargs):
     return original(image, source, *args, **kwargs)
 with (
     patch('comfy_split.release.comfy_revision', return_value='a' * 40),
+    patch('comfy_split.release.ace_reference_revision', return_value='d' * 40),
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
@@ -136,8 +140,7 @@ with (
     app = runpy.run_path('splitapp.py')
 assert app['settings'].extensions == ()
 assert app['provider_secrets'] == app['github_secrets'] == []
-assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge',
-                        'extensions/ComfyUI-ACE-Music-Reference'}
+assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge'}
 # Runtime tests run once, under the same import guard in test_standalone.py.
 print(json.dumps({'standalone': True}))
 '''
@@ -145,6 +148,83 @@ print(json.dumps({'standalone': True}))
             env={**os.environ, **PLAIN, "SPLIT_MEDIA_DELIVERY_SECRET": ""}, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"standalone": true', result.stdout)
+
+    def test_ace_reference_follows_main_once_per_deployment_and_ignores_manager_updates(self):
+        import modal
+
+        url = "https://github.com/hndrr/ComfyUI-ACE-Music-Reference.git"
+        path = "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference"
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "source"
+        subprocess.run(["git", "init", "-q", "-b", "main", source], check=True)
+        run_commands = modal.Image.run_commands
+        layers = {}
+        checks = []
+
+        def capture(image, *commands, **kwargs):
+            result = run_commands(image, *commands, **kwargs)
+            for command in commands:
+                if url in command:
+                    layers[result] = command
+                if command.startswith("python -m comfy_split.check_environment --requirements"):
+                    checks.append(result)
+            return result
+
+        def includes_layer(image, layer):
+            return image is layer or any(includes_layer(parent, layer) for parent in image._deps_()
+                                         if isinstance(parent, modal.Image))
+
+        builds = {}
+        for version in ("first", "next"):
+            (source / "__init__.py").write_text(version)
+            if version == "next":
+                (source / "requirements.txt").write_text("example-dependency==1.0\n")
+            subprocess.run(["git", "add", "."], cwd=source, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", version], cwd=source, check=True)
+            sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+            self.github_json.reset_mock()
+            self.github_json.return_value = {"sha": sha}
+            layers.clear()
+            checks.clear()
+            with (patch.dict(os.environ, PLAIN),
+                  patch("comfy_split.release.comfy_revision", return_value="a" * 40),
+                  patch.object(modal.Image, "run_commands", capture)):
+                app = runpy.run_path(str(ROOT / "splitapp.py"))
+            self.github_json.assert_called_once_with(
+                "commits/refs%2Fheads%2Fmain", repo="hndrr/ComfyUI-ACE-Music-Reference")
+            (layer, command), = layers.items()
+            for image in (app["cpu_image"], app["worker_options"]["image"]):
+                self.assertTrue(includes_layer(image, layer))
+            self.assertTrue(any(includes_layer(check, layer) for check in checks))
+            self.assertIn(f"git -C {path} checkout --detach {sha}", command)
+            builds[version] = command
+
+        # Both builds run after main advances. The SHA changes the cached command
+        # and keeps the first build on the revision resolved for that deployment.
+        # Record pip arguments without installing anything or reaching a package index.
+        python = root / "python"
+        python.write_text('#!/bin/sh\necho "$@"\nexit "$PIP_STATUS"\n')
+        python.chmod(0o755)
+
+        def install(command, remote, target, pip_status=0):
+            local = command.replace(url, remote).replace(path, target)
+            return subprocess.run(["sh", "-c", local], cwd=root, capture_output=True, text=True,
+                                  env={**os.environ, "GIT_ALLOW_PROTOCOL": "file",
+                                       "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "PIP_STATUS": str(pip_status)})
+
+        self.assertNotEqual(builds["first"], builds["next"])
+        for version, command in builds.items():
+            result = install(command, "source", version)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / version / "__init__.py").read_text(), version)
+            self.assertFalse((root / version / ".git").exists())
+            expected = "-m pip install -r next/requirements.txt" if version == "next" else ""
+            self.assertEqual(result.stdout.strip(), expected)
+        self.assertNotEqual(install(builds["next"], "source", "bad-pip", pip_status=1).returncode, 0)
+        self.assertNotEqual(install(builds["next"], "missing", "bad-clone").returncode, 0)
+        missing = builds["next"].replace(sha, "0" * 40)
+        self.assertNotEqual(install(missing, "source", "bad-checkout").returncode, 0)
 
     def test_named_provider_secrets_do_not_capture_local_keys(self):
         """Include only enabled providers' named secrets, never local credential values."""
@@ -214,7 +294,7 @@ print(json.dumps({'standalone': True}))
         commits = ("a" * 40, "b" * 40)
         def deploy_release(sha):
             return patch("comfy_split.release.github_json", side_effect=[
-                {"tag_name": "v1", "draft": False, "prerelease": False}, {"sha": sha}])
+                {"tag_name": "v1", "draft": False, "prerelease": False}, {"sha": sha}, {"sha": "d" * 40}])
 
         with patch.dict(os.environ, settings), patch.object(modal.Image, "env", capture), deploy_release(commits[0]):
             local = runpy.run_path(path)
@@ -238,6 +318,7 @@ print(json.dumps({'standalone': True}))
             remote = runpy.run_path(path)
         self.tela_release.assert_not_called()
         self.assertEqual(remote["COMFY_REVISION"], local["COMFY_REVISION"])
+        self.assertEqual(remote["ACE_REFERENCE_REVISION"], local["ACE_REFERENCE_REVISION"])
         self.assertEqual(remote["DEPLOYMENT_ID"], local["DEPLOYMENT_ID"])
         with patch.dict(os.environ, settings), deploy_release(commits[1]):
             redeployed = runpy.run_path(path)

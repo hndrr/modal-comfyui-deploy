@@ -86,6 +86,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 - [CPU/GPU 分離構成ガイド](docs/guides/comfyui-split.md)
   - [Split 構成の GPU 選択と実測データ](docs/guides/split-gpu.md)
   - [Split app の任意拡張ノード](docs/guides/split-integrations.md)
+  - [ACE Music で歌声と曲調を参照する](docs/guides/split-integrations.md#ace-music-で歌声と曲調を参照する)
   - [MAGI-2-preview の導入と音声付き動画の生成](docs/guides/magi2.md)
   - [Split 構成の内部仕様・API・検証手順](docs/guides/split-internals.md)
   - [MCP の制作画面と Studio REST API](docs/guides/split-studio.md)
@@ -141,7 +142,6 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 │   └── node_packs.py / extensions.py # ノードパック自動更新と拡張機能の配布
 │
 ├── extensions/                     # 同梱の ComfyUI 拡張機能
-│   ├── ComfyUI-ACE-Music-Reference/ # 歌声・曲調を参照する ACE Music Flash ノード（Split）
 │   ├── ComfyUI-Modal-Bridge/       # CPU 生成ガードとジョブ整形（split 構成に必須）
 │   └── ComfyUI-Modal-Control/      # GPU 稼働状態表示とモード切替用 UI パネル
 │
@@ -195,7 +195,6 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | 依存先 | 確認した版 | ライセンス・出典 |
 | --- | --- | --- |
 | [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | v0.43.0（ライセンス確認時の参照版） | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI/blob/426f5eea52a7ece1dd599fff4cb6cd1f352ddd24/LICENSE) |
-| [ACE Music](https://github.com/ACE-Music/ACE-Music-V1-Flash/tree/v0.4.4)（[Split 同梱の参照ノード](extensions/ComfyUI-ACE-Music-Reference/README.md)で使用） | v0.4.4 | [Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.4.4/LICENSE) |
 | [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend) | 1.57.4 | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.57.4/LICENSE) |
 | [ComfyUI-Manager](https://github.com/Comfy-Org/ComfyUI-Manager) | 4.2.2 | [GPL-3.0-only](https://pypi.org/project/comfyui-manager/4.2.2/) |
 | [comfy-cli](https://github.com/Comfy-Org/comfy-cli) | 1.7.3 | [GPL-3.0-only](https://pypi.org/project/comfy-cli/1.7.3/) |
@@ -261,7 +260,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 
 #### 導入するカスタムノード
 
-ライセンスの参照先は Split app で固定している版です。通常構成では、導入時に取得した版の条件も確認してください。
+ComfyUI-ACE-Music-Reference は、[Split app を再デプロイ](docs/guides/split-integrations.md#ace-music-で歌声と曲調を参照する)すると `main` の最新版になります。ほかのノードのライセンスは Split app で固定している版を参照しています。通常構成では、導入時に取得した版の条件も確認してください。
 
 | ノードパック | 導入構成 | ライセンス・出典 |
 | --- | --- | --- |
@@ -270,6 +269,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [ComfyUI-Image-Browsing](https://github.com/hayden-cn/ComfyUI-Image-Browsing) | 通常構成・Split app | [GNU GPL v3](https://github.com/hayden-cn/ComfyUI-Image-Browsing/blob/3d0b5f8233d9d6b322ed3ff9a6cb15efbcf7bed7/LICENSE) |
 | [rgthree-comfy](https://github.com/rgthree/rgthree-comfy) | 通常構成・Split app | [MIT](https://github.com/rgthree/rgthree-comfy/blob/2c5342a8cb0eaecaabf61435a5f37dd594c510ba/LICENSE) |
 | [ComfyUI-MiniMax-H3-MotionCache-FastVAE](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE) | Split app | [MIT（ノードのコード）](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE/blob/b719329e0ecf35f0ae08d241c363ed1e56adbb95/LICENSE) |
+| [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/tree/main) | Split app | [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash)（[Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)）・`tokenizer.py` の共有層処理は ComfyUI（[GPL-3.0](https://github.com/Comfy-Org/ComfyUI/blob/v0.50.0/LICENSE)）をもとに変更。[移植箇所とライセンスの詳細](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#対応環境とライセンス) |
 
 </details>
 

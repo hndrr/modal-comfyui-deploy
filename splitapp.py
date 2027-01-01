@@ -16,7 +16,10 @@ from comfy_split.artifact_scan import scanner_image
 from comfy_split.config import Settings, DEPLOYMENT_ENV
 from comfy_split.model_import import import_model as import_model_file
 from comfy_split.extension_sources import enabled_sources
-from comfy_split.release import REVISION_ENV, TELA_TARBALL, comfy_revision, tela_release
+from comfy_split.release import (
+    ACE_REFERENCE_REPO, ACE_REFERENCE_REVISION_ENV, REVISION_ENV, TELA_TARBALL,
+    ace_reference_revision, comfy_revision, tela_release,
+)
 from comfy_split.storage import MOUNTS, VOLUME_NAMES
 from comfy_split.state import GENERATION_LIMIT
 from comfyapp import (
@@ -45,6 +48,9 @@ if settings.node_packs or enabled_sources(settings):
     if settings.node_packs:
         github_secrets = [github_build_secret]
 COMFY_REVISION = comfy_revision(local=modal.is_local())
+ACE_REFERENCE_NAME = ACE_REFERENCE_REPO.split("/")[-1]
+ACE_REFERENCE_REVISION = ace_reference_revision(local=modal.is_local())
+ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
 NODE_REVISIONS = {
     "crystian/ComfyUI-Crystools": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
     "Firetheft/ComfyUI_Local_Media_Manager": "5e74ce0cc708798ed25a77097d6059b6c796da87",
@@ -108,12 +114,23 @@ image = (
         "-C /opt/comfy-template/custom_nodes/ComfyUI-Image-Browsing web/",
         "rm /tmp/image-browsing-dist.tar.gz",
     )
+    # Use the shared extension path even for existing volumes. The SHA invalidates
+    # this layer when main advances. Remove .git to prevent CPU-only Manager updates.
+    # Install under the same constraints and environment checks as the other nodes.
+    .run_commands(
+        f"git clone --no-checkout https://github.com/{ACE_REFERENCE_REPO}.git {ace_reference_path} && "
+        f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION} && "
+        f"rm -rf {ace_reference_path}/.git && "
+        f"if test -f {ace_reference_path}/requirements.txt; then "
+        f"python -m pip install -r {ace_reference_path}/requirements.txt; fi",
+    )
     .run_commands(
         "python -m pip freeze > /opt/split-base-requirements.txt",
     )
     .env(
         {
             **secret_names,
+            ACE_REFERENCE_REVISION_ENV: ACE_REFERENCE_REVISION,
             "SPLIT_APP": APP_NAME,
             "SPLIT_VOLUMES": json.dumps(VOLUME_NAMES),
             **settings.environment(),
@@ -204,12 +221,6 @@ media_delivery_secret = os.environ.get("SPLIT_MEDIA_DELIVERY_SECRET", "").strip(
 media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, required_keys=["MEDIA_DELIVERY"])]
                           if media_delivery_secret else [])
 
-image = image.add_local_dir(
-    "extensions/ComfyUI-ACE-Music-Reference",
-    "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference",
-    copy=True,
-    ignore=["**/__pycache__/**", "**/*.pyc"],
-)
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
     "SPLIT_SESSION_GPU": session_gpu, DEPLOYMENT_ENV: DEPLOYMENT_ID,
@@ -217,7 +228,7 @@ cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret,
     "SPLIT_COMFY_BILLING_ENABLED": "1" if billing_secret else "0",
     "SPLIT_MODAL_MONTHLY_CREDIT_USD": os.environ.get("SPLIT_MODAL_MONTHLY_CREDIT_USD", "").strip(),
-    "SPLIT_IMAGE_NODE_NAMES": ",".join(repo.split("/")[-1] for repo in NODE_REVISIONS)})
+    "SPLIT_IMAGE_NODE_NAMES": ",".join([ACE_REFERENCE_NAME, *(repo.split("/")[-1] for repo in NODE_REVISIONS)])})
 image = image.env({DEPLOYMENT_ENV: DEPLOYMENT_ID, "SPLIT_SESSION_GPU": session_gpu, **billing_config,
                    "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret})
 if not modal.is_local() and cpu_snapshot_enabled:

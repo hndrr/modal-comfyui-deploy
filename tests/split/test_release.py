@@ -1,5 +1,6 @@
 import unittest
 import runpy
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
 from unittest.mock import call, patch
@@ -120,6 +121,22 @@ class ReleaseTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             release.comfy_revision(local=local)
                     api.assert_not_called()
+
+    def test_ace_reference_lookup_failure_never_falls_back_to_a_previous_revision(self):
+        with patch.dict(release.os.environ, {release.ACE_REFERENCE_REVISION_ENV: "a" * 40}):
+            for response in (OSError("offline"), IncompleteRead(b"partial", 50),
+                             HTTPError(release.API, 404, "Not Found", {}, None),
+                             ValueError("invalid JSON"), {}, None, {"sha": None}, {"sha": "main"}):
+                with (self.subTest(response=response), patch.object(release, "github_json", side_effect=[response]),
+                      self.assertRaisesRegex((RuntimeError, ValueError), "ComfyUI-ACE-Music-Reference.*main")):
+                    release.ace_reference_revision(local=True)
+
+    def test_ace_reference_container_needs_a_valid_image_revision_offline(self):
+        for env in ({}, {release.ACE_REFERENCE_REVISION_ENV: "main"}):
+            with (self.subTest(env=env), patch.dict(release.os.environ, env, clear=True),
+                  patch.object(release, "github_json") as api, self.assertRaises(ValueError)):
+                release.ace_reference_revision(local=False)
+            api.assert_not_called()
 
     def test_github_uses_available_token_without_requiring_one(self):
         """Authenticate only when a supported token is present."""
