@@ -269,7 +269,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | [ComfyUI-Image-Browsing](https://github.com/hayden-cn/ComfyUI-Image-Browsing) | 通常構成・Split app | [GNU GPL v3](https://github.com/hayden-cn/ComfyUI-Image-Browsing/blob/3d0b5f8233d9d6b322ed3ff9a6cb15efbcf7bed7/LICENSE) |
 | [rgthree-comfy](https://github.com/rgthree/rgthree-comfy) | 通常構成・Split app | [MIT](https://github.com/rgthree/rgthree-comfy/blob/2c5342a8cb0eaecaabf61435a5f37dd594c510ba/LICENSE) |
 | [ComfyUI-MiniMax-H3-MotionCache-FastVAE](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE) | Split app | [MIT（ノードのコード）](https://github.com/Mozer/ComfyUI-MiniMax-H3-MotionCache-FastVAE/blob/b719329e0ecf35f0ae08d241c363ed1e56adbb95/LICENSE) |
-| [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference) | Split app | [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash)（[Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)）・[移植箇所とライセンスの詳細](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/9c218336956d42be134d2f25691a220b372d8006/README.ja.md#対応環境とライセンス) |
+| [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference) | Split app | [ACE Music v1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash)（[Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE)）・`tokenizer.py` の共有層処理は ComfyUI（[GPL-3.0](https://github.com/Comfy-Org/ComfyUI/blob/v0.50.0/LICENSE)）をもとに変更。[移植箇所とライセンスの詳細](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/9c218336956d42be134d2f25691a220b372d8006/README.ja.md#対応環境とライセンス) |
 
 </details>
 

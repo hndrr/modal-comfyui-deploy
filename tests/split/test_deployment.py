@@ -4,6 +4,7 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -115,7 +116,7 @@ with (
     def test_plain_deployment_never_imports_or_bundles_extensions_or_requests_secrets(self):
         """Keep the plain image independent of optional integrations and their credentials."""
         script = '''
-import importlib.abc, json, re, runpy, sys
+import importlib.abc, json, runpy, sys
 from unittest.mock import patch
 from tests.isolation import ForbidOptionalExtensions
 sys.meta_path.insert(0, ForbidOptionalExtensions())
@@ -131,17 +132,12 @@ with (
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
-    patch.object(modal.Image, 'run_commands', autospec=True, side_effect=modal.Image.run_commands) as build,
     patch.object(modal.Image, 'pip_install_private_repos', side_effect=AssertionError('Unexpected private repository')),
 ):
     app = runpy.run_path('splitapp.py')
 assert app['settings'].extensions == ()
 assert app['provider_secrets'] == app['github_secrets'] == []
 assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge'}
-ace, = (cmd for call in build.call_args_list for cmd in call.args[1:]
-        if 'github.com/hndrr/ComfyUI-ACE-Music-Reference.git' in cmd)
-assert '/opt/comfy-extensions/ComfyUI-ACE-Music-Reference' in ace
-assert re.search('checkout --detach [0-9a-f]{40}$', ace)
 # Runtime tests run once, under the same import guard in test_standalone.py.
 print(json.dumps({'standalone': True}))
 '''
@@ -149,6 +145,44 @@ print(json.dumps({'standalone': True}))
             env={**os.environ, **PLAIN, "SPLIT_MEDIA_DELIVERY_SECRET": ""}, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"standalone": true', result.stdout)
+
+    def test_ace_reference_is_pinned_and_not_updatable_by_manager(self):
+        import modal
+
+        with (patch.dict(os.environ, PLAIN),
+              patch("comfy_split.release.comfy_revision", return_value="a" * 40),
+              patch.object(modal.Image, "run_commands", autospec=True, side_effect=modal.Image.run_commands) as build):
+            app = runpy.run_path(str(ROOT / "splitapp.py"))
+        url = "https://github.com/hndrr/ComfyUI-ACE-Music-Reference.git"
+        path = "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference"
+        revision = app["ACE_REFERENCE_REVISION"]
+        command, = (cmd for call in build.call_args_list for cmd in call.args[1:] if url in cmd)
+        self.assertRegex(revision, r"^[0-9a-f]{40}$")
+        self.assertIn(f"git -C {path} checkout --detach {revision}", command)
+
+        # Run the image command against a local repository whose main has moved past the pin.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = root / "source"
+        subprocess.run(["git", "init", "-q", "-b", "main", source], check=True)
+        for version in ("pinned", "newer"):
+            (source / "__init__.py").write_text(version)
+            subprocess.run(["git", "add", "__init__.py"], cwd=source, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", version], cwd=source, check=True)
+        pin = subprocess.check_output(["git", "rev-parse", "HEAD^"], cwd=source, text=True).strip()
+
+        def install(remote, commit, target):
+            local = command.replace(url, remote).replace(path, target).replace(revision, commit)
+            return subprocess.run(["sh", "-c", local], cwd=root, capture_output=True, text=True,
+                                  env={**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
+
+        result = install("source", pin, "node")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root / "node/__init__.py").read_text(), "pinned")
+        # Manager reads .git/config and can switch a detached checkout back to main.
+        self.assertFalse((root / "node/.git").exists())
+        self.assertNotEqual(install("missing", pin, "bad-clone").returncode, 0)
+        self.assertNotEqual(install("source", "0" * 40, "bad-pin").returncode, 0)
 
     def test_named_provider_secrets_do_not_capture_local_keys(self):
         """Include only enabled providers' named secrets, never local credential values."""

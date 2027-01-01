@@ -208,10 +208,12 @@ media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, require
 
 # Existing environments keep their custom_nodes on the Volume. Use the shared
 # extension path so both CPU and GPU pick up the same revision on redeploy.
+# Remove Git metadata because Manager can switch a detached checkout to the default branch.
 ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
 image = image.run_commands(
     f"git clone --no-checkout https://github.com/hndrr/{ACE_REFERENCE_NAME}.git {ace_reference_path} && "
-    f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION}",
+    f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION} && "
+    f"rm -rf {ace_reference_path}/.git",
 )
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
