@@ -115,7 +115,7 @@ with (
     def test_plain_deployment_never_imports_or_bundles_extensions_or_requests_secrets(self):
         """Keep the plain image independent of optional integrations and their credentials."""
         script = '''
-import importlib.abc, json, runpy, sys
+import importlib.abc, json, re, runpy, sys
 from unittest.mock import patch
 from tests.isolation import ForbidOptionalExtensions
 sys.meta_path.insert(0, ForbidOptionalExtensions())
@@ -131,13 +131,17 @@ with (
     patch('comfy_split.release.tela_release', return_value=('https://example.org/tela.tar.gz', 'c' * 64, 'v0.5.18')),
     patch.object(modal.Secret, 'from_name', side_effect=AssertionError('Unexpected Secret')),
     patch.object(modal.Image, 'add_local_dir', record),
+    patch.object(modal.Image, 'run_commands', autospec=True, side_effect=modal.Image.run_commands) as build,
     patch.object(modal.Image, 'pip_install_private_repos', side_effect=AssertionError('Unexpected private repository')),
 ):
     app = runpy.run_path('splitapp.py')
 assert app['settings'].extensions == ()
 assert app['provider_secrets'] == app['github_secrets'] == []
-assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge',
-                        'extensions/ComfyUI-ACE-Music-Reference'}
+assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge'}
+ace, = (cmd for call in build.call_args_list for cmd in call.args[1:]
+        if 'github.com/hndrr/ComfyUI-ACE-Music-Reference.git' in cmd)
+assert '/opt/comfy-extensions/ComfyUI-ACE-Music-Reference' in ace
+assert re.search('checkout --detach [0-9a-f]{40}$', ace)
 # Runtime tests run once, under the same import guard in test_standalone.py.
 print(json.dumps({'standalone': True}))
 '''

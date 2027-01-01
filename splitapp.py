@@ -45,6 +45,8 @@ if settings.node_packs or enabled_sources(settings):
     if settings.node_packs:
         github_secrets = [github_build_secret]
 COMFY_REVISION = comfy_revision(local=modal.is_local())
+ACE_REFERENCE_NAME = "ComfyUI-ACE-Music-Reference"
+ACE_REFERENCE_REVISION = "93151e6711c08ed6ea1ec129972071cec883ddb7"
 NODE_REVISIONS = {
     "crystian/ComfyUI-Crystools": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
     "Firetheft/ComfyUI_Local_Media_Manager": "5e74ce0cc708798ed25a77097d6059b6c796da87",
@@ -204,11 +206,12 @@ media_delivery_secret = os.environ.get("SPLIT_MEDIA_DELIVERY_SECRET", "").strip(
 media_delivery_secrets = ([modal.Secret.from_name(media_delivery_secret, required_keys=["MEDIA_DELIVERY"])]
                           if media_delivery_secret else [])
 
-image = image.add_local_dir(
-    "extensions/ComfyUI-ACE-Music-Reference",
-    "/opt/comfy-extensions/ComfyUI-ACE-Music-Reference",
-    copy=True,
-    ignore=["**/__pycache__/**", "**/*.pyc"],
+# Existing environments keep their custom_nodes on the Volume. Use the shared
+# extension path so both CPU and GPU pick up the same revision on redeploy.
+ace_reference_path = f"/opt/comfy-extensions/{ACE_REFERENCE_NAME}"
+image = image.run_commands(
+    f"git clone --no-checkout https://github.com/hndrr/{ACE_REFERENCE_NAME}.git {ace_reference_path} && "
+    f"git -C {ace_reference_path} checkout --detach {ACE_REFERENCE_REVISION}",
 )
 cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_CPU_MEMORY_SNAPSHOT": "1" if cpu_snapshot_enabled else "0",
@@ -217,7 +220,7 @@ cpu_image = remote_mcp_image(scanner_image(image, nodes=True)).env({
     "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret,
     "SPLIT_COMFY_BILLING_ENABLED": "1" if billing_secret else "0",
     "SPLIT_MODAL_MONTHLY_CREDIT_USD": os.environ.get("SPLIT_MODAL_MONTHLY_CREDIT_USD", "").strip(),
-    "SPLIT_IMAGE_NODE_NAMES": ",".join(repo.split("/")[-1] for repo in NODE_REVISIONS)})
+    "SPLIT_IMAGE_NODE_NAMES": ",".join([ACE_REFERENCE_NAME, *(repo.split("/")[-1] for repo in NODE_REVISIONS)])})
 image = image.env({DEPLOYMENT_ENV: DEPLOYMENT_ID, "SPLIT_SESSION_GPU": session_gpu, **billing_config,
                    "SPLIT_MEDIA_DELIVERY_SECRET": media_delivery_secret})
 if not modal.is_local() and cpu_snapshot_enabled:

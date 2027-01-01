@@ -73,7 +73,32 @@ Secret名が`github-secret`なら、`.env`への追記は不要です。別の�
 
 manifestは`{"version": 1, "assets": [...]}`形式です。各資産に`repo_id`、40桁の固定`revision`、`filename`、`destination_subdir`を指定し、任意で`expected_sha256`を付けます。全資産の形式を検証してから配置を開始します。起動やデプロイではモデルを取得しません。拡張ごとのモデル選択・生成仕様はカタログの配布元repoで管理します。
 
-Splitには、CPU実行制御の`ComfyUI-Modal-Bridge`、GPU表示の`ComfyUI-Modal-Control`、歌声と曲調を参照する[ComfyUI-ACE-Music-Reference](../../extensions/ComfyUI-ACE-Music-Reference/README.md)を同梱します。ここで選択する任意パッケージとは別に読み込まれます。ACE Musicを使う場合は、リンク先の手順でチェックポイントと参照用の重みを配置してください。
+Split は任意パッケージの設定にかかわらず、CPU 実行制御の `ComfyUI-Modal-Bridge`、GPU 表示の `ComfyUI-Modal-Control`、以下の ACE Music 参照ノードを読み込みます。
+
+### ACE Music で歌声と曲調を参照する
+
+Split はイメージのビルド時に [ComfyUI-ACE-Music-Reference](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md) を取得します。\
+取得するコミットは `splitapp.py` の `ACE_REFERENCE_REVISION` で指定します。\
+既存の環境にも再デプロイで反映されるため、Manager での追加は不要です。
+
+モデル用 Volume の直下が ComfyUI の `models/` に相当します。\
+[モデルの配置](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#モデルの配置)に従い、チェックポイントを `/checkpoints/` に置いてください。
+
+参照用の重みの配置先 `ace_music_v1_flash/` は、`scripts/prepare_models.py` や MCP からは指定できません。\
+`MODEL_VOLUME` にモデル用 Volume の名前を設定し、手元の3ファイルをリポジトリのルートから転送します。
+
+```sh
+scripts/modal.sh volume put "$MODEL_VOLUME" ./ms2_latent_encoder.safetensors /ace_music_v1_flash/audio-encoder/ms2/
+scripts/modal.sh volume put "$MODEL_VOLUME" ./flash-audiotok-lm-lora.safetensors /ace_music_v1_flash/audio-encoder/tokenizer/
+scripts/modal.sh volume put "$MODEL_VOLUME" ./flash-audiotok-lm-projector.safetensors /ace_music_v1_flash/audio-encoder/tokenizer/
+```
+
+ComfyUI のテンプレートから **ComfyUI-ACE-Music-Reference** の **voice-style** を開きます。\
+既存のワークフローで参照区間を表示するには、`reference_ranges` を **Preview as Text** につなぎます。
+
+このノードは ComfyUI の内部 API を使います。\
+本体の更新後に互換性の問題が生じた場合は、[Split のデプロイ手順](comfyui-split.md#1-デプロイ)に従って ComfyUI v0.50.0 に固定できます。\
+`SPLIT_COMFYUI_REVISION` に `908b255d84823bcd8449ce149bdd1ef3706a6490` を指定してください。
 
 ## ローカル検証
 
