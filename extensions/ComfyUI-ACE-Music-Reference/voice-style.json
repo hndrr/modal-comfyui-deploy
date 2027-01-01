@@ -1,6 +1,6 @@
 {
-  "last_node_id": 6,
-  "last_link_id": 8,
+  "last_node_id": 7,
+  "last_link_id": 9,
   "nodes": [
     {
       "id": 5,
@@ -167,6 +167,14 @@
             6
           ],
           "slot_index": 0
+        },
+        {
+          "name": "reference_ranges",
+          "type": "STRING",
+          "links": [
+            9
+          ],
+          "slot_index": 1
         }
       ],
       "title": "ACE Music Flash · 歌声と曲調の参照",
@@ -266,6 +274,41 @@
         "audio/ace_music_vocal_style",
         "flac"
       ]
+    },
+    {
+      "id": 7,
+      "type": "PreviewAny",
+      "pos": [
+        1080,
+        550
+      ],
+      "size": [
+        370,
+        125
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "source",
+          "type": "*",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 0
+        }
+      ],
+      "title": "参照区間（秒）",
+      "properties": {
+        "Node name for S&R": "PreviewAny"
+      },
+      "widgets_values": []
     }
   ],
   "links": [
@@ -332,6 +375,14 @@
       4,
       0,
       "AUDIO"
+    ],
+    [
+      9,
+      3,
+      1,
+      7,
+      0,
+      "STRING"
     ]
   ],
   "groups": [],

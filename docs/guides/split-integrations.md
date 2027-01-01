@@ -73,7 +73,7 @@ Secret名が`github-secret`なら、`.env`への追記は不要です。別の�
 
 manifestは`{"version": 1, "assets": [...]}`形式です。各資産に`repo_id`、40桁の固定`revision`、`filename`、`destination_subdir`を指定し、任意で`expected_sha256`を付けます。全資産の形式を検証してから配置を開始します。起動やデプロイではモデルを取得しません。拡張ごとのモデル選択・生成仕様はカタログの配布元repoで管理します。
 
-CPU実行制御の`extensions/ComfyUI-Modal-Bridge`とGPU表示の`extensions/ComfyUI-Modal-Control`はsplitに同梱する拡張です。ここで選択する任意パッケージとは別に読み込まれます。
+Splitには、CPU実行制御の`ComfyUI-Modal-Bridge`、GPU表示の`ComfyUI-Modal-Control`、歌声と曲調を参照する[ComfyUI-ACE-Music-Reference](../../extensions/ComfyUI-ACE-Music-Reference/README.md)を同梱します。ここで選択する任意パッケージとは別に読み込まれます。ACE Musicを使う場合は、リンク先の手順でチェックポイントと参照用の重みを配置してください。
 
 ## ローカル検証
 

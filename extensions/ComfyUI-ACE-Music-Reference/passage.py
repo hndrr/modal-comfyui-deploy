@@ -32,7 +32,7 @@ def window(audio, kind: str, start: float | None = None) -> tuple[int, int]:
         raise ValueError("No voice was found in this song" if kind == "voice" else "This song is silent")
     longest, shortest = SECONDS * 100, SHORTEST * 100
     total = np.concatenate([[0], np.cumsum(active)])
-    first = None if start is None else int(start * 100)
+    first = None if start is None else round(start * 100)
     if first is not None and not 0 <= first <= len(level) - shortest:
         raise ValueError(f"The reference must start at least {SHORTEST} seconds before the end of the song")
     if kind == "style":
@@ -50,7 +50,9 @@ def window(audio, kind: str, start: float | None = None) -> tuple[int, int]:
             ends = [end for end in ends if first + shortest <= end <= first + longest]
             if not ends:
                 raise ValueError("The singing does not pause within 20 seconds of this start. Choose another start")
-        ends = [end for end in ends if end >= shortest] or [len(level)]
+        else:
+            # Pad early phrases with trailing silence instead of losing them in a long recording.
+            ends = [max(end, shortest) for end in ends]
         begins = [max(0, end + ROOM - longest) if first is None else first for end in ends]
         end, begin = max(zip(ends, begins), key=lambda span: total[span[0]] - total[span[1]])
         if total[end] - total[begin] < shortest // 2:
@@ -82,12 +84,14 @@ def select(audio, kind, start, end):
     import torch
     import torchaudio
 
+    if start != -1 and start < 0:
+        raise ValueError(f"{kind}_start must be -1 (automatic) or non-negative")
     wave, rate = audio["waveform"], audio["sample_rate"]
     if wave.ndim != 3 or wave.shape[0] != 1 or wave.shape[1] not in (1, 2):
         raise ValueError(f"{kind}_audio must be one mono or stereo recording")
     wave = wave[0].detach().float().cpu()
     if end != -1:
-        if not (0 <= start and SHORTEST <= end - start <= SECONDS and end <= wave.shape[-1] / rate):
+        if not (0 <= start and SHORTEST <= round(end - start, 2) <= SECONDS and end <= wave.shape[-1] / rate):
             raise ValueError(f"Specify a {SHORTEST}–{SECONDS} second {kind} range within the recording")
         wave = wave[:, round(start * rate):round(end * rate)]
     if rate != SAMPLE_RATE:
@@ -101,4 +105,6 @@ def select(audio, kind, start, end):
     selected = clip(data, begin, stop)
     if not np.isfinite(selected).all() or np.abs(selected).max() < 1e-3:
         raise ValueError(f"Invalid or silent {kind} recording")
-    return torch.from_numpy(selected.T.copy())
+    # Report source times after frame alignment, excluding the appended silence.
+    offset = 0 if end == -1 else start
+    return torch.from_numpy(selected.T.copy()), offset + begin / SAMPLE_RATE, offset + stop / SAMPLE_RATE

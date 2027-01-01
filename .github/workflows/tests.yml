@@ -48,6 +48,7 @@ jobs:
               - 'comfy_split/extension_paths.yaml'
               - 'comfy_split/extension_catalog.toml'
               - 'extensions/**/web/**'
+              - 'extensions/**/*.json'
               - 'scripts/modal.sh'
               - 'scripts/setup.sh'
             web:

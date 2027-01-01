@@ -1,3 +1,9 @@
+# Adapted from ACE-Music/ACE-Music-V1-Flash v0.4.4 (Apache-2.0, see LICENSE):
+# acemusic/backend/pytorch/audio_tokenizer.py, acemusic/lm/audio_prompt.py and
+# acemusic/backend/song_encoder.py. Run the projector, prompt and level adjustment
+# on ComfyUI's CLIP with temporary bypass adapters for the tokenizer LoRA.
+# The shared-layer loop adapts FlashLM.step in Comfy-Org/ComfyUI v0.50.0
+# (comfy/text_encoders/ace_music_flash.py, GPL-3.0) to return all audio rows.
 """Turn a short vocal or style recording into ACE Flash music tokens on ComfyUI's CLIP."""
 from pathlib import Path
 
@@ -20,7 +26,14 @@ from .ms2 import LatentEncoder
 
 def encode_references(clip, vae, clips):
     root = Path(folder_paths.models_dir) / "ace_music_v1_flash" / "audio-encoder"
-    state = load_torch_file(str(root / "ms2/ms2_latent_encoder.safetensors"))
+    ms2_path = root / "ms2/ms2_latent_encoder.safetensors"
+    lora_path = root / "tokenizer/flash-audiotok-lm-lora.safetensors"
+    projector_path = root / "tokenizer/flash-audiotok-lm-projector.safetensors"
+    missing = [str(path) for path in (ms2_path, lora_path, projector_path) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError("Place the missing ACE Music reference weights at:\n" + "\n".join(missing))
+
+    state = load_torch_file(str(ms2_path))
     net = LatentEncoder(state["subspace"].shape[1])
     net.load_state_dict(state)
     net.eval().to(vae.device)
@@ -37,7 +50,7 @@ def encode_references(clip, vae, clips):
     # low-rank response after each linear operation during tokenization only.
     adapted = clip.clone()
     manager = BypassInjectionManager()
-    weights = load_torch_file(str(root / "tokenizer/flash-audiotok-lm-lora.safetensors"))
+    weights = load_torch_file(str(lora_path))
     for key, down in weights.items():
         if key.endswith("/A"):
             up = weights[key[:-1] + "B"]
@@ -48,7 +61,7 @@ def encode_references(clip, vae, clips):
         raise ValueError("Incompatible ACE Music Flash tokenizer LoRA or CLIP")
     adapted.patcher.set_injections("ace_audio_tokenizer", injections)
     device = adapted.patcher.load_device
-    state = load_torch_file(str(root / "tokenizer/flash-audiotok-lm-projector.safetensors"))
+    state = load_torch_file(str(projector_path))
     projector = {key: value.to(device=device, dtype=torch.float32) for key, value in state.items()}
     result = {}
     try:
@@ -59,7 +72,9 @@ def encode_references(clip, vae, clips):
             tokens = tokenize(adapted, projector, leveled.to(device), clips[kind][1])
             result[kind] = (latent, tokens)
     finally:
-        # CLIP clones share the module; loading the unmodified patcher ejects the adapters.
+        # The clone shares CLIP's layers. A partial injection leaves is_injected false.
+        for injection in injections:
+            injection.eject(adapted.patcher)
         clip.load_model()
     return result
 

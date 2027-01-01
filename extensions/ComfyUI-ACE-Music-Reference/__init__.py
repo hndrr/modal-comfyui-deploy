@@ -1,3 +1,6 @@
+# Adapted from ACE-Music/ACE-Music-V1-Flash v0.4.4 (Apache-2.0, see LICENSE):
+# acemusic/lm/contract.py (add_style) and acemusic/reference.py (voice_lyrics).
+# Insert style tokens and combine lyrics in ComfyUI's Flash prompt, using manual transcripts.
 """ACE Music v1 Flash voice and style references with native ComfyUI weights."""
 import copy
 import logging
@@ -9,8 +12,8 @@ from .passage import FRAME_RATE, select
 class AceMusicReference:
     CATEGORY = "model/conditioning/ace"
     FUNCTION = "generate"
-    RETURN_TYPES = ("LATENT",)
-    RETURN_NAMES = ("song",)
+    RETURN_TYPES = ("LATENT", "STRING")
+    RETURN_NAMES = ("song", "reference_ranges")
     DESCRIPTION = "Use a vocal stem, a full mix for style, or both. Connect the result to VAE Decode Audio."
 
     @classmethod
@@ -44,10 +47,25 @@ class AceMusicReference:
         if not caption.strip():
             raise ValueError("Describe the new song in caption")
         voice_lyrics = voice_lyrics.strip()
+        clips = {}
+        ranges = []
+        for kind, audio, start, end, words in (
+            ("voice", voice_audio, voice_start, voice_end, voice_lyrics),
+            ("style", style_audio, style_start, style_end, ""),
+        ):
+            if audio is not None:
+                wave, first, last = select(audio, kind, start, end)
+                clips[kind] = (wave, words)
+                ranges.append(f"{kind}: {first:.2f}–{last:.2f} s")
+        reference_ranges = "\n".join(ranges)
+        logging.info("ACE Music reference ranges:\n%s", reference_ranges)
+
         chat_lyrics = lyrics
         if voice_audio is not None:
             if not all(re.sub(r"\[[^\]]*\]", "", s).strip() for s in (lyrics, voice_lyrics)):
-                raise ValueError("Provide voice_lyrics for the selected clip and lyrics for the new song")
+                raise ValueError(
+                    f"Provide voice_lyrics for the selected voice range and lyrics for the new song.\n{reference_ranges}"
+                )
             heading = "" if voice_lyrics.startswith("[") else "[Verse]\n"
             chat_lyrics = f"{heading}{voice_lyrics}\n\n{lyrics}"
         if len(f"# Caption\n{caption}\n\n# Lyric\n{chat_lyrics}\n") > 4096:
@@ -61,11 +79,6 @@ class AceMusicReference:
 
         if not isinstance(clip.cond_stage_model, AceMusicFlashTextEncoder):
             raise ValueError("Use the CLIP from the ACE Music v1 Flash checkpoint")
-        clips = {}
-        if voice_audio is not None:
-            clips["voice"] = (select(voice_audio, "voice", voice_start, voice_end), voice_lyrics)
-        if style_audio is not None:
-            clips["style"] = (select(style_audio, "style", style_start, style_end), "")
         refs = encode_references(clip, vae, clips)
         for kind, (_, codes) in refs.items():
             logging.info("ACE Music %s reference: %d frames, %d distinct codes", kind, len(codes), codes.unique().numel())
@@ -103,7 +116,8 @@ class AceMusicReference:
                                                  encoder.execution_device, torch.bfloat16, tokenizer)
 
             encoder._run_stage = with_voice
-            plan, metadata = encoder._plan(dict(tokens, duration=duration + len(voice) / FRAME_RATE))
+            plan_duration = min(duration + len(voice) / FRAME_RATE, 600)
+            plan, metadata = encoder._plan(dict(tokens, duration=plan_duration))
             # Keep the full plan for the LM, while conditioning the DiT on the new duration.
             encoder._plan = lambda _: (plan, metadata)
 
@@ -121,7 +135,8 @@ class AceMusicReference:
         samples = comfy.sample.sample_custom(model, comfy.sample.prepare_noise(latent, seed), 1.0,
                                              comfy.samplers.sampler_object("ab3"), sigmas, [[cond, extra]], [],
                                              latent, noise_mask=mask, seed=seed)
-        return ({"samples": samples[..., n:].contiguous(), "type": "audio", "downscale_ratio_temporal": 1920},)
+        song = {"samples": samples[..., n:].contiguous(), "type": "audio", "downscale_ratio_temporal": 1920}
+        return song, reference_ranges
 
 
 NODE_CLASS_MAPPINGS = {"AceMusicReference": AceMusicReference}
