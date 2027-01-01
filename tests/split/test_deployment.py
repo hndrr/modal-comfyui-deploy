@@ -136,7 +136,8 @@ with (
     app = runpy.run_path('splitapp.py')
 assert app['settings'].extensions == ()
 assert app['provider_secrets'] == app['github_secrets'] == []
-assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge'}
+assert set(sources) == {'comfy_split', 'extensions/ComfyUI-Modal-Control', 'extensions/ComfyUI-Modal-Bridge',
+                        'extensions/ComfyUI-ACE-Music-Reference'}
 # Runtime tests run once, under the same import guard in test_standalone.py.
 print(json.dumps({'standalone': True}))
 '''

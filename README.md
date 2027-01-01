@@ -141,6 +141,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 │   └── node_packs.py / extensions.py # ノードパック自動更新と拡張機能の配布
 │
 ├── extensions/                     # 同梱の ComfyUI 拡張機能
+│   ├── ComfyUI-ACE-Music-Reference/ # 歌声・曲調を参照する ACE Music Flash ノード（Split）
 │   ├── ComfyUI-Modal-Bridge/       # CPU 生成ガードとジョブ整形（split 構成に必須）
 │   └── ComfyUI-Modal-Control/      # GPU 稼働状態表示とモード切替用 UI パネル
 │
@@ -194,6 +195,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
 | 依存先 | 確認した版 | ライセンス・出典 |
 | --- | --- | --- |
 | [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | v0.43.0（ライセンス確認時の参照版） | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI/blob/426f5eea52a7ece1dd599fff4cb6cd1f352ddd24/LICENSE) |
+| [ACE Music](https://github.com/ACE-Music/ACE-Music-V1-Flash/tree/v0.4.4)（[Split 同梱の参照ノード](extensions/ComfyUI-ACE-Music-Reference/README.md)で使用） | v0.4.4 | [Apache-2.0](https://github.com/ACE-Music/ACE-Music-V1-Flash/blob/v0.4.4/LICENSE) |
 | [ComfyUI frontend](https://github.com/Comfy-Org/ComfyUI_frontend) | 1.57.4 | [GNU GPL v3](https://github.com/Comfy-Org/ComfyUI_frontend/blob/v1.57.4/LICENSE) |
 | [ComfyUI-Manager](https://github.com/Comfy-Org/ComfyUI-Manager) | 4.2.2 | [GPL-3.0-only](https://pypi.org/project/comfyui-manager/4.2.2/) |
 | [comfy-cli](https://github.com/Comfy-Org/comfy-cli) | 1.7.3 | [GPL-3.0-only](https://pypi.org/project/comfy-cli/1.7.3/) |
