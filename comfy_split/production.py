@@ -111,7 +111,7 @@ def probe_streams(file, ext, kind):
                 demux,
                 "-show_entries",
                 "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels,"
-                "start_time,duration,nb_frames:stream_tags=DURATION",
+                "start_time,duration,nb_frames:stream_tags=DURATION:stream_disposition=attached_pic",
                 "-of",
                 "json",
                 f"/dev/fd/{fd}",

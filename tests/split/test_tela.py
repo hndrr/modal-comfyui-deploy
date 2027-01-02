@@ -75,6 +75,21 @@ class TelaValidationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_magi2_rejects_only_leading_cover_art(self):
+        from comfy_split import magi2
+
+        path = self.inputs / "guide.mp4"
+        video = {"codec_type": "video", "width": 320, "height": 240, "duration": "2"}
+        cover = {**video, "width": 4032, "height": 3024, "disposition": {"attached_pic": 1}}
+        with patch.object(production.subprocess, "run") as probe:
+            probe.return_value.returncode = 0
+            probe.return_value.stdout = json.dumps({"streams": [cover, video]})
+            with self.assertRaisesRegex(ValueError, "guide.mp4.*カバー画像.*本編"):
+                magi2.check_reference(path, (path.name, {"video": []}, []))
+            self.assertIn("stream_disposition=attached_pic", " ".join(probe.call_args.args[0]))
+            probe.return_value.stdout = json.dumps({"streams": [video, cover]})
+            magi2.check_reference(path, (path.name, {"video": []}, []))
+
     @patch.object(tela, "TELA_VERSION", (0, 5, 21))
     def test_continuation_and_guidance_are_per_job(self):
         raw = {"mode": "fl2va", "prompt": "rain", "frames": 124, "cfg": 4.5,

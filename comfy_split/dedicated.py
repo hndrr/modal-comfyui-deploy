@@ -38,14 +38,18 @@ def require_existing_file(root: Path, rel: str, label: str) -> Path:
     return target
 
 
+def is_animated_image(image):
+    # Pillow counts auxiliary JPEG images as frames. Both decoders use only the primary image.
+    return image.format != "MPO" and getattr(image, "is_animated", False)
+
+
 def _image_size(root, name, label):
     from PIL import Image
 
     path = require_existing_file(root, name, label)
     try:
         with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
-            # Pillow counts auxiliary JPEG images as frames. Tela reads only the primary image.
-            if image.format != "MPO" and getattr(image, "is_animated", False):
+            if is_animated_image(image):
                 raise ValueError(f"{label} {name} には静止画を指定してください。")
             image.load()
             return image.size
