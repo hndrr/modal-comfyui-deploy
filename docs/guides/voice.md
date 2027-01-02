@@ -13,7 +13,7 @@ scripts/modal.sh run -m scripts.prepare_music --model irodori_gpu
 scripts/modal.sh run -m scripts.prepare_music --model miocodec
 ```
 
-GPU では audio.cpp v0.9.9 を使います。[Irodori-TTS v5 の対応表](https://github.com/0xShug0/audio.cpp/blob/v0.9.9/docs/models/irodori_tts_v5.md)では Small と Small MF の両方が参照音声付きの合成に対応しています。この構成は Small MF（Q8_0）に固定しています。合成は `--family irodori_tts_v5 --task clon` と `duration_sec`、声質変換は `--family miocodec --task vc` で実行します。
+GPU では audio.cpp v0.9.9 を使います。[Irodori-TTS v5 の対応表](https://github.com/0xShug0/audio.cpp/blob/v0.9.9/docs/models/irodori_tts_v5.md)では Small と Small MF の両方が参照音声付きの合成に対応しています。この構成は Small MF（Q8_0）に固定しています。合成は `--family irodori_tts_v5` と `duration_sec` に加え、参照音声があれば `--task clon`、なければ `--task tts` を指定し、声質変換は `--family miocodec --task vc` で実行します。
 
 ## REST API と MCP
 
@@ -51,7 +51,13 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 ### テキストから合成する
 
-`POST /jobs/speech` または `synthesize_speech` に、話者の見本 `voice_ref`（0.5〜60秒の PCM WAV）、日本語のテキスト、目標の秒数（0.5〜60）を渡します。
+`POST /jobs/speech` または `synthesize_speech` に、日本語のテキストと目標の秒数（0.5〜60）を渡します。声を任せる場合は `voice_ref` を省略します。CPU では `--voice none` を使い、話者ファイルは作りません。長い原稿を GPU で分割すると、文ごとに声が変わることがあります。同じ声で読み上げるには `voice_ref` に参照音声（0.5〜60秒の PCM WAV）を指定してください。
+
+```json
+{"request_id":"speech-auto-001","text":"今日は晴れです。","duration":2.5,"device":"CPU"}
+```
+
+更新時は Split 本体、Worker の順に反映します。認証済みの `GET /studio/api/v1/voice-capabilities` が `speech_without_reference: true` を返すと Studio から参照音声を省略できます。
 
 本文の上限は1,000バイト（かな・漢字で約333文字）です。1文字（Unicode コードポイント）ごとに、元の形と NFKC 正規化後の UTF-8 バイト数の大きい方を足します。結合記号（U+0300〜U+036F）は、直前の文字との組み合わせで長くなる場合に備えて、1個につきさらに3バイトを加えます。合成ツールには「すご～い！」などの原文をそのまま渡します。
 

@@ -103,7 +103,7 @@ def normalize_request(task, raw):
         if type(seconds) not in (float, int) or not 0.5 <= seconds <= 60:
             raise ValueError("duration must be 0.5 to 60 seconds")
         args.update(text=text, duration=seconds)
-        inputs = ("voice_ref",)
+        inputs = ("voice_ref",) if "voice_ref" in raw else ()
     elif task == "transcribe_speech":
         inputs = ("filename",)
     elif task == "convert_voice":
@@ -219,8 +219,12 @@ def speech_steps(args, ref, model, name, output):
             pending.replace(speaker)
         finally:
             pending.unlink(missing_ok=True)
-    yield ["irodori-cpu", "say", str(model), "--voice", str(speaker), "--text", args["text"],
-           "--seconds", str(args["duration"]), "-o", str(output)], None
+    yield cpu_say(args, model, speaker, output), None
+
+
+def cpu_say(args, model, speaker, output):
+    return ["irodori-cpu", "say", str(model), "--voice", str(speaker), "--text", args["text"],
+            "--seconds", str(args["duration"]), "-o", str(output)]
 
 
 _STRAIGHT_QUOTES = "\"'＂＇"
@@ -449,17 +453,20 @@ def command(args, root, output):
         source = audio("filename")
         return ["/opt/speech/speech", "asr", str(model), "--device", "cpu", "--transcript-mode", "verbatim",
                 "--timestamps", "--format", "json", str(source)]
-    ref = audio("voice_ref")
+    ref = None if args["task"] == "synthesize_speech" and "voice_ref" not in args else audio("voice_ref")
     if args["device"] == "CPU":
+        if ref is None:
+            return cpu_say(args, model, "none", output)
         with ref.open("rb") as source:
             name = speaker_name(hashlib.file_digest(source, "sha256"))
         return speech_steps(args, ref, model, name, output)
-    cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--voice-ref", str(ref),
-           "--out-format", "pcm16"]
+    cmd = [music.CLI, "--model", str(model), "--backend", "cuda", "--out-format", "pcm16"]
+    if ref is not None:
+        cmd += ["--voice-ref", str(ref)]
     if args["task"] == "convert_voice":
         source = audio("filename")
         return cmd + ["--family", "miocodec", "--task", "vc", "--audio", str(source), "--out", str(output)]
-    cmd += ["--family", "irodori_tts_v5", "--task", "clon", "--language", "ja"]
+    cmd += ["--family", "irodori_tts_v5", "--task", "clon" if ref else "tts", "--language", "ja"]
     return gpu_speech_steps(cmd, args["text"], args["duration"], output)
 
 

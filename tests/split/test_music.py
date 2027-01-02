@@ -162,6 +162,26 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(list(storage.VOICES.iterdir()))
         self.volumes["output"].commit.aio.assert_not_called()
 
+    def test_speech_without_a_reference_does_not_load_a_speaker(self):
+        self.cpu_speech()
+        (self.root / "voice" / Path(voice.WEIGHTS["irodori_gpu"][1]).name).write_bytes(b"GGUF")
+        for device in ("CPU", "L4", "L40S"):
+            request = {"text": "話者は自動", "duration": 2, "device": device}
+            args, _, _ = voice.normalize_request("synthesize_speech", request)
+            self.assertNotIn("voice_ref", args)
+            voice.check_inputs(args)
+            cmd = voice.command(args, self.root, self.root / "out.wav")
+            self.assertEqual(cmd[cmd.index("--text") + 1], request["text"])
+            self.assertNotIn("--voice-ref", cmd)
+            if device == "CPU":
+                self.assertEqual(cmd[cmd.index("--voice") + 1], "none")
+            else:
+                self.assertEqual(cmd[cmd.index("--task") + 1], "tts")
+            with self.assertRaises(ValueError):
+                voice.normalize_request("synthesize_speech", dict(request, voice_ref=""))
+        with self.assertRaises(ValueError):
+            voice.normalize_request("convert_voice", {"filename": "source.wav"})
+
     def test_speech_preserves_text_for_both_clis(self):
         ref, _ = self.cpu_speech()
         (self.root / "voice" / Path(voice.WEIGHTS["irodori_gpu"][1]).name).write_bytes(b"GGUF")

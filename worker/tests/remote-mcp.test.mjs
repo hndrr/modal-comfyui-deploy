@@ -42,6 +42,7 @@ test("MCP progress reports expired transcripts without trying to deliver media",
 
 test("voice MCP tools submit dedicated jobs with the original input names",async()=>{
   for(const [name,path,args] of [
+    ["synthesize_speech","speech",{text:"話者は自動",duration:2}],
     ["synthesize_speech","speech",{text:"すご～い！①駅に着く。………",duration:2,voice_ref:"ref.wav",device:"CPU"}],
     ["transcribe_speech","transcription",{filename:"source.wav"}],
     ["synthesize_speech","speech",{text:"すご～い！①駅に着く。………",duration:2.5,voice_ref:"ref.wav"}],

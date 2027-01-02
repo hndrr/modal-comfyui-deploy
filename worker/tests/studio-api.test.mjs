@@ -223,7 +223,12 @@ test("voice jobs require owner or registered service authentication and preserve
   const service=await sign({sub:"",common_name:"studio.access"});
   const other=await sign({sub:"user",email:"other@example.com"});
   const unknown=await sign({sub:"",common_name:"other.access"});
-  for (const [route,args] of [["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
+  const capabilities="/studio/api/v1/voice-capabilities";
+  assert.equal((await call(capabilities,other)).status,403);
+  assert.deepEqual(await (await call(capabilities,owner)).json(),{speech_without_reference:true});
+  assert.equal(hits.length,0);
+  for (const [route,args] of [["speech",{text:"音声のみ",duration:2,device:"CPU"}],
+                             ["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
                              ["speech",{text:"今夜",duration:1.5,voice_ref:"ref.wav",device:"CPU"}],
                              ["transcription",{filename:"source.wav"}],
                              ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
