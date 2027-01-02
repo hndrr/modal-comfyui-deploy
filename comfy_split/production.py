@@ -86,6 +86,10 @@ def inspect(file, name):
         with Image.open(file) as image:
             result.update(width=image.width, height=image.height, format=image.format)
         return result
+    return {**result, **probe_streams(file, ext, result["kind"])}
+
+
+def probe_streams(file, ext, kind):
     demux = {
         "mov": "mov",
         "mp4": "mov",
@@ -123,11 +127,11 @@ def inspect(file, name):
     require(probe.returncode == 0, "Unreadable media")
     metadata = json.loads(probe.stdout)
     duration = metadata.get("format", {}).get("duration")
-    result.update(
+    result = dict(
         duration_seconds=float(duration) if duration and duration != "N/A" else None,
         streams=metadata.get("streams", []),
     )
-    if result["kind"] == "video":
+    if kind == "video":
         stream = next((s for s in result["streams"] if s["codec_type"] == "video"), None)
         if stream:
             # Audio may outlast the picture. Matroska often stores only the track's end timestamp.

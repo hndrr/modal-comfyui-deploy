@@ -6,6 +6,8 @@ Tela v0.6.4 以降の専用ワーカーで `generate_magi2` を実行できま�
 
 管理者は次のどちらかを選び、モデルを保存します。EXL3 は L40S と RTX PRO 6000、NVFP4 は RTX PRO 6000 に対応しています。本体に加えて Qwen3.5-27B、Wan 2.2 VAE、Turbo-VAED、EAR-VAE も取得します。配布元の利用条件と保存容量を事前に確認してください。
 
+482B の EXL3 版・NVFP4 版と Turbo-VAED には [MAGI Model Community License](https://huggingface.co/sand-ai/MAGI-2-TurboVAED/blob/main/LICENSE) が適用されます。第 II・III 節により、このライセンスで許可されるのは非商用利用に限られます。**生成した動画を含め、商用利用には事前に Sand AI と別途書面で契約し、明示的な許可を得る必要があります。**
+
 ```bash
 # EXL3（本体は約170 GB）
 ./scripts/modal.sh run preserve_model.py::preserve_magi2_assets --tela exl3
@@ -14,7 +16,7 @@ Tela v0.6.4 以降の専用ワーカーで `generate_magi2` を実行できま�
 ./scripts/modal.sh run preserve_model.py::preserve_magi2_assets --tela nvfp4
 ```
 
-Qwen3.5-27B の重みは `text_encoders/` に保存し、EXL3 と NVFP4 で共用します。固定したリビジョンからファイルを取得し、既存ファイルも配布元の情報と照合します。中断した場合は同じコマンドで再開できます。モデルを用意した後、Split をデプロイし、その後 Worker をデプロイします。
+Qwen3.5-27B の重みは `text_encoders/` に保存し、EXL3 と NVFP4 で共用します。固定したリビジョンからファイルを取得し、既存ファイルも配布元の情報と照合します。中断した場合は同じコマンドで再開できます。利用には MAGI-2 482B に対応した Split と Worker が必要です。
 
 ### 音声付き動画を生成する
 
@@ -36,8 +38,15 @@ MCP の `generate_magi2` または Studio API の `POST /studio/api/v1/jobs/magi
 
 - 必須項目は `request_id` と `prompt` です。例の生成設定が既定値です。`gpu` の既定は `auto`、`seed` は省略または `-1` で自動選択します。
 - `resolution` は `540p` / `720p`、`aspect_ratio` は `16:9` / `9:16` / `4:3` / `3:4` / `1:1` / `21:9`、`fps` は 25 / 12.5 です。Split では 1〜15 秒、1〜100 ステップを整数で指定できます。`sampler` は `euler` / `res_2s` / `dpmpp_2m` / `unipc` から選びます。
-- 開始画像を固定する場合は `first_frame` に入力画像のファイル名を指定します。`refs` にはアップロード済みの画像・動画・音声を合計16件まで順に並べられます。たとえば `"refs": ["actor.png", "rain.wav"]` は本文から `figure_1`、`audio_1` として参照できます。[Tela のプロンプトガイド](https://github.com/sfumato-ai/tela/blob/v0.6.4/docs/MAGI2_PROMPT_GUIDE.md) に沿った JSON も文字列として渡せます。
+- 開始画像を固定する場合は `first_frame` に入力画像のファイル名を指定します。`refs` にはアップロード済みの画像・動画・音声を合計16件まで指定できます。動画と単独音声は各10本まで、1本2〜30秒、種類ごとに合計60秒までです。受付時に CPU で確認します。
+- 種類ごとの追加順に `figure_1`、`video_1`、`audio_1` などと指定します。通し番号は画像→動画→単独音声の順です。たとえば `"refs": ["motion.mp4", "actor.png", "rain.wav"]` では、`ref_1` は画像、`ref_2` は動画、`ref_3` は音声です。[Tela のプロンプトガイド](https://github.com/sfumato-ai/tela/blob/v0.6.4/docs/MAGI2_PROMPT_GUIDE.md) に沿った JSON も文字列として渡せます。
 - 返された `prompt_id` を使い、`get_job_progress` で進捗、`get_video` で動画、`get_job_workflow` で再実行用の引数を取得できます。通信が途切れたときは同じ `request_id` と同じ内容で再送してください。
+
+### 生成の時間制限
+
+Split の `COMFYUI_FUNCTION_TIMEOUT` は既定で1,800秒です。時間切れになると動画は保存されません。[Tela v0.6.4 の計測値](https://github.com/sfumato-ai/tela/blob/v0.6.4/README.md#verified-3-gpu-benchmark-table) では、RTX PRO 6000 で EXL3・540p・25 fps・5秒を生成した場合、1ステップに16.6秒、モデルの読み込みに約86〜122秒かかります。
+
+この値からの**概算**では、100ステップの `euler` は計算だけで約1,660秒です。読み込みと復号などを含めると余裕がほとんどなく、既定の制限を超えるおそれがあります。同じ100ステップで1ステップあたり約2回計算する `res_2s` は、計算だけで約3,300秒と見込まれます。ステップ数を増やす場合や `res_2s`、L40S を使う場合は、処理時間に余裕を持たせて `COMFYUI_FUNCTION_TIMEOUT` を延ばし、Split を再デプロイしてください。
 
 ## ComfyUI で MAGI-2-preview を使う
 

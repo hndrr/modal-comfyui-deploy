@@ -1,4 +1,5 @@
 """Tela MAGI-2 482B. Its sharded weights and codecs are separate from MAGI-2-preview."""
+import math
 from pathlib import Path
 
 from comfy_split.dedicated import require_existing_file, validate_relpath
@@ -31,6 +32,48 @@ def releases(checkpoint):
     )
 
 
+def reference_kind(name):
+    from comfy_split import tela
+
+    ext = Path(name).suffix.lower()
+    if ext in tela.VIDEO_EXTS:
+        return "video"
+    if ext in tela.AUDIO_EXTS:
+        return "audio"
+    return None
+
+
+def check_reference(path, reference):
+    from aiohttp import web
+    from comfy_split.production import probe_streams
+
+    name, kind, durations = reference
+    label = f"{name}（参照{'動画' if kind == 'video' else '音声'}）"
+    try:
+        with path.open("rb") as file:
+            info = probe_streams(file, Path(name).suffix[1:].lower(), kind)
+    except web.HTTPBadRequest:
+        raise ValueError(f"{label}を読み取れません。") from None
+    if kind == "video":
+        seconds = info.get("video_duration_seconds")
+    else:
+        stream = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+        if not stream:
+            raise ValueError(f"{label}に音声トラックがありません。")
+        duration = stream.get("duration")
+        seconds = float(duration) if duration and duration != "N/A" else info["duration_seconds"]
+    if seconds is None or not math.isfinite(seconds):
+        raise ValueError(f"{label}の長さを確認できません。")
+    # Tela v0.6.4 validate_ref_limits allows 0.1 s per clip for media rounding.
+    slack = 0.1
+    if not 2 - slack <= seconds <= 30 + slack:
+        raise ValueError(f"{label}は{seconds:g}秒です。1本2〜30秒にしてください。")
+    durations.append(seconds)
+    total = sum(durations)
+    if total > 60 + slack * len(durations):
+        raise ValueError(f"{label}を含めると合計{total:g}秒です。種類ごとに合計60秒までです。")
+
+
 def normalize_request(raw):
     from comfy_split import tela
 
@@ -58,7 +101,14 @@ def normalize_request(raw):
         refs = spec["refs"]
         if not isinstance(refs, list) or len(refs) > 16:
             raise ValueError("refs must be an array of at most 16 inputs")
-        spec["refs"] = [validate_relpath(ref, "refs", exts=tela.REF_EXTS) for ref in refs]
+        spec["refs"] = [validate_relpath(ref, f"refs[{i}]", exts=tela.REF_EXTS) for i, ref in enumerate(refs)]
+        counts = {"video": 0, "audio": 0}
+        for ref in spec["refs"]:
+            if kind := reference_kind(ref):
+                counts[kind] += 1
+                if counts[kind] > 10:
+                    label = "動画" if kind == "video" else "単独音声"
+                    raise ValueError(f"{ref} は11本目です。参照{label}は10本までです。")
     gpu = spec.pop("gpu", "auto")
     candidates = tela.allowed_gpus(spec)
     if gpu == "auto":

@@ -1177,7 +1177,10 @@ class Controller:
                         selected_gpu, gpu_reason = flashvsr.MODEL_GPUS[backend], f"{name} 専用 GPU"
                     submission = {"backend": backend, "gpu": selected_gpu, backend: arguments}
                     digest = body_digest(submission)
-                    probe_media = backend == "tela" and any(k in arguments for k in ("audio_window", "dub", "extend"))
+                    probe_media = backend == "tela" and (
+                        any(k in arguments for k in ("audio_window", "dub", "extend"))
+                        or (arguments["mode"] == "magi2" and bool(arguments.get("refs")))
+                    )
                     if probe_media or backend in ("stems", "voice"):
                         if (receipt := await self.existing_submission(key, submission, digest)) is not None:
                             return receipt
