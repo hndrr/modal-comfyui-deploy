@@ -82,7 +82,7 @@ ChatGPT 添付はクライアントが `file` を渡します。CLI では[フ�
 
 CLI の転送は、`upload_id + filename` で開始・再開位置を確認し、`upload_id + offset + data` で1 MiB以内の部分を送り、`upload_id + total_bytes` で確定します。同じ転送の再試行では `upload_id` を維持します。対応する入力形式は[利用ガイド](usage.md#手元のファイルを送る)を参照してください。
 
-GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` も従来どおり画像・音声・動画だけを対象にします。
+GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` は通常、画像・音声・動画を対象にします。`kind=speech` を指定すると WAV と Irodori の話者ファイル（`.voice.gguf`）を検索できます。
 
 ## 生成する・状況を見る・止める
 
