@@ -72,6 +72,12 @@ gemini mcp add --transport http comfyui-remote "https://<SPLIT_PUBLIC_HOST>/mcp"
 
 添付は `upload_media`、生成済みの出力は `reuse_output` で入力名を取得します。[モデルごとの指定方法](../guides/split-studio.md#画像生成と編集)に沿って生成し、返った `prompt_id` で `get_job_progress`、完了後に `get_image` を使います。`get_job_workflow` の `arguments` を再利用して別の画像を作るときは新しい `request_id` を付けます。
 
+## MAGI-2 482B で音声付き動画を生成する
+
+[Tela とモデルを準備した環境](../guides/magi2.md) では、`generate_magi2` を使って音声付き MP4 を作れます。
+
+> MAGI-2 で、風を受けてゆっくり回る赤い風車の動画を5秒作って。草の揺れる音を入れて、縦長の 9:16、540p にして。
+
 ## MiniMax-H3 で短い動画を生成する
 
 H3 のモデルと Turbo LoRA を用意した Split 環境では、チャットから次のように依頼できます。

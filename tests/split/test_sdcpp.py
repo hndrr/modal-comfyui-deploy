@@ -58,6 +58,16 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([Path(p).name for p in json.loads(values["lora_paths"])], adapters + [name])
                 self.assertEqual(json.loads(values["lora_strengths"]), [1.0]*len(adapters) + [-0.25])
 
+    def test_edit_uses_primary_mpo_dimensions_and_rejects_animation(self):
+        photo = Image.new("RGB", (768, 512))
+        photo.save(self.root / "phone.jpg", "MPO", save_all=True, append_images=[Image.new("RGB", (96, 64))])
+        args, *_ = sdcpp.normalize_request(dict(model="flux3_klein", mode="edit", prompt="cat", refs=["phone.jpg"]))
+        sdcpp.verify_request_files(args, models_root=self.root, input_root=self.root)
+        self.assertEqual((args["width"], args["height"]), (768, 512))
+        photo.save(self.root / "motion.png", save_all=True, append_images=[Image.new("RGB", photo.size, "white")])
+        with self.assertRaisesRegex(ValueError, "still image"):
+            sdcpp.verify_request_files({**args, "refs": ["motion.png"]}, models_root=self.root, input_root=self.root)
+
     def test_invalid_requests(self):
         for change in (dict(mode="edit"), dict(mode="style_reference", refs=["a.png"]*3),
                        dict(model="flux3_klein", mode="edit", refs=["a.png"]*11), dict(refs=["a.png"]),

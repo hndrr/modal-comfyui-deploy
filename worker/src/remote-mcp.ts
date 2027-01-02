@@ -24,7 +24,7 @@ import { AUDIO_PLAYER_URI, PREVIOUS_AUDIO_PLAYER_URIS } from "./audio-player.ts"
 import { audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedia, outputsOfKind, videoPartInputs, videoInputs, videoOutput, videoSchema } from "./media.ts";
 
 const dedicatedRoutes = new Map([
-  ["generate_h3","/_remote_mcp/h3"], ["generate_music","/_remote_mcp/music"],
+  ["generate_h3","/_remote_mcp/h3"], ["generate_magi2","/_remote_mcp/magi2"], ["generate_music","/_remote_mcp/music"],
   ["separate_stems","/_remote_mcp/stems"],
   ["transcribe_speech","/_remote_mcp/transcription"],
   ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
@@ -401,6 +401,17 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       scale:z.union([z.literal(2),z.literal(4)]).optional().describe("Width and height multiplier (default 2). 4 requires relayvsr."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
+  server.registerTool("generate_magi2",{_meta:dashboard("generate_magi2"),
+    description:"Generate an MP4 with synchronized audio using MAGI-2 482B on Tela v0.6.4+. Use plain text or a SandAI JSON prompt string. Optional first_frame pins the opening image. Refer to uploaded refs as figure_1, video_1 or audio_1 in order within each type (16 refs total). Videos and standalone audio clips are each limited to 10 per type, 2-30 seconds per clip and 60 seconds total per type. Defaults to EXL3, 540p 16:9, 25 fps, 5 seconds, 16 Euler steps. NVFP4 requires RTX-PRO-6000.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{
+      request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),prompt:z.string().min(1).max(32768),
+      checkpoint:z.enum(["exl3","nvfp4"]).optional(),gpu:z.enum(H3_GPUS).optional(),
+      resolution:z.enum(["540p","720p"]).optional(),aspect_ratio:z.enum(["16:9","9:16","4:3","3:4","1:1","21:9"]).optional(),
+      fps:z.union([z.literal(12.5),z.literal(25)]).optional(),seconds:z.int().min(1).max(15).optional(),
+      steps:z.int().min(1).max(100).optional(),sampler:z.enum(["euler","res_2s","dpmpp_2m","unipc"]).optional(),
+      seed:z.int().min(-1).max(4294967295).optional(),first_frame:relative.optional(),refs:z.array(relative).max(16).optional(),
+    }},a=>call("generate_magi2",a,browserOrigin));
   server.registerTool("generate_h3",{_meta:dashboard("generate_h3"),description:"Generate MiniMax-H3 video+audio (fl2va/ref2va) or stills (image) on the dedicated Tela GPU worker. For Viggle Remake character swaps and video edits, use ref2va with a guide video and reference images or visual RefMods. Returns prompt_id immediately. Inspect progress and outputs with get_job_progress, list_outputs, get_video and get_image. Use a unique request_id per new render and reuse it unchanged on retries. Input files must already be stored in split inputs (via upload_media, reuse_output or list_inputs).",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{

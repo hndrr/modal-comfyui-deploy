@@ -1,4 +1,4 @@
-"""Dedicated MiniMax-H3 inference backend powered by sfumato-ai/tela."""
+"""Dedicated MiniMax-H3 and MAGI-2 inference backend powered by sfumato-ai/tela."""
 
 import asyncio
 import base64
@@ -16,8 +16,10 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
+from comfy_split import magi2
 from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
 from comfy_split.state import write_json
 from comfy_split.storage import (
@@ -170,7 +172,7 @@ def _requires_ada(spec: dict) -> bool:
 
 
 def allowed_gpus(record_or_spec) -> tuple[str, ...]:
-    """Return Modal GPU names compatible with the quantization settings of this H3 job."""
+    """Return Modal GPU names compatible with the quantization settings of this Tela job."""
     spec = (
         record_or_spec.get("body", {}).get("tela")
         if isinstance(record_or_spec, dict) and "body" in record_or_spec
@@ -987,6 +989,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
 
 def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
     """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
+    if spec["mode"] == "magi2":
+        return magi2.verify_request_files(spec, models_root, input_root)
     require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
     precision = (spec.get("quant") or {}).get("text")
     encoders = (REQUIRED_TEXT_ENCODER,)
@@ -1071,6 +1075,12 @@ def verify_clip(path: Path, frames: int) -> None:
 
 
 def _media_checks(spec):
+    if spec["mode"] == "magi2":
+        durations = {"video": [], "audio": []}
+        visuals = []
+        for name in spec.get("refs", ()):
+            yield name, magi2.check_reference, (name, durations, visuals)
+        return
     # Several anchors may use different lengths of the same source.
     clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
     for clip in spec.get("extend", ()):
@@ -1092,7 +1102,8 @@ async def check_uploaded_media(spec, volume):
         for filename, check, value in _media_checks(spec):
             async with input_media._lock:
                 await volume.reload.aio()
-                source = require_existing_file(root, filename, "video") if filename else soundtrack_path(spec, root)
+                label = "ref" if spec["mode"] == "magi2" else "video"
+                source = require_existing_file(root, filename, label) if filename else soundtrack_path(spec, root)
                 local = Path(tmp) / source.name
                 await asyncio.to_thread(shutil.copyfile, source, local)
             await asyncio.to_thread(check, local, value)
@@ -1505,7 +1516,10 @@ class TelaServer:
                 await self.stop()
                 return False
             if self.process.poll() is not None:
-                tail = self.log_path.read_text(errors="replace")[-1000:] if self.log_path.exists() else ""
+                tail = ""
+                if self.log_path.exists():
+                    with self.log_path.open("rb") as log:
+                        tail = _log_tail(log, 1000)
                 code = self.process.returncode
                 await self.stop()
                 raise RuntimeError(f"tela serve exited with code {code}: {tail}".strip())
@@ -1523,8 +1537,32 @@ class TelaServer:
 server = TelaServer()
 
 
+ERROR_LIMIT = 1200
+
+
 def _truncate_error(message: str) -> str:
-    return (message or "tela execution failed")[:1200]
+    from comfy_split.modal_diagnostics import _TELA_SENSITIVE_LOG
+
+    # Filter whole lines before cutting the tail so no partial credential survives.
+    lines = []
+    for line in message.splitlines():
+        if _TELA_SENSITIVE_LOG.search(line):
+            line = "[REDACTED]"
+        else:
+            line = re.sub(r"(?i)(?:[a-z]:)?[/\\](?:home|users|root)[/\\].*", "[REDACTED]", line)
+        lines.append(line)
+    return ("\n".join(lines).rstrip() or "tela execution failed")[-ERROR_LIMIT:]
+
+
+def _log_tail(log, limit):
+    # A partial first line may have lost its credential label. Look one byte
+    # behind the UTF-8 window so a line starting exactly at the boundary survives.
+    start = max(0, log.seek(0, os.SEEK_END) - 4 * limit)
+    log.seek(max(0, start - 1))
+    tail = log.read()
+    if start:
+        tail = re.sub(rb"^[^\r\n]*", b"", tail).lstrip(b"\r\n")
+    return _truncate_error(tail.decode(errors="replace"))[-limit:] if tail else ""
 
 
 def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> dict:
@@ -1542,8 +1580,37 @@ def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> 
     }
 
 
+async def _render_cli(cmd, payload, output):
+    cmd.extend(["--output", str(output)])
+    for key, value in payload.items():
+        if key == "refs":
+            for ref in value:
+                cmd.extend(["--ref", ref])
+        elif key == "options":
+            for option in value:
+                cmd.append("--" + option)
+        elif key != "crf":
+            # Tela interprets both @file and plain filenames as local prompt files.
+            if key in ("prompt", "prompt_neg"):
+                path = output.with_name(key + ".txt")
+                path.write_text(value, encoding="utf-8")
+                value = "@" + str(path)
+            cmd.extend(["--" + key.replace("_", "-"), str(value)])
+    with output.with_suffix(".log").open("w+b") as log:
+        process = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log, start_new_session=True)
+        try:
+            if await process.wait():
+                raise RuntimeError(_log_tail(log, ERROR_LIMIT) or "Tela render failed")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
+    return {"ok": True}
+
+
 async def run_tela_worker(spec, events, commands, volumes, *, device=None):
-    """Execute one MiniMax-H3 job via resident `tela serve` and publish ComfyUI-compatible outputs."""
+    """Execute one Tela job and publish ComfyUI-compatible outputs."""
     import modal
 
     session_id = spec["id"]
@@ -1631,8 +1698,9 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
 
         await report_phase("initializing")
         exporting = "stop_after_step" in tela_spec
-        if exporting:
-            # Only the CLI can emit an AV latent. Release the resident model before loading it.
+        is_magi2 = tela_spec["mode"] == "magi2"
+        if exporting or is_magi2:
+            # CLI renders need the VRAM held by the resident H3 server.
             await server.stop()
             ready = True
         else:
@@ -1644,19 +1712,22 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
 
             job_tmp.mkdir(parents=True, exist_ok=True)
-            ext = "safetensors" if exporting else tela_spec["output_format"]
-            output_name = f"h3_{tela_spec['mode']}.{ext}"
+            ext = "mp4" if is_magi2 else "safetensors" if exporting else tela_spec["output_format"]
+            output_name = "magi2.mp4" if is_magi2 else f"h3_{tela_spec['mode']}.{ext}"
             local_out = job_tmp / output_name
-            payload = build_render_payload(tela_spec, local_out)
+            payload = magi2.render_payload(tela_spec) if is_magi2 else build_render_payload(tela_spec, local_out)
             gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
 
             exec_started_at = time.time()
             await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
             await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
 
-            if exporting:
-                from comfy_split.selflift import export_latent
-                render = export_latent(build_serve_command(tela_spec, listen=None), payload, local_out, tela_spec["stop_after_step"])
+            if is_magi2:
+                render = _render_cli(["tela", "render"], payload, local_out)
+            elif exporting:
+                cmd = build_serve_command(tela_spec, listen=None)
+                cmd.extend(["--stop-after-step", str(tela_spec["stop_after_step"])])
+                render = _render_cli(cmd, payload, local_out)
             elif ext == "mp4":
                 async def report_progress(percent):
                     await emit({"type": "event", "event": {"type": "progress", "data": {
@@ -1695,7 +1766,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                         local_out.write_bytes(content)
                         width, height = map(int, response["size"].split("x"))
                         response = {"ok": True, "width": width, "height": height, "frames": 1}
-                    if not response.get("ok") or not local_out.is_file():
+                    if not response.get("ok") or not local_out.is_file() or not local_out.stat().st_size:
                         raise RuntimeError(response.get("error") or "tela did not produce an output file")
                     exec_finished_at = time.time()
                     await report_phase("saving")

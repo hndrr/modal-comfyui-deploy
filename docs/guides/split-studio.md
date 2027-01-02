@@ -181,6 +181,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | メソッドとパス | 内容 |
 | --- | --- |
 | `POST /prompt/enhance` | Workers AI で H3 用のプロンプトを強化する。本文の `prompt` は4,000文字まで。画像の場合は `mode` に `image` を指定 |
+| `POST /jobs/magi2` | MAGI-2 482B で音声付き動画を生成する。本文は `generate_magi2` の引数（`request_id` を含む） |
 | `POST /jobs/h3` | H3 を生成する。本文は `generate_h3` の引数（`request_id` を含む） |
 | `POST /jobs/sdcpp` | [画像生成と編集](#画像生成と編集)。本文は `generate_sdcpp` の引数（`request_id` を含む） |
 | `GET /models/loras?offset=0` | 保存済み LoRA の候補。続きは `next_offset` を `offset` に渡す |
@@ -197,7 +198,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `POST /jobs/upscale` | 動画をアップスケールする。本文は `upscale_video` の引数 |
 | `GET /jobs?ids=<id>,<id>` | 指定したジョブ（最大64件）と実行中のジョブの状態 |
 | `GET /jobs/<prompt_id>` | 1件の進捗。文字起こしは完了時に `transcript` が入る。ほかの生成が完了していれば `outputs` に出力の一覧と取得用の `url` が入る。一覧を取得できなかったときは `outputs` が `null` になり、`outputs_error` に理由が入る |
-| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_sdcpp`・`generate_music`・`transcribe_speech`・`synthesize_speech`・`convert_voice`・`separate_stems`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
+| `POST /jobs/<prompt_id>/cancel` | ジョブを中止する。対象は `generate_h3`・`generate_magi2`・`generate_sdcpp`・`generate_music`・`transcribe_speech`・`synthesize_speech`・`convert_voice`・`separate_stems`・`upscale_video` のジョブだけで、ほかのジョブは 403 になる |
 | `GET /jobs/<prompt_id>/outputs/<index>` | 出力ファイル本体。`Range` に対応 |
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs/scenes` | 所有者専用。カット点を解析できる環境では `{"enabled":true}` を返す |
@@ -211,7 +212,8 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 - `upload_id` は、クライアントが決める64桁の小文字の16進数（`0-9a-f`）です。大文字を含むと 404 になります。上限は1ファイル 256 MiB です。
   - 内容が同じで名前が異なるファイルに同じ ID を使うと、2件目の開始時に 409 が返ります。ファイルの内容と名前の両方から ID を作ることを推奨します。
   - 例えば、ファイル内容の SHA-256（32バイト）に UTF-8 で符号化したファイル名を連結し、そのバイト列の SHA-256 を小文字の16進数で表します。
-- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_sdcpp`・`generate_music`・`transcribe_speech`・`synthesize_speech`・`convert_voice`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
+- 引数の意味と制約は [MCP ツールリファレンス](../mcp/tools.md) の `generate_h3`・`generate_magi2`・`generate_sdcpp`・`generate_music`・`transcribe_speech`・`synthesize_speech`・`convert_voice`・`upscale_video` と同じです。検証は Modal 側で一度だけ行い、不正な値は 409 と理由で返ります。
+- `POST /jobs/magi2` の参照画像・動画とラベルなどは[合計16,384トークンまで](magi2.md#参照画像と動画の上限)です。4032×3024の写真2枚は超過するため、縮小するか枚数を減らしてください。開始画像は別枠です。受付で超過が確定すると、ジョブ登録前に 409 と素材名・対処方法を返します。動画のフレーム数やラベルの長さによっては実行時に超過する場合もあります。
 - `request_id` は英数字・`_`・`-` の1〜96文字で、新しい依頼ごとに一意な値にします。再試行では同じ `request_id` と同じ内容を送ります。内容を変えて同じ `request_id` を送ると 409 になります。
 - 応答のステータスは次のとおりです。
   - 400: Worker が受け付けない形式。`request_id` や一覧の条件が不正な場合など

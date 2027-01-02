@@ -18,7 +18,7 @@ function entry(args:Args):Section{
   if(tool==="open_split_dashboard")return Object.hasOwn(labels,String(args.section))?args.section as Section:"jobs";
   if(isDirectMedia(tool)||["inspect_media","reuse_output","list_inputs","list_outputs","upload_media"].includes(tool))return "assets";
   if(["get_workflow","save_workflow","get_job_workflow","create_workflow","visualize_workflow","calculate"].includes(tool))return "workflows";
-  if(["enqueue_workflow","generate_h3","generate_sdcpp","generate_music","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
+  if(["enqueue_workflow","generate_h3","generate_magi2","generate_sdcpp","generate_music","upscale_video","queue","get_history","cancel_job","get_job_progress","get_modal_job_diagnostics"].includes(tool))return "jobs";
   return "admin";
 }
 const formApi:FormApi={

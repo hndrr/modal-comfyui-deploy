@@ -48,11 +48,23 @@ async def billing():
 
 # Suppress the entire log entry when it carries credentials. Redact before
 # truncating so the marker can occur after the portion we would otherwise show.
-_SENSITIVE_LOG = re.compile(
-    r"authorization|(?:bearer|basic)\s+\S+|cookie|api[-_ ]?key|access[-_ ]?key|password|secret|token(?![a-z])|credential"
+_SENSITIVE_LOG_FIELDS = (
+    r"authorization|(?:bearer|basic)\s+\S+|cookie|api[-_ ]?key|access[-_ ]?key|password|secret|credential"
     r"|modal[-_ ](?:proxy[-_ ])?key|cf-access-client|x-auth[-_]|x-amz-signature|x-goog-signature"
     r"|private[-_ ]key|https?://[^\s<>]*[?@]|[?&](?:sig|signature)="
-    r"|\b(?:sk-|hf_|as-|gh[pousr]_|github_pat_|AIza|AKIA|eyJ)[A-Za-z0-9._-]{8,}",
+)
+_LOG_KEY = r"\b(?:sk-|hf_|as-|gh[pousr]_|github_pat_|AIza|AKIA|eyJ)[A-Za-z0-9._-]"
+_SENSITIVE_LOG = re.compile(_SENSITIVE_LOG_FIELDS + r"|token(?![a-z])|" + _LOG_KEY + r"{8,}", re.IGNORECASE)
+
+# Tela reports model token counts and missing state dict keys. Keep those
+# diagnostics, but suppress credential fields, arguments and short key values.
+_TELA_SENSITIVE_LOG = re.compile(
+    rf"{_SENSITIVE_LOG_FIELDS}|{_LOG_KEY}+"
+    r"""|(?:token(?:[-_][\w-]+)?|passwd|auth|sig(?:nature)?)[\\"']*\s*[:=,]\s*\S"""
+    r"|(?:[-_]token|token[-_][\w-]+|\b(?:access|refresh|auth) ?token|privatekey)\s+\S"
+    r"""|token\s+["']\S|(?:^|:)\s*token\s+(?!(?:count|limit|expansion)\s*$)\S+\s*$"""
+    r"""|key[\\"']*\s*=|(?:^\s*|[-_\\"']|private)key[\\"']*\s*:"""
+    r"""|(?<![\w-])--?[\w-]*(?:token|key|passwd|auth|sig(?:nature)?)["']?(?:\s+|,\s*)\S""",
     re.IGNORECASE,
 )
 

@@ -1,4 +1,4 @@
-"""Focused unit and gateway tests for the dedicated MiniMax-H3 tela backend."""
+"""Focused unit and gateway tests for the dedicated Tela backend."""
 
 import asyncio
 import json
@@ -74,6 +74,21 @@ class TelaValidationTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_magi2_rejects_only_leading_cover_art(self):
+        from comfy_split import magi2
+
+        path = self.inputs / "guide.mp4"
+        video = {"codec_type": "video", "width": 320, "height": 240, "duration": "2"}
+        cover = {**video, "width": 4032, "height": 3024, "disposition": {"attached_pic": 1}}
+        with patch.object(production.subprocess, "run") as probe:
+            probe.return_value.returncode = 0
+            probe.return_value.stdout = json.dumps({"streams": [cover, video]})
+            with self.assertRaisesRegex(ValueError, "guide.mp4.*カバー画像.*本編"):
+                magi2.check_reference(path, (path.name, {"video": []}, []))
+            self.assertIn("stream_disposition=attached_pic", " ".join(probe.call_args.args[0]))
+            probe.return_value.stdout = json.dumps({"streams": [video, cover]})
+            magi2.check_reference(path, (path.name, {"video": []}, []))
 
     @patch.object(tela, "TELA_VERSION", (0, 5, 21))
     def test_continuation_and_guidance_are_per_job(self):
@@ -869,9 +884,11 @@ class TelaServerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(srv.process)
 
                 # Early crash surfaces exit code + log tail.
-                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", "import sys; print('boom'); sys.exit(3)"]):
-                    with self.assertRaisesRegex(RuntimeError, "code 3.*boom"):
+                script = "import sys; print('token=' + 'dummy' * 250); print('boom'); sys.exit(3)"
+                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", script]):
+                    with self.assertRaisesRegex(RuntimeError, r"code 3:[\s\S]*boom") as failure:
                         await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0)
+                    self.assertNotIn("dummy", str(failure.exception))
             finally:
                 await srv.stop()
 
@@ -901,6 +918,85 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         await api.start_server()
         self.addAsyncCleanup(api.close)
         return tela.TelaServer(port=api.port), requests, content
+
+    def test_error_preserves_model_diagnostics_but_hides_credential_values(self):
+        for message in (
+            "tela: magi2 prompt: vision token expansion exceeds 16384 token limit",
+            "tela: invalid token count at position 5",
+            "token limit",
+            "tela: missing key in model state dict",
+            "tela: missing key: blocks.0.weight",
+            "tela: attention key dimension does not match",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(tela._truncate_error(message), message)
+        for line in (
+            "Bearer dummy", "Authorization: Basic dummy", "HF_TOKEN: dummy", "token=dummy",
+            "MODAL_TOKEN_ID=dummy", "AWS_ACCESS_KEY_ID=dummy", "cookies: dummy",
+            '{"token_id":"dummy"}', '{"cookies":["dummy"]}', r'{\"token\":\"dummy\"}',
+            "token_id dummy", "Token dummy", 'token "dummy"',
+            "tela --token-id dummy", "password dummy", "secret dummy", "passwd=dummy",
+            "('Cookie', 'dummy')", "Modal-Proxy-Key dummy",
+            'config: {"api_key_comfy_org": "dummy"}', "{'access_token': 'dummy'}",
+            "tela --token dummy", "tela --api-key=dummy", "key=dummy", "API key dummy", "ACCESS_TOKEN dummy",
+            "https://example.test/input?sig=dummy", "https://user:dummy@example.test/",
+            "download failed for hf_dummy_value", "password=" + "dummy" * 300,
+        ):
+            with self.subTest(line=line[:30]):
+                self.assertEqual(tela._truncate_error(line + "\nmodel failed"), "[REDACTED]\nmodel failed")
+
+    async def test_cli_failure_keeps_final_cause_without_private_log_lines(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cause = "tela: magi2 prompt: vision token expansion exceeds 16384 token limit"
+        script = (f"print('progress\\n' * 900); print('Authorization: hidden'); "
+                  f"print('input: /home/test/input'); print('{cause}'); exit(1)")
+        with self.assertRaises(RuntimeError) as failure:
+            await tela._render_cli([sys.executable, "-c", script], {}, root / "clip.mp4")
+        saved = tela._truncate_error(str(failure.exception))
+        self.assertLessEqual(len(saved), 1200)
+        self.assertTrue(saved.rstrip().endswith(cause))
+        self.assertIn("input: [REDACTED]", saved)
+        self.assertNotIn("hidden", saved)
+        self.assertNotIn("/home/test", saved)
+
+        # The CLI byte window starts inside a single credential, with no following line.
+        with self.assertRaises(RuntimeError) as failure:
+            await tela._render_cli([sys.executable, "-c", "print('token=' + 'dummy' * 1200); exit(1)"], {}, root / "clip.mp4")
+        self.assertNotIn("dummy", tela._truncate_error(str(failure.exception)))
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_cli_publishes_video_without_starting_h3(self):
+        from comfy_split import magi2
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(tela, JOBS=root/"jobs", STATE=root/"state", OUTPUT=root/"output"))
+        self.enterContext(patch.dict(tela.MOUNTS, models=str(root/"models"), input=str(root/"input")))
+        spec, _, _ = magi2.normalize_request({"prompt": "@private.txt", "seed": 22, "refs": ["actor.png", "rain.wav"]})
+        server = tela.TelaServer()
+        server.stop = AsyncMock()
+        server.ensure_ready = AsyncMock()
+        vols = volume_mocks("input", "output", "data", "models")
+
+        async def render(*cmd, **kwargs):
+            self.assertEqual(cmd[:2], ("tela", "render"))
+            self.assertEqual(cmd[cmd.index("--checkpoint")+1], str(root/"models/magi2-482b/exl3"))
+            self.assertEqual(cmd[cmd.index("--text-encoder")+1],
+                             str(root/"models/text_encoders/qwen3.5_27b_w4a8_int.safetensors"))
+            self.assertEqual(Path(cmd[cmd.index("--prompt")+1][1:]).read_text(), "@private.txt")
+            self.assertEqual([cmd[i+1] for i, v in enumerate(cmd) if v == "--ref"],
+                             [str(root/"input/actor.png"), str(root/"input/rain.wav")])
+            Path(cmd[cmd.index("--output")+1]).write_bytes(b"movie")
+            return SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0)
+
+        with patch.object(tela, "server", server), patch.object(asyncio, "create_subprocess_exec", render):
+            result = await tela.run_tela_worker({"id": "33333333-3333-4333-8333-333333333333", "tela": spec},
+                                                SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=remote_mock([])), vols)
+        self.assertEqual(result["status"], "completed", result)
+        server.ensure_ready.assert_not_awaited()
+        entry = result["history"]["outputs"]["1"]["images"][0]
+        self.assertEqual(entry["format"], "video/mp4")
+        self.assertEqual((root/"output"/entry["subfolder"]/entry["filename"]).read_bytes(), b"movie")
+        vols["output"].commit.aio.assert_awaited_once()
 
     @patch.object(tela, "TELA_VERSION", (0, 5, 20))
     @patch.object(tela, "RESTRICTED_HTTP", True)
@@ -1435,6 +1531,141 @@ class TelaGatewayTests(AioHTTPTestCase):
             with patch.object(self.control, "read_result", return_value=None):
                 await self.control.dispatch_jobs()
             switch.assert_awaited_once_with(jobs["comfyui"], "RTX-PRO-6000", "自動")
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_reference_limits_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import magi2
+
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "limits"}
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for ext in ("mp4", "WAV"):
+            names = [f"clip{i}.{ext}" for i in range(11)]
+            magi2.normalize_request({"prompt": "rain", "refs": names[:10]})
+            with self.assertRaisesRegex(ValueError, "clip10.*10"):
+                magi2.normalize_request({"prompt": "rain", "refs": names})
+        for refs, seconds, reason in [
+            (["ref.png", "voice.wav"], 1, "voice.wav.*2.*30"),
+            (["guide.mp4"], 31, "guide.mp4.*2.*30"),
+            (["guide.mp4", "guide.mp4", "guide2.mp4"], 21, "guide2.mp4.*60"),
+            (["voice.wav", "voice.wav", "voice2.wav"], 21, "voice2.wav.*60"),
+            (["voice.wav"], None, "voice.wav"),
+        ]:
+            info = {"streams": [{"codec_type": "audio"}], "duration_seconds": seconds, "video_duration_seconds": seconds}
+            with self.subTest(refs=refs, seconds=seconds), patch.object(production, "probe_streams", return_value=info):
+                response = await self.client.post("/_remote_mcp/magi2", headers=headers, json={"prompt": "rain", "refs": refs})
+                self.assertEqual(response.status, 409)
+                self.assertRegex((await response.json())["error"], reason)
+        self.assertFalse(self.control.journal.data["jobs"])
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_vision_budget_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import magi2
+
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for _, _, files in magi2.releases("exl3"):
+            for _, filename in files:
+                target = self.models / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+        (self.models / magi2.WAN_VAE).touch()
+        photo = Image.new("L", (4032, 3024))
+        photo.save(self.inputs / "photo.jpg")
+        exif = Image.Exif()
+        exif[274] = 6
+        photo.save(self.inputs / "rotated.jpg", exif=exif)
+        photo.save(self.inputs / "phone.jpg", "MPO", save_all=True, exif=exif,
+                   append_images=[Image.new("L", (128, 96), 255)])
+        Image.new("L", (3024, 4032)).save(self.inputs / "portrait.jpg")
+
+        async def submit(key, refs, **extra):
+            headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": key}
+            return await self.client.post("/_remote_mcp/magi2", headers=headers,
+                                          json={"prompt": "rain", "refs": refs, **extra})
+
+        # The grid alone fills the cap, so even the mandatory prefix does not fit.
+        Image.new("L", (4096, 4096)).save(self.inputs / "full.jpg")
+        self.assertEqual((await submit("full", ["full.jpg"])).status, 409)
+        Image.new("RGB", (32, 32)).save(self.inputs / "motion.webp", save_all=True,
+                                       append_images=[Image.new("RGB", (32, 32), "white")])
+        response = await submit("motion", ["motion.webp"])
+        self.assertEqual(response.status, 409)
+        self.assertIn("静止画", (await response.json())["error"])
+        for second in ("portrait.jpg", "rotated.jpg", "phone.jpg"):
+            response = await submit("photos", ["photo.jpg", second])
+            self.assertEqual(response.status, 409)
+            reason = (await response.json())["error"]
+            for detail in (second, "11,844", "16,384", "縮小", "枚数"):
+                self.assertIn(detail, reason)
+
+        # Two images have at least five preceding tokens at the last budget check.
+        for name, cols, rows in (("a", 80, 81), ("b", 99, 100), ("c", 80, 85), ("d", 93, 103)):
+            Image.new("L", (cols * 32, rows * 32)).save(self.inputs / (name + ".png"))
+        self.assertEqual((await submit("over", ["a.png", "b.png"])).status, 409)  # 16,385
+        video = {"codec_type": "video", "width": 3840, "height": 2160}
+        with patch.object(production, "probe_streams", return_value={"streams": [video], "video_duration_seconds": 2}):
+            response = await submit("mixed", ["guide.mp4", "photo.jpg"])
+            self.assertEqual(response.status, 409)
+            self.assertIn("guide.mp4", (await response.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+        await self.control.dispatch_jobs()
+        self.tela_rtx.spawn.aio.assert_not_awaited()
+        self.tela_l40s.spawn.aio.assert_not_awaited()
+
+        self.assertEqual((await submit("limit", ["c.png", "d.png"])).status, 200)  # 16,384
+        self.assertEqual((await submit("one", ["photo.jpg"])).status, 200)
+        self.assertEqual((await submit("mpo", ["phone.jpg"])).status, 200)
+        # The unresized grid would exceed the cap. Tela scales it to 16,215.
+        Image.new("L", (7800, 6400)).save(self.inputs / "large.jpg")
+        self.assertEqual((await submit("scaled", ["large.jpg"])).status, 200)
+        self.assertEqual((await submit("start", ["rotated.jpg"], first_frame="photo.jpg")).status, 200)
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_requires_complete_shards_and_preserves_replay(self):
+        from PIL import Image
+        from comfy_split import magi2
+
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "magi2"}
+        url = "/_remote_mcp/magi2"
+        info = {"streams": [{"codec_type": "audio"}], "duration_seconds": 30, "video_duration_seconds": 30}
+        probe = self.enterContext(patch.object(production, "probe_streams", return_value=info))
+        raw = {"prompt": "figure_1 runs", "first_frame": "start.png",
+               "refs": ["guide.mp4", "ref.png", "voice.wav", "guide2.mp4", "voice2.wav"],
+               "checkpoint": "nvfp4", "fps": 12.5, "aspect_ratio": "9:16"}
+        self.assertEqual((await self.client.post(url, json=raw)).status, 403)
+        with patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)):
+            for _, _, files in magi2.releases("nvfp4"):
+                for _, filename in files:
+                    target = self.models / filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.touch()
+            (self.models / magi2.WAN_VAE).touch()
+            shard = self.models / magi2.ROOT / "nvfp4/model-00041-of-00041.safetensors"
+            shard.unlink()
+            self.assertEqual((await self.client.post(url, json=raw, headers=headers)).status, 409)
+            shard.touch()
+            for invalid in ({"gpu": "L40S"}, {"fps": 24}, {"refs": ["../file.png"]}, {"first_frame": "unknown.jpg"}):
+                self.assertEqual((await self.client.post(url, json={**raw, **invalid}, headers=headers)).status, 409)
+            self.assertFalse(self.control.journal.data["jobs"])
+            response = await self.client.post(url, json=raw, headers=headers)
+            self.assertEqual(response.status, 200)
+            key = (await response.json())["prompt_id"]
+            job = self.control.journal.data["jobs"][key]
+            self.assertEqual(tela.allowed_gpus(job), ("RTX-PRO-6000",))
+            replay = production.production("get_job_workflow", {"prompt_id": key}, self.control.journal.data["jobs"])
+            self.assertEqual(replay["tool"], "generate_magi2")
+            spec = job["body"]["tela"]
+            self.assertEqual(magi2.normalize_request(replay["arguments"])[0], spec)
+            self.assertGreater(spec["seed"], 0)
+            probe.reset_mock()
+            self.assertEqual((await (await self.client.post(url, json=raw, headers=headers)).json())["prompt_id"], key)
+            probe.assert_not_called()
+            payload = magi2.render_payload(spec)
+            self.assertTrue(payload["text_encoder"].is_file())
+            self.assertEqual(payload["first_frame"], self.inputs / "start.png")
 
     async def test_h3_endpoint_auth_idempotency_after_deletion_and_commit_rollback(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}

@@ -338,18 +338,24 @@ def _magi2_verify(path, source):
     max_containers=1,
     secrets=[modal.Secret.from_name("huggingface-secret")],
 )
-def preserve_magi2_assets():
-    """Install missing auxiliary files without flattening directories or overwriting models."""
+def preserve_magi2_assets(tela: str = ""):
+    """Install preview assets by default, or a complete Tela 482B release with --tela exl3 or nvfp4."""
     from huggingface_hub import HfApi, hf_hub_download
     from comfy_split.model_files import reserve
 
+    releases = MAGI2_RELEASES
+    if tela:
+        from comfy_split import magi2
+        if tela not in magi2.CHECKPOINTS:
+            raise ValueError("Select exl3 or nvfp4 for Tela MAGI-2")
+        releases = (*magi2.releases(tela), MAGI2_RELEASES[1])  # shared Wan 2.2 VAE
     volume.reload()
     stage = MODEL_DIR / ".split-mcp-downloads"
     if stage.is_symlink():
         raise ValueError("Invalid model staging directory")
     stage.mkdir(exist_ok=True)
     saved = []
-    for repo, revision, files in MAGI2_RELEASES:
+    for repo, revision, files in releases:
         metadata = {item.path: item for item in HfApi().get_paths_info(
             repo, [source for source, _ in files], revision=revision, expand=True)}
         if set(metadata) != {source for source, _ in files}:

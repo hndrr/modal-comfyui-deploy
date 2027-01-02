@@ -1,10 +1,6 @@
 """Private AV intermediates for manual Tela SelfLift. Only job IDs cross the API."""
-import asyncio
 import json
-import os
 import shutil
-import signal
-from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
@@ -16,36 +12,6 @@ from comfy_split.storage import MOUNTS
 def latent_path(job_id, lifted=False):
     suffix = ".lifted.safetensors" if lifted else ".safetensors"
     return Path(MOUNTS["data"]) / "selflift" / (str(UUID(job_id)) + suffix)
-
-
-async def export_latent(cmd, payload, output, step):
-    cmd.extend(["--stop-after-step", str(step), "--output", str(output)])
-    for key, value in payload.items():
-        if key == "refs":
-            for ref in value:
-                cmd.extend(["--ref", ref])
-        elif key == "options":
-            for option in value:
-                cmd.append("--" + option)
-        elif key != "crf":
-            # Tela interprets both @file and plain filenames as local prompt files.
-            if key in ("prompt", "prompt_neg"):
-                path = output.with_name(key + ".txt")
-                path.write_text(value, encoding="utf-8")
-                value = "@" + str(path)
-            cmd.extend(["--" + key.replace("_", "-"), str(value)])
-    with output.with_suffix(".log").open("w+b") as log:
-        process = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log, start_new_session=True)
-        try:
-            if await process.wait():
-                log.seek(max(0, log.tell() - 1500))
-                raise RuntimeError(log.read().decode(errors="replace") or "Tela latent export failed")
-        finally:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
-    return {"ok": True}
 
 
 def _schedule(spec):

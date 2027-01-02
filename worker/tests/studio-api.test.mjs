@@ -63,7 +63,7 @@ async function setup(t, bindings={}) {
         ?Response.json({error:"Timed out"},{status:504}):Response.json({cuts:[1,2]});
       return Response.json(data);
     }
-    if (path === "/_remote_mcp/h3") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    if (path === "/_remote_mcp/h3" || path === "/_remote_mcp/magi2") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
       if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
@@ -126,6 +126,14 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   assert.equal(submit.headers.get("Modal-Secret"), "secret");
   for (const name of ["CF-Access-Jwt-Assertion", "CF-Access-Client-Secret"]) assert.equal(submit.headers.get(name), null);
   assert.deepEqual(await submit.json(), edit);
+
+  const magi = {prompt:"figure_1 crosses the bridge",refs:["actor.png","rain.wav"],fps:12.5};
+  const video = await call("/studio/api/v1/jobs/magi2", service, {method:"POST",
+    body:JSON.stringify({request_id:"studio-magi2",...magi})});
+  assert.equal(video.status,200);
+  const render = hits.find(r=>r.url===origin+"/_remote_mcp/magi2");
+  assert.equal(render.headers.get("Idempotency-Key"),"remote-mcp:studio-magi2");
+  assert.deepEqual(await render.json(),magi);
 });
 
 test("retired Studio pages return 404 and the API still requires authorized same-origin writes", async t => {
