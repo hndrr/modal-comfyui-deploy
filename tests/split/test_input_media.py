@@ -1,6 +1,7 @@
 import hashlib
 import io
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,71 @@ class MediaTests(unittest.TestCase):
         stream = io.BytesIO()
         Image.new("RGB", (8, 8)).save(stream, "PNG")
         self.png = stream.getvalue()
+
+    def test_voice_upload_reuse_and_direct_cpu_synthesis(self):
+        from comfy_split import production, storage, voice
+
+        def string(value):
+            return struct.pack("<Q", len(value)) + value
+
+        def speaker(architecture=b"irodori-tts-voice", source=b"references", tensor=b"latent"):
+            header = struct.pack("<4sIQQ", b"GGUF", 3, 1, 8 if source == b"references" else 4)
+            for k, v in [(b"general.architecture", architecture), (b"irodori-tts-voice.source", source),
+                         (b"irodori-tts-voice.codec_sha256", b"0"*64)]:
+                header += string(k) + struct.pack("<I", 8) + string(v)
+            header += string(b"speech.layout") + struct.pack("<II", 4, 2)
+            if source == b"references":
+                header += string(b"irodori-tts-voice.references.seconds") + struct.pack("<IIQf", 9, 6, 1, 1.0)
+                header += string(b"irodori-tts-voice.references.sample_rates") + struct.pack("<IIQi", 9, 5, 1, 48000)
+                header += string(b"irodori-tts-voice.normalized") + struct.pack("<I?", 7, True)
+                header += string(b"irodori-tts-voice.lufs") + struct.pack("<If", 6, -16)
+            header += string(tensor) + struct.pack("<IQQIQ", 2, 32, 24, 0, 0)
+            return header + bytes(-len(header) % 32 + 32 * 24 * 4)
+
+        self.enterContext(patch.dict(storage.MOUNTS, input=str(self.root)))
+        (self.root / "voice").mkdir()
+        (self.root / "voice" / voice.WEIGHTS["irodori_cpu"][1]).write_bytes(b"GGUF")
+        data = speaker()
+        self.t.apply("status", "actor.VOICE.GGUF")
+        self.t.apply("part", data=data)
+        saved = self.t.apply("finish", total=len(data))
+        self.assertEqual(saved, self.t.apply("finish", total=len(data)))
+        name = saved["filename"]
+        self.assertTrue(name.endswith(".voice.gguf"))
+        self.assertEqual((self.root / name).read_bytes(), data)
+        (self.root / "ref.wav").touch()
+        self.assertEqual([i["filename"] for i in production.production("list_inputs", {"kind":"speech"}, {})["items"]],
+                         [name, "ref.wav"])
+        self.assertEqual(production.production("list_inputs", {"kind":"audio"}, {})["total"], 1)
+        request = dict(device="CPU", voice_ref=name, duration=1, text="こんにちは")
+        args = voice.normalize_request("synthesize_speech", request)[0]
+        voice.check_inputs(args)
+        cmd = voice.command(args, self.root, self.root / "out.wav")
+        self.assertEqual(cmd[:2], ["irodori-cpu", "say"])
+        self.assertEqual(Path(cmd[cmd.index("--voice")+1]), (self.root / name).resolve())
+        for task, payload in [("synthesize_speech", dict(request, device="L4")),
+                              ("synthesize_speech", dict(request, voice_ref="../" + name)),
+                              ("transcribe_speech", {"filename":name}),
+                              ("convert_voice", {"filename":"ref.wav", "voice_ref":name})]:
+            with self.assertRaises(ValueError):
+                voice.normalize_request(task, payload)
+
+        (self.root / name).write_bytes(speaker(source=b"embedding", tensor=b"speaker"))
+        voice.check_inputs(args)
+        (self.root / name).write_bytes(data[:50])
+        with self.assertRaisesRegex(ValueError, "Irodori"):
+            voice.check_inputs(args)
+        with self.assertRaises(web.HTTPBadRequest):
+            Transfers(self.root, "b"*64).apply("status", "model.gguf")
+        for invalid in (self.png, data[:-1], speaker(b"irodori-tts"), speaker(source=b"embedding"),
+                        data.replace(b"GGUF", b"RIFF")):
+            with self.subTest(size=len(invalid)):
+                transfer = Transfers(self.root, hashlib.sha256(invalid).hexdigest())
+                transfer.apply("status", "bad.voice.gguf")
+                transfer.apply("part", data=invalid)
+                with self.assertRaises(web.HTTPBadRequest):
+                    transfer.apply("finish", total=len(invalid))
+        self.assertEqual(list(self.root.glob("*.gguf")), [self.root / name])
 
     def test_resume_replay_and_publish(self):
         self.t.apply("status", "photo.png")

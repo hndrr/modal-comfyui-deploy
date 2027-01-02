@@ -57,6 +57,8 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 {"request_id":"speech-auto-001","text":"今日は晴れです。","duration":2.5,"device":"CPU"}
 ```
 
+**手元の話者ファイルを使う**　CPU では Irodori-TTS の `.voice.gguf`（8 MiB まで）も入力としてアップロードできます。アップロードで受け取った `filename` を `voice_ref` に指定し、`device` を `CPU` にします。`irodori-cpu say --voice` にそのまま渡すため、元の WAV や話者ファイルの再作成は不要です。モデル本体の GGUF は登録できません。使用するモデルとは異なるコーデックの話者ファイルは合成時に拒否されます。GPU は引き続き参照 WAV を使います。
+
 更新時は Split 本体、Worker の順に反映します。認証済みの `GET /studio/api/v1/voice-capabilities` が `speech_without_reference: true` を返すと Studio から参照音声を省略できます。
 
 本文の上限は1,000バイト（かな・漢字で約333文字）です。1文字（Unicode コードポイント）ごとに、元の形と NFKC 正規化後の UTF-8 バイト数の大きい方を足します。結合記号（U+0300〜U+036F）は、直前の文字との組み合わせで長くなる場合に備えて、1個につきさらに3バイトを加えます。合成ツールには「すご～い！」などの原文をそのまま渡します。

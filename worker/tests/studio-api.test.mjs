@@ -66,6 +66,7 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/h3" || path === "/_remote_mcp/magi2" || path === "/_remote_mcp/ideogram") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
+      if (name === "list_inputs") return Response.json({items:[],kind:args.kind});
       if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
       if (name === "get_job_workflow" && args.prompt_id===SD) return Response.json({tool:"generate_sdcpp",workflow:null});
       if (name === "get_job_workflow" && args.prompt_id===STEMS) return Response.json({tool:"separate_stems",workflow:null});
@@ -225,11 +226,13 @@ test("voice jobs require owner or registered service authentication and preserve
   const unknown=await sign({sub:"",common_name:"other.access"});
   const capabilities="/studio/api/v1/voice-capabilities";
   assert.equal((await call(capabilities,other)).status,403);
-  assert.deepEqual(await (await call(capabilities,owner)).json(),{speech_without_reference:true});
+  assert.deepEqual(await (await call(capabilities,owner)).json(),{speech_without_reference:true,speech_voice_gguf:true});
   assert.equal(hits.length,0);
+  assert.equal((await (await call("/studio/api/v1/inputs?kind=speech",owner)).json()).kind,"speech");
   for (const [route,args] of [["speech",{text:"音声のみ",duration:2,device:"CPU"}],
                              ["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
                              ["speech",{text:"今夜",duration:1.5,voice_ref:"ref.wav",device:"CPU"}],
+                             ["speech",{text:"今夜",duration:1.5,voice_ref:"sora.voice.gguf",device:"CPU"}],
                              ["transcription",{filename:"source.wav"}],
                              ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
     const url="/studio/api/v1/jobs/"+route;

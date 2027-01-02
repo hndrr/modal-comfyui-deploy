@@ -163,7 +163,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   try {
     if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
     if (parts.join("/") === "voice-capabilities" && method === "GET")
-      return json({speech_without_reference:true});
+      return json({speech_without_reference:true,speech_voice_gguf:true});
     if (parts[0] === "library" || parts[0] === "projects") {
       const [resource,id,index]=parts;
       if(id!==undefined&&!UUID.test(id))return json({error:"Invalid ID"},400);
@@ -286,9 +286,9 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       // Empty parameters mean "not set"; the rest is checked here so mistakes return 400.
       const args:Record<string,unknown> = {}, kind = q.get("kind") || undefined, query = q.get("query") || undefined;
       const offset = q.get("offset") || undefined, limit = q.get("limit") || undefined;
-      if (kind !== undefined && !["image","audio","video"].includes(kind) || (query?.length ?? 0) > 120 ||
+      if (kind !== undefined && !["image","audio","video","speech"].includes(kind) || (query?.length ?? 0) > 120 ||
           offset !== undefined && !/^\d{1,9}$/.test(offset) || limit !== undefined && !(/^\d{1,3}$/.test(limit) && +limit >= 1 && +limit <= 100))
-        return json({error:"kind is image, audio or video; query is up to 120 characters; offset >= 0; limit is 1-100."}, 400);
+        return json({error:"kind is image, audio, video or speech; query is up to 120 characters; offset >= 0; limit is 1-100."}, 400);
       Object.assign(args, {kind, query, offset:offset && +offset, limit:limit && +limit});
       return reply(await run("list_inputs", Object.fromEntries(Object.entries(args).filter(([,v]) => v !== undefined))));
     }

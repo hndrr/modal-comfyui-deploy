@@ -339,7 +339,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     server.registerTool(name,{_meta:dashboard(name),description:tool.description+(delivery && name==="list_outputs" ? " Adds existing delivery copies only, without transferring files. Pages are capped at 32 outputs; follow next_offset." : ""),annotations:{readOnlyHint:!tool.write,destructiveHint:tool.write && name!=="reuse_output",openWorldHint:name==="add_model" || name==="change_node" || !!delivery && name==="list_outputs"},
       inputSchema:tool.inputs},(a:Record<string,unknown>)=>call(name,a));
   }
-  server.registerTool("upload_media",{description:"Save an attached image, audio file or video (up to 256 MiB) to split inputs. Returns the loader filename. CLI clients use resumable parts; never pass local paths.",
+  server.registerTool("upload_media",{description:"Save an image, audio file or video (up to 256 MiB), or an Irodori .voice.gguf speaker (up to 8 MiB), to split inputs. Returns the loader filename. CLI clients use resumable parts; never pass local paths.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:true},
     _meta:{...dashboard("upload_media"),"openai/fileParams":["file"]},inputSchema:uploadInputs},a=>call("upload_media",a,undefined,blobHosts));
   server.registerTool("list_models",{_meta:dashboard("list_models"),description:"List saved model categories or files with sizes and modification times, without starting ComfyUI. Storage files are not guaranteed to be recognized by ComfyUI. Use source:runtime to check its actual registered models. Supports paging and substring search.",annotations:read,inputSchema:modelInputs}, a=>call("list_models",a));
@@ -387,7 +387,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:`Synthesize Japanese text with Irodori-TTS v5 Small MF. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply target duration in seconds. Omit voice_ref for an automatic voice, or provide an uploaded 0.5-60 second PCM WAV to match a speaker. Long GPU requests may be split at sentence boundaries. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
+    description:`Synthesize Japanese text with Irodori-TTS v5 Small MF. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply target duration in seconds. Omit voice_ref for an automatic voice, or provide an uploaded 0.5-60 second PCM WAV to match a speaker. On CPU you can also pass an uploaded Irodori .voice.gguf speaker directly as voice_ref. Long GPU requests may be split at sentence boundaries. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
     annotations:voiceAnnotations,
     inputSchema:{...voiceRequest,voice_ref:relative.optional(),device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
