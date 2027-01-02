@@ -78,6 +78,8 @@ Split のデプロイ時に Tela の公式最新安定版を選び、Linux 配�
 
 画像や動画を参照する Ref2VA は v0.6.1 で `cannot upgrade shared ledger gate` というエラーで失敗します。この問題は v0.6.2 で修正されました。自動選択では最新安定版が v0.6.1 の場合に限り、v0.6.0 を使います。`SPLIT_TELA_VERSION` で明示したタグはそのまま使います。
 
+Tela v0.6.3 と v0.6.4 では、H3 のプロンプトに `##` や `###`、行頭の `#create` などがあると、v0.6.2 までとはトークンの分け方が変わります。同じシードでも以前と違う動画になることがあります（[Tela #629](https://github.com/sfumato-ai/tela/issues/629)）。こうした表記を避けるか、`SPLIT_TELA_VERSION=v0.6.2` を指定して Split を再デプロイしてください。
+
 配布元の SHA-256 に加え、検証済みの版は [`TELA_VERIFIED_SHA256`](../../comfy_split/release.py) とも照合します。未登録の安定版は配布元の値で照合します。
 
 Tela v0.5.22 をまたぐ更新や、Spectral Tracing、`speed`、`prefix_noise_aug` のいずれかに未対応の版への切り戻しでは、新規ジョブの投入を止め、待機中・実行中の H3 ジョブがなくなってから切り替えてください。キューを引き継ぐと、受付時と異なる重みで `int4` が実行されたり、`spectral` の指定が無視されたり、生成が失敗したりする場合があります。`speed` は v0.5.24 以降、`prefix_noise_aug` は v0.6.0 以降で使えます。
