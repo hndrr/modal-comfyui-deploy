@@ -1075,6 +1075,12 @@ def verify_clip(path: Path, frames: int) -> None:
 
 
 def _media_checks(spec):
+    if spec["mode"] == "magi2":
+        durations = {"video": [], "audio": []}
+        for name in spec.get("refs", ()):
+            if kind := magi2.reference_kind(name):
+                yield name, magi2.check_reference, (name, kind, durations[kind])
+        return
     # Several anchors may use different lengths of the same source.
     clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
     for clip in spec.get("extend", ()):
@@ -1096,7 +1102,8 @@ async def check_uploaded_media(spec, volume):
         for filename, check, value in _media_checks(spec):
             async with input_media._lock:
                 await volume.reload.aio()
-                source = require_existing_file(root, filename, "video") if filename else soundtrack_path(spec, root)
+                label = "ref" if spec["mode"] == "magi2" else "video"
+                source = require_existing_file(root, filename, label) if filename else soundtrack_path(spec, root)
                 local = Path(tmp) / source.name
                 await asyncio.to_thread(shutil.copyfile, source, local)
             await asyncio.to_thread(check, local, value)
@@ -1527,8 +1534,21 @@ class TelaServer:
 server = TelaServer()
 
 
+ERROR_LIMIT = 1200
+
+
 def _truncate_error(message: str) -> str:
-    return (message or "tela execution failed")[:1200]
+    from comfy_split.modal_diagnostics import _SENSITIVE_LOG
+
+    # Filter whole lines before cutting the tail so no partial credential survives.
+    lines = []
+    for line in message.splitlines():
+        if _SENSITIVE_LOG.search(line):
+            line = "[REDACTED]"
+        else:
+            line = re.sub(r"(?i)(?:[a-z]:)?[/\\](?:home|users|root)[/\\].*", "[REDACTED]", line)
+        lines.append(line)
+    return ("\n".join(lines).rstrip() or "tela execution failed")[-ERROR_LIMIT:]
 
 
 def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> dict:
@@ -1566,8 +1586,13 @@ async def _render_cli(cmd, payload, output):
         process = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log, start_new_session=True)
         try:
             if await process.wait():
-                log.seek(max(0, log.tell() - 1500))
-                raise RuntimeError(log.read().decode(errors="replace") or "Tela render failed")
+                # Allow up to four UTF-8 bytes per character. Skip a partial log line.
+                start = max(0, log.tell() - 4 * ERROR_LIMIT)
+                log.seek(start)
+                tail = log.read()
+                if start and b"\n" in tail.rstrip():
+                    tail = tail.partition(b"\n")[2]
+                raise RuntimeError(tail.decode(errors="replace") or "Tela render failed")
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):

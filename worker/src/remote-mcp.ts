@@ -402,7 +402,7 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
   server.registerTool("generate_magi2",{_meta:dashboard("generate_magi2"),
-    description:"Generate an MP4 with synchronized audio using MAGI-2 482B on Tela v0.6.4+. Use plain text or a SandAI JSON prompt string. Optional first_frame pins the opening image. Refer to uploaded refs as figure_1, video_1 or audio_1. Defaults to EXL3, 540p 16:9, 25 fps, 5 seconds, 16 Euler steps. NVFP4 requires RTX-PRO-6000.",
+    description:"Generate an MP4 with synchronized audio using MAGI-2 482B on Tela v0.6.4+. Use plain text or a SandAI JSON prompt string. Optional first_frame pins the opening image. Refer to uploaded refs as figure_1, video_1 or audio_1 in order within each type (16 refs total). Videos and standalone audio clips are each limited to 10 per type, 2-30 seconds per clip and 60 seconds total per type. Defaults to EXL3, 540p 16:9, 25 fps, 5 seconds, 16 Euler steps. NVFP4 requires RTX-PRO-6000.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
     inputSchema:{
       request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),prompt:z.string().min(1).max(32768),
