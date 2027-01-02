@@ -1,4 +1,4 @@
-"""Focused unit and gateway tests for the dedicated MiniMax-H3 tela backend."""
+"""Focused unit and gateway tests for the dedicated Tela backend."""
 
 import asyncio
 import json
@@ -902,6 +902,38 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(api.close)
         return tela.TelaServer(port=api.port), requests, content
 
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_cli_publishes_video_without_starting_h3(self):
+        from comfy_split import magi2
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(tela, JOBS=root/"jobs", STATE=root/"state", OUTPUT=root/"output"))
+        self.enterContext(patch.dict(tela.MOUNTS, models=str(root/"models"), input=str(root/"input")))
+        spec, _, _ = magi2.normalize_request({"prompt": "@private.txt", "seed": 22, "refs": ["actor.png", "rain.wav"]})
+        server = tela.TelaServer()
+        server.stop = AsyncMock()
+        server.ensure_ready = AsyncMock()
+        vols = volume_mocks("input", "output", "data", "models")
+
+        async def render(*cmd, **kwargs):
+            self.assertEqual(cmd[:2], ("tela", "render"))
+            self.assertEqual(cmd[cmd.index("--checkpoint")+1], str(root/"models/magi2-482b/exl3"))
+            self.assertEqual(Path(cmd[cmd.index("--prompt")+1][1:]).read_text(), "@private.txt")
+            self.assertEqual([cmd[i+1] for i, v in enumerate(cmd) if v == "--ref"],
+                             [str(root/"input/actor.png"), str(root/"input/rain.wav")])
+            Path(cmd[cmd.index("--output")+1]).write_bytes(b"movie")
+            return SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0)
+
+        with patch.object(tela, "server", server), patch.object(asyncio, "create_subprocess_exec", render):
+            result = await tela.run_tela_worker({"id": "33333333-3333-4333-8333-333333333333", "tela": spec},
+                                                SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=remote_mock([])), vols)
+        self.assertEqual(result["status"], "completed", result)
+        server.ensure_ready.assert_not_awaited()
+        entry = result["history"]["outputs"]["1"]["images"][0]
+        self.assertEqual(entry["format"], "video/mp4")
+        self.assertEqual((root/"output"/entry["subfolder"]/entry["filename"]).read_bytes(), b"movie")
+        vols["output"].commit.aio.assert_awaited_once()
+
     @patch.object(tela, "TELA_VERSION", (0, 5, 20))
     @patch.object(tela, "RESTRICTED_HTTP", True)
     async def test_selflift_cli_stop_and_private_resume(self):
@@ -1435,6 +1467,43 @@ class TelaGatewayTests(AioHTTPTestCase):
             with patch.object(self.control, "read_result", return_value=None):
                 await self.control.dispatch_jobs()
             switch.assert_awaited_once_with(jobs["comfyui"], "RTX-PRO-6000", "自動")
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_requires_complete_shards_and_preserves_replay(self):
+        from comfy_split import magi2
+
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "magi2"}
+        url = "/_remote_mcp/magi2"
+        raw = {"prompt": "figure_1 runs", "first_frame": "start.png", "refs": ["ref.png", "voice.wav"],
+               "checkpoint": "nvfp4", "fps": 12.5, "aspect_ratio": "9:16"}
+        self.assertEqual((await self.client.post(url, json=raw)).status, 403)
+        with patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)):
+            for _, _, files in magi2.releases("nvfp4"):
+                for _, filename in files:
+                    target = self.models / filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.touch()
+            (self.models / magi2.WAN_VAE).touch()
+            shard = self.models / magi2.ROOT / "nvfp4/model-00041-of-00041.safetensors"
+            shard.unlink()
+            self.assertEqual((await self.client.post(url, json=raw, headers=headers)).status, 409)
+            shard.touch()
+            for invalid in ({"gpu": "L40S"}, {"fps": 24}, {"refs": ["../file.png"]}, {"first_frame": "unknown.jpg"}):
+                self.assertEqual((await self.client.post(url, json={**raw, **invalid}, headers=headers)).status, 409)
+            self.assertFalse(self.control.journal.data["jobs"])
+            response = await self.client.post(url, json=raw, headers=headers)
+            self.assertEqual(response.status, 200)
+            key = (await response.json())["prompt_id"]
+            job = self.control.journal.data["jobs"][key]
+            self.assertEqual(tela.allowed_gpus(job), ("RTX-PRO-6000",))
+            replay = production.production("get_job_workflow", {"prompt_id": key}, self.control.journal.data["jobs"])
+            self.assertEqual(replay["tool"], "generate_magi2")
+            spec = job["body"]["tela"]
+            self.assertEqual(magi2.normalize_request(replay["arguments"])[0], spec)
+            self.assertGreater(spec["seed"], 0)
+            self.assertEqual((await (await self.client.post(url, json=raw, headers=headers)).json())["prompt_id"], key)
+            payload = magi2.render_payload(spec)
+            self.assertEqual(payload["first_frame"], self.inputs / "start.png")
 
     async def test_h3_endpoint_auth_idempotency_after_deletion_and_commit_rollback(self):
         mounts = {**gateway.storage.MOUNTS, "models": str(self.models), "input": str(self.inputs)}

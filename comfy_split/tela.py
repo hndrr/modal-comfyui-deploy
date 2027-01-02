@@ -1,4 +1,4 @@
-"""Dedicated MiniMax-H3 inference backend powered by sfumato-ai/tela."""
+"""Dedicated MiniMax-H3 and MAGI-2 inference backend powered by sfumato-ai/tela."""
 
 import asyncio
 import base64
@@ -16,8 +16,10 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
+from comfy_split import magi2
 from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
 from comfy_split.state import write_json
 from comfy_split.storage import (
@@ -170,7 +172,7 @@ def _requires_ada(spec: dict) -> bool:
 
 
 def allowed_gpus(record_or_spec) -> tuple[str, ...]:
-    """Return Modal GPU names compatible with the quantization settings of this H3 job."""
+    """Return Modal GPU names compatible with the quantization settings of this Tela job."""
     spec = (
         record_or_spec.get("body", {}).get("tela")
         if isinstance(record_or_spec, dict) and "body" in record_or_spec
@@ -987,6 +989,8 @@ def normalize_request(raw) -> tuple[dict, str, str]:
 
 def verify_request_files(spec: dict, *, models_root: Path, input_root: Path) -> None:
     """Confirm all referenced model, required codec VAE, and input files exist under their Volume roots."""
+    if spec["mode"] == "magi2":
+        return magi2.verify_request_files(spec, models_root, input_root)
     require_existing_file(models_root / "diffusion_models", spec["checkpoint"], "checkpoint")
     precision = (spec.get("quant") or {}).get("text")
     encoders = (REQUIRED_TEXT_ENCODER,)
@@ -1542,8 +1546,38 @@ def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> 
     }
 
 
+async def _render_cli(cmd, payload, output):
+    cmd.extend(["--output", str(output)])
+    for key, value in payload.items():
+        if key == "refs":
+            for ref in value:
+                cmd.extend(["--ref", ref])
+        elif key == "options":
+            for option in value:
+                cmd.append("--" + option)
+        elif key != "crf":
+            # Tela interprets both @file and plain filenames as local prompt files.
+            if key in ("prompt", "prompt_neg"):
+                path = output.with_name(key + ".txt")
+                path.write_text(value, encoding="utf-8")
+                value = "@" + str(path)
+            cmd.extend(["--" + key.replace("_", "-"), str(value)])
+    with output.with_suffix(".log").open("w+b") as log:
+        process = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log, start_new_session=True)
+        try:
+            if await process.wait():
+                log.seek(max(0, log.tell() - 1500))
+                raise RuntimeError(log.read().decode(errors="replace") or "Tela render failed")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
+    return {"ok": True}
+
+
 async def run_tela_worker(spec, events, commands, volumes, *, device=None):
-    """Execute one MiniMax-H3 job via resident `tela serve` and publish ComfyUI-compatible outputs."""
+    """Execute one Tela job and publish ComfyUI-compatible outputs."""
     import modal
 
     session_id = spec["id"]
@@ -1631,8 +1665,9 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
 
         await report_phase("initializing")
         exporting = "stop_after_step" in tela_spec
-        if exporting:
-            # Only the CLI can emit an AV latent. Release the resident model before loading it.
+        is_magi2 = tela_spec["mode"] == "magi2"
+        if exporting or is_magi2:
+            # CLI renders need the VRAM held by the resident H3 server.
             await server.stop()
             ready = True
         else:
@@ -1644,19 +1679,22 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
             print(json.dumps({"event": "tela_ready", "id": session_id, "device": device, "seconds": round(time.monotonic() - started, 3)}), flush=True)
 
             job_tmp.mkdir(parents=True, exist_ok=True)
-            ext = "safetensors" if exporting else tela_spec["output_format"]
-            output_name = f"h3_{tela_spec['mode']}.{ext}"
+            ext = "mp4" if is_magi2 else "safetensors" if exporting else tela_spec["output_format"]
+            output_name = "magi2.mp4" if is_magi2 else f"h3_{tela_spec['mode']}.{ext}"
             local_out = job_tmp / output_name
-            payload = build_render_payload(tela_spec, local_out)
+            payload = magi2.render_payload(tela_spec) if is_magi2 else build_render_payload(tela_spec, local_out)
             gen_timeout = int(os.environ.get("SPLIT_GENERATION_TIMEOUT", "1800"))
 
             exec_started_at = time.time()
             await emit({"type": "event", "event": {"type": "execution_start", "data": {"prompt_id": session_id, "timestamp": int(exec_started_at * 1000)}}})
             await emit({"type": "event", "event": {"type": "executing", "data": {"prompt_id": session_id, "node": "1"}}})
 
-            if exporting:
-                from comfy_split.selflift import export_latent
-                render = export_latent(build_serve_command(tela_spec, listen=None), payload, local_out, tela_spec["stop_after_step"])
+            if is_magi2:
+                render = _render_cli(["tela", "render"], payload, local_out)
+            elif exporting:
+                cmd = build_serve_command(tela_spec, listen=None)
+                cmd.extend(["--stop-after-step", str(tela_spec["stop_after_step"])])
+                render = _render_cli(cmd, payload, local_out)
             elif ext == "mp4":
                 async def report_progress(percent):
                     await emit({"type": "event", "event": {"type": "progress", "data": {
@@ -1695,7 +1733,7 @@ async def run_tela_worker(spec, events, commands, volumes, *, device=None):
                         local_out.write_bytes(content)
                         width, height = map(int, response["size"].split("x"))
                         response = {"ok": True, "width": width, "height": height, "frames": 1}
-                    if not response.get("ok") or not local_out.is_file():
+                    if not response.get("ok") or not local_out.is_file() or not local_out.stat().st_size:
                         raise RuntimeError(response.get("error") or "tela did not produce an output file")
                     exec_finished_at = time.time()
                     await report_phase("saving")

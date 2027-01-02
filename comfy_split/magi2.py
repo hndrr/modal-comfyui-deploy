@@ -1,0 +1,95 @@
+"""Tela MAGI-2 482B. Its sharded weights and codecs are separate from MAGI-2-preview."""
+from pathlib import Path
+
+from comfy_split.dedicated import require_existing_file, validate_relpath
+from comfy_split.storage import MOUNTS
+
+NODE = "TelaMagi2"
+CHECKPOINTS = {
+    "exl3": ("sfumato-ai/MAGI-2-UD-EXL3-2.5", "0c79477973a1a3b74062dcd38325bce049109f1a"),
+    "nvfp4": ("sfumato-ai/MAGI-2-Dynamic-NVFP4", "b9b1d2c51195c06da0d3b8f72bbf4ad350c6b2c7"),
+}
+ROOT = "magi2-482b"
+WAN_VAE = "vae/wan2.2_vae.safetensors"
+ENCODER = "qwen3.5_27b_w4a8_int.safetensors"
+AUDIO_VAE = "magi2_audio_vae.safetensors"
+
+
+def releases(checkpoint):
+    repo, revision = CHECKPOINTS[checkpoint]
+    files = ["config.json", "model.safetensors.index.json", "audio_latent_stats.safetensors",
+             *(f"model-{i:05d}-of-00041.safetensors" for i in range(1, 42))]
+    return (
+        (repo, revision, [(name, f"{ROOT}/{checkpoint}/{name}") for name in files]),
+        ("Alissonerdx/MAGI-2-ComfyUI", "fe39e0a6d0e597fe7bbad452e1021af36359c092",
+         [(name, f"{ROOT}/{name}") for name in (ENCODER, AUDIO_VAE)]),
+        ("Qwen/Qwen3.5-27B", "81a287ca484a5e71148f5beb7f367bb5286d70f9",
+         [(name, f"{ROOT}/qwen35-meta/{name}") for name in ("tokenizer.json", "config.json")]),
+        ("sand-ai/MAGI-2-TurboVAED", "e71461270f40d2d3f0105961213ba959e06d668b",
+         [(name, f"{ROOT}/turbo-vaed/{name}") for name in ("model.safetensors", "config.json")]),
+    )
+
+
+def normalize_request(raw):
+    from comfy_split import tela
+
+    if tela.TELA_VERSION < (0, 6, 4):
+        raise ValueError("MAGI-2 requires Tela v0.6.4 or newer")
+    defaults = {"checkpoint": "exl3", "resolution": "540p", "aspect_ratio": "16:9", "fps": 25,
+                "seconds": 5, "steps": 16, "sampler": "euler", "seed": -1}
+    if not isinstance(raw, dict) or set(raw) - defaults.keys() - {"prompt", "gpu", "first_frame", "refs"}:
+        raise ValueError("Invalid MAGI-2 request fields")
+    spec = {**defaults, **raw, "mode": "magi2"}
+    prompt = spec.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32768:
+        raise ValueError("prompt must contain 1..32768 characters")
+    for key, choices in (("checkpoint", tuple(CHECKPOINTS)), ("resolution", ("540p", "720p")),
+                         ("aspect_ratio", ("16:9", "9:16", "4:3", "3:4", "1:1", "21:9")),
+                         ("fps", (12.5, 25)), ("sampler", ("euler", "res_2s", "dpmpp_2m", "unipc"))):
+        if spec[key] not in choices:
+            raise ValueError(f"Invalid MAGI-2 {key}")
+    for key, low, high in (("seconds", 1, 15), ("steps", 1, 100), ("seed", -1, 0xFFFFFFFF)):
+        if type(spec[key]) is not int or not low <= spec[key] <= high:
+            raise ValueError(f"{key} must be an integer in [{low}, {high}]")
+    if "first_frame" in spec:
+        spec["first_frame"] = validate_relpath(spec["first_frame"], "first_frame", exts=tela.IMAGE_EXTS)
+    if "refs" in spec:
+        refs = spec["refs"]
+        if not isinstance(refs, list) or len(refs) > 16:
+            raise ValueError("refs must be an array of at most 16 inputs")
+        spec["refs"] = [validate_relpath(ref, "refs", exts=tela.REF_EXTS) for ref in refs]
+    gpu = spec.pop("gpu", "auto")
+    candidates = tela.allowed_gpus(spec)
+    if gpu == "auto":
+        gpu = candidates[0]
+    if gpu not in candidates:
+        raise ValueError(f"MAGI-2 {spec['checkpoint']} requires {' or '.join(candidates)}")
+    return spec, gpu, f"MAGI-2（{spec['checkpoint']}、{gpu}）"
+
+
+def verify_request_files(spec, models_root, input_root):
+    for _, _, files in releases(spec["checkpoint"]):
+        for _, path in files:
+            require_existing_file(models_root, path, "MAGI-2")
+    require_existing_file(models_root, WAN_VAE, "Wan VAE")
+    if "first_frame" in spec:
+        require_existing_file(input_root, spec["first_frame"], "first_frame")
+    for ref in spec.get("refs", []):
+        require_existing_file(input_root, ref, "ref")
+
+
+def render_payload(spec):
+    root = Path(MOUNTS["models"]) / ROOT
+    inputs = Path(MOUNTS["input"])
+    ckpt = root / spec["checkpoint"]
+    payload = {
+        "checkpoint": ckpt, "text_encoder": root / ENCODER, "tokenizer": root / "qwen35-meta/tokenizer.json",
+        "video_vae": Path(MOUNTS["models"]) / WAN_VAE, "turbo_vae": root / "turbo-vaed/model.safetensors",
+        "audio_vae": root / AUDIO_VAE, "audio_latent_stats": ckpt / "audio_latent_stats.safetensors",
+        "shift": 7, "audio_shift": 3, "spark": "on", "ram_budget": "48gb",
+        **{k: spec[k] for k in ("prompt", "resolution", "aspect_ratio", "fps", "seconds", "steps", "sampler", "seed")},
+        "refs": [str(inputs / name) for name in spec.get("refs", [])],
+    }
+    if "first_frame" in spec:
+        payload["first_frame"] = inputs / spec["first_frame"]
+    return payload

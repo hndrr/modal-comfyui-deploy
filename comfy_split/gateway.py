@@ -972,7 +972,7 @@ class Controller:
             reloaded = False
 
         # Audio workers reload and check the same package again before inference.
-        # H3 and sd.cpp need a fresh mount for their combined model/input checks.
+        # Tela and sd.cpp need a fresh mount for their combined model/input checks.
         if backend in ("voice", "stems", "music"):
             root = Path(storage.MOUNTS["models"])
             try:
@@ -1103,7 +1103,7 @@ class Controller:
                     if job.get("backend") in ("music", "stems", "voice") and device not in music.GPUS:
                         return web.json_response({"error": "audio.cpp は L4 と L40S に対応しています。"}, status=409)
                     if job.get("backend") == "tela" and device not in tela.allowed_gpus(job):
-                        return web.json_response({"error": f"このH3専用ジョブは{device}に切り替えられません。"}, status=409)
+                        return web.json_response({"error": f"このTelaジョブは{device}に切り替えられません。"}, status=409)
                     await self.switch_gpu(job, device, "手動")
                     return web.json_response({"prompt_id": job["id"], "gpu": device})
             if path == "/split/mode" and request.method == "POST":
@@ -1140,7 +1140,7 @@ class Controller:
             if path == "/_remote_mcp/studio":
                 from comfy_split.studio import handle
                 return await handle(self, request)
-            if path in voice.ROUTES or path in {"/_remote_mcp/h3", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
+            if path in voice.ROUTES or path in {"/_remote_mcp/h3", "/_remote_mcp/magi2", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
                         "/_remote_mcp/stems", "/_remote_mcp/sdcpp"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
@@ -1163,6 +1163,10 @@ class Controller:
                     elif path.endswith("/stems"):
                         backend, node_type = "stems", stems.NODE
                         arguments, selected_gpu, gpu_reason = stems.normalize_request(body)
+                    elif path.endswith("/magi2"):
+                        from comfy_split import magi2
+                        backend, node_type = "tela", magi2.NODE
+                        arguments, selected_gpu, gpu_reason = magi2.normalize_request(body)
                     elif path.endswith("/h3"):
                         backend, node_type = "tela", tela.TELA_NODE_TYPE
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)

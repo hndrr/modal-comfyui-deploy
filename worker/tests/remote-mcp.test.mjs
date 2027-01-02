@@ -528,6 +528,25 @@ test('an external submission advertises only its trusted browser link, never a p
   }
 });
 
+test("MAGI-2 forwards reference media and rejects H3 frame rates",async()=>{
+  const args={prompt:"figure_1 smiles",first_frame:"still.jpg",refs:["face.png","hello.wav"],resolution:"720p"};
+  const hits=[];
+  const send=async(path,init)=>{
+    if(path==="/split/startup")return Response.json({ready:true});
+    hits.push([path,JSON.parse(init.body)]);
+    return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555"});
+  };
+  for(const fps of [24,12.5]){
+    const params={name:"generate_magi2",arguments:{request_id:"magi2",...args,fps}};
+    const request=new Request("https://test.example/mcp",{method:"POST",headers:{
+      "content-type":"application/json",accept:"application/json, text/event-stream"},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
+    const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
+    assert.equal(!!result.isError,fps===24);
+  }
+  assert.deepEqual(hits,[["/_remote_mcp/magi2",{...args,fps:12.5}]]);
+});
+
 test('generate_h3 forwards validated payload with idempotency key to /_remote_mcp/h3',async()=>{
   let sent;
   const send=async(path,opts)=>{
