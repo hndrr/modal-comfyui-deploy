@@ -399,6 +399,17 @@ test('409 reports a bounded gateway reason or a neutral rejection', async()=>{
   }
 });
 
+test("MAGI-2 keeps the remedy after long reference names in a bounded 409",async()=>{
+  const reason = "上限の 16,384 を超えます。" + ("a".repeat(150)+".jpg（11,844 トークン以上）").repeat(2) +
+    " を縮小するか、参照画像の枚数や動画の本数を減らしてください。";
+  for(const [error, expected] of [[reason," "+reason],["x".repeat(9000),""]]){
+    const r=await callSplit(async path=>path==="/split/startup"?Response.json({ready:true}):
+      Response.json({error},{status:409}),"generate_magi2",{request_id:"key",prompt:"scene"});
+    assert.equal(r.isError,true);
+    assert.equal(r.content[0].text,"Request rejected with HTTP 409."+expected);
+  }
+});
+
 test('cold ComfyUI gates node reads and prompts across calls without replaying the operation',async t=>{
   let now=0;
   t.mock.method(Date,'now',()=>now);
