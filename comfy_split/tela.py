@@ -1078,9 +1078,9 @@ def verify_clip(path: Path, frames: int) -> None:
 def _media_checks(spec):
     if spec["mode"] == "magi2":
         durations = {"video": [], "audio": []}
+        visuals = []
         for name in spec.get("refs", ()):
-            if kind := magi2.reference_kind(name):
-                yield name, magi2.check_reference, (name, kind, durations[kind])
+            yield name, magi2.check_reference, (name, durations, visuals)
         return
     # Several anchors may use different lengths of the same source.
     clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
@@ -1517,7 +1517,10 @@ class TelaServer:
                 await self.stop()
                 return False
             if self.process.poll() is not None:
-                tail = self.log_path.read_text(errors="replace")[-1000:] if self.log_path.exists() else ""
+                tail = ""
+                if self.log_path.exists():
+                    with self.log_path.open("rb") as log:
+                        tail = _log_tail(log, 1000)
                 code = self.process.returncode
                 await self.stop()
                 raise RuntimeError(f"tela serve exited with code {code}: {tail}".strip())
@@ -1539,17 +1542,28 @@ ERROR_LIMIT = 1200
 
 
 def _truncate_error(message: str) -> str:
-    from comfy_split.modal_diagnostics import _SENSITIVE_LOG
+    from comfy_split.modal_diagnostics import _TELA_SENSITIVE_LOG
 
     # Filter whole lines before cutting the tail so no partial credential survives.
     lines = []
     for line in message.splitlines():
-        if _SENSITIVE_LOG.search(line):
+        if _TELA_SENSITIVE_LOG.search(line):
             line = "[REDACTED]"
         else:
             line = re.sub(r"(?i)(?:[a-z]:)?[/\\](?:home|users|root)[/\\].*", "[REDACTED]", line)
         lines.append(line)
     return ("\n".join(lines).rstrip() or "tela execution failed")[-ERROR_LIMIT:]
+
+
+def _log_tail(log, limit):
+    # A partial first line may have lost its credential label. Look one byte
+    # behind the UTF-8 window so a line starting exactly at the boundary survives.
+    start = max(0, log.seek(0, os.SEEK_END) - 4 * limit)
+    log.seek(max(0, start - 1))
+    tail = log.read()
+    if start:
+        tail = re.sub(rb"^[^\r\n]*", b"", tail).lstrip(b"\r\n")
+    return _truncate_error(tail.decode(errors="replace"))[-limit:] if tail else ""
 
 
 def _cancelled_result(session_id: str, exec_started_at: float | None = None) -> dict:
@@ -1587,13 +1601,7 @@ async def _render_cli(cmd, payload, output):
         process = await asyncio.create_subprocess_exec(*cmd, stdout=log, stderr=log, start_new_session=True)
         try:
             if await process.wait():
-                # Allow up to four UTF-8 bytes per character. Skip a partial log line.
-                start = max(0, log.tell() - 4 * ERROR_LIMIT)
-                log.seek(start)
-                tail = log.read()
-                if start and b"\n" in tail.rstrip():
-                    tail = tail.partition(b"\n")[2]
-                raise RuntimeError(tail.decode(errors="replace") or "Tela render failed")
+                raise RuntimeError(_log_tail(log, ERROR_LIMIT) or "Tela render failed")
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):

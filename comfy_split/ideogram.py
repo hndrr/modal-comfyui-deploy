@@ -2,7 +2,7 @@
 from math import sqrt
 from pathlib import Path
 
-from comfy_split.dedicated import require_existing_file, validate_relpath
+from comfy_split.dedicated import _image_size, require_existing_file, validate_relpath
 from comfy_split.storage import MOUNTS
 
 NODE = "TelaIdeogram46"
@@ -64,20 +64,6 @@ def normalize_request(raw):
     if gpu not in tela.TELA_GPUS:
         raise ValueError("gpu must be auto, L40S or RTX-PRO-6000")
     return spec, gpu, f"Ideogram 4.6 dev（INT8、{gpu}）"
-
-
-def _image_size(root, name, label):
-    from PIL import Image
-
-    path = require_existing_file(root, name, label)
-    try:
-        with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
-            if getattr(image, "is_animated", False):
-                raise ValueError(f"{label} {name} には静止画を指定してください。")
-            image.load()
-            return image.size
-    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
-        raise ValueError(f"{label} {name} を画像として読み込めません。") from exc
 
 
 def _check_size(name, w, h):

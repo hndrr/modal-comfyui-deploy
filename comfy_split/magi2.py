@@ -2,11 +2,12 @@
 import math
 from pathlib import Path
 
-from comfy_split.dedicated import require_existing_file, validate_relpath
+from comfy_split.dedicated import _image_size, require_existing_file, validate_relpath
 from comfy_split.storage import MOUNTS
 
 NODE = "TelaMagi2"
 OUTPUT_FORMAT = "mp4"
+MAX_VISION_TOKENS = 16_384
 CHECKPOINTS = {
     "exl3": ("sfumato-ai/MAGI-2-UD-EXL3-2.5", "0c79477973a1a3b74062dcd38325bce049109f1a"),
     "nvfp4": ("sfumato-ai/MAGI-2-Dynamic-NVFP4", "b9b1d2c51195c06da0d3b8f72bbf4ad350c6b2c7"),
@@ -43,11 +44,57 @@ def reference_kind(name):
     return None
 
 
+def _grid_tokens(w, h, frames=1):
+    # Tela v0.6.4 smart_resize_pixels / smart_resize_video_pixels. Qwen3.5
+    # merges 2x2 patches of 16 px. nearbyint uses ties-to-even, like round.
+    if frames == 1:
+        minimum, maximum, rounded_frames = 65_536, 16_777_216, 1
+    else:
+        minimum, maximum, rounded_frames = 4_096, 25_165_824, 2 * round(frames / 2)
+        if min(w, h) < 32:
+            scale = 32 / min(w, h)
+            w, h = math.floor(w * scale), math.floor(h * scale)
+    cols, rows = max(1, round(w / 32)), max(1, round(h / 32))
+    pixels = rounded_frames * cols * rows * 32**2
+    if pixels > maximum:
+        beta = math.sqrt(frames * h * w / maximum)
+        cols, rows = (max(1, math.floor(side / beta / 32)) for side in (w, h))
+    elif pixels < minimum:
+        beta = math.sqrt(minimum / (frames * h * w))
+        cols, rows = (math.ceil(side * beta / 32) for side in (w, h))
+    return cols * rows
+
+
+def _video_tokens(w, h):
+    # Tela uses decoded frame count / fps, which can differ from container
+    # duration. At 2 fps, ceil(2 * seconds) is 4..60 for any accepted clip.
+    # Rounding instead of ceiling for sampling gives at least n // 2 pairs.
+    # Count only the two guaranteed pairs for label/delimiter overhead.
+    return min(_grid_tokens(w, h, n) * (n // 2) for n in range(4, 61)), 2
+
+
+def _add_visual(visuals, name, tokens, spans):
+    visuals.append((name, tokens, spans))
+    # At the final checked_vision_budget: im_start, at least one text token
+    # per label/timestamp and two delimiters for each *previous* span.
+    minimum = sum(count + 3 * pairs for _, count, pairs in visuals) - 1
+    if minimum > MAX_VISION_TOKENS:
+        largest = sorted(visuals, key=lambda item: item[1], reverse=True)[:2]
+        details = "、".join(f"{file}（{count:,} トークン以上）" for file, count, _ in largest)
+        raise ValueError(f"{name} を含む参照素材は少なくとも {minimum:,} トークンで、上限の {MAX_VISION_TOKENS:,} を超えます。"
+                         f"{details} を縮小するか、参照画像の枚数や動画の本数を減らしてください。")
+
+
 def check_reference(path, reference):
     from aiohttp import web
     from comfy_split.production import probe_streams
 
-    name, kind, durations = reference
+    name, durations, visuals = reference
+    kind = reference_kind(name)
+    if kind is None:
+        w, h = _image_size(path.parent, path.name, "参照画像")
+        _add_visual(visuals, name, _grid_tokens(w, h), 1)
+        return
     label = f"{name}（参照{'動画' if kind == 'video' else '音声'}）"
     try:
         with path.open("rb") as file:
@@ -68,10 +115,14 @@ def check_reference(path, reference):
     slack = 0.1
     if not 2 - slack <= seconds <= 30 + slack:
         raise ValueError(f"{label}は{seconds:g}秒です。1本2〜30秒にしてください。")
-    durations.append(seconds)
-    total = sum(durations)
-    if total > 60 + slack * len(durations):
+    durations[kind].append(seconds)
+    total = sum(durations[kind])
+    if total > 60 + slack * len(durations[kind]):
         raise ValueError(f"{label}を含めると合計{total:g}秒です。種類ごとに合計60秒までです。")
+    if kind == "video":
+        video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+        if video and video.get("width") and video.get("height"):
+            _add_visual(visuals, name, *_video_tokens(video["width"], video["height"]))
 
 
 def normalize_request(raw):

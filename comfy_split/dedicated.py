@@ -38,6 +38,20 @@ def require_existing_file(root: Path, rel: str, label: str) -> Path:
     return target
 
 
+def _image_size(root, name, label):
+    from PIL import Image
+
+    path = require_existing_file(root, name, label)
+    try:
+        with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
+            if getattr(image, "is_animated", False):
+                raise ValueError(f"{label} {name} には静止画を指定してください。")
+            image.load()
+            return image.size
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"{label} {name} を画像として読み込めません。") from exc
+
+
 def modal_resources(keys=("models", "input", "output", "data")):
     import modal
 

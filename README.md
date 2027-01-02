@@ -87,7 +87,7 @@ CPU/GPU 分離構成（Split app）では、ChatGPT Web、Claude Code、Codex �
   - [Split 構成の GPU 選択と実測データ](docs/guides/split-gpu.md)
   - [Split app の任意拡張ノード](docs/guides/split-integrations.md)
   - [ACE Music で歌声と曲調を参照する](docs/guides/split-integrations.md#ace-music-で歌声と曲調を参照する)
-  - [MAGI-2 482B と MAGI-2-preview の導入と音声付き動画の生成](docs/guides/magi2.md)
+  - [MAGI-2 482B と MAGI-2-preview の導入と音声付き動画の生成](docs/guides/magi2.md)（482B の[参照画像・動画などの上限は16,384トークン](docs/guides/magi2.md#参照画像と動画の上限)）
   - [Split 構成の内部仕様・API・検証手順](docs/guides/split-internals.md)
   - [MCP の制作画面と Studio REST API](docs/guides/split-studio.md)
 - [既知の不具合と注意点](docs/guides/known-issues.md)
