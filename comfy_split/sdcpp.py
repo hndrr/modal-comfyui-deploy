@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from comfy_split import storage
-from comfy_split.dedicated import require_existing_file, run_cli_worker, validate_relpath
+from comfy_split.dedicated import is_animated_image, require_existing_file, run_cli_worker, validate_relpath
 
 REVISION = "c48ce0100162b7ee95638844b5d21602b5f7f4fc"
 ROOT = Path("/opt/sd.cpp")
@@ -123,7 +123,7 @@ def verify_request_files(args, *, models_root, input_root):
         path = require_existing_file(input_root, name, "image")
         try:
             with Image.open(path, formats=["JPEG", "PNG", "WEBP"]) as im:
-                if getattr(im, "is_animated", False):
+                if is_animated_image(im):
                     raise ValueError("Use a still image")
                 if "width" not in args:
                     scale = min(1, 2048 / max(im.size))

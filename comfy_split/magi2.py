@@ -101,6 +101,11 @@ def check_reference(path, reference):
     except web.HTTPBadRequest:
         raise ValueError(f"{label}を読み取れません。") from None
     if kind == "video":
+        # Tela v0.6.4 probes the first video stream, but FFmpeg auto-selects the stream to decode.
+        video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+        if video and video.get("disposition", {}).get("attached_pic"):
+            raise ValueError(f"{label}の先頭の映像トラックはカバー画像です。"
+                             "カバー画像を外すか、本編を最初の映像トラックにしてください。")
         seconds = info.get("video_duration_seconds")
     else:
         stream = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
@@ -119,7 +124,6 @@ def check_reference(path, reference):
     if total > 60 + slack * len(durations[kind]):
         raise ValueError(f"{label}を含めると合計{total:g}秒です。種類ごとに合計60秒までです。")
     if kind == "video":
-        video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
         if video and video.get("width") and video.get("height"):
             _add_visual(visuals, name, *_video_tokens(video["width"], video["height"]))
 
