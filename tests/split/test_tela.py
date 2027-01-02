@@ -908,12 +908,20 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         for message in (
             "tela: magi2 prompt: vision token expansion exceeds 16384 token limit",
             "tela: invalid token count at position 5",
+            "token limit",
             "tela: missing key in model state dict",
+            "tela: missing key: blocks.0.weight",
             "tela: attention key dimension does not match",
         ):
-            self.assertEqual(tela._truncate_error(message), message)
+            with self.subTest(message=message):
+                self.assertEqual(tela._truncate_error(message), message)
         for line in (
             "Bearer dummy", "Authorization: Basic dummy", "HF_TOKEN: dummy", "token=dummy",
+            "MODAL_TOKEN_ID=dummy", "AWS_ACCESS_KEY_ID=dummy", "cookies: dummy",
+            '{"token_id":"dummy"}', '{"cookies":["dummy"]}', r'{\"token\":\"dummy\"}',
+            "token_id dummy", "Token dummy", 'token "dummy"',
+            "tela --token-id dummy", "password dummy", "secret dummy", "passwd=dummy",
+            "('Cookie', 'dummy')", "Modal-Proxy-Key dummy",
             'config: {"api_key_comfy_org": "dummy"}', "{'access_token': 'dummy'}",
             "tela --token dummy", "tela --api-key=dummy", "key=dummy", "API key dummy", "ACCESS_TOKEN dummy",
             "https://example.test/input?sig=dummy", "https://user:dummy@example.test/",

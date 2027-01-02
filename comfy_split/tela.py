@@ -1538,27 +1538,15 @@ server = TelaServer()
 
 
 ERROR_LIMIT = 1200
-# Tela also uses "token" and "key" for model diagnostics. Look for a value
-# assignment, a credential argument/header, a signed URL or a known key prefix.
-_CREDENTIAL_FIELD = (
-    r"(?:token|key|secret|password|passwd|credentials?|auth(?:orization)?|cookie|sig(?:nature)?"
-    r"|api[-_ ]?key[-_][\w-]+|cf-access-client-id|x-auth[-_][\w-]+)"
-)
-_CREDENTIAL_VALUE = re.compile(
-    rf"""{_CREDENTIAL_FIELD}["']?\s*[:=]\s*\S"""
-    rf"""|(?<![\w-])--?[\w-]*{_CREDENTIAL_FIELD}["']?(?:\s+|,\s*)\S"""
-    r"|\b(?:bearer|basic|authorization|(?:api|access|private)[-_ ]?key|(?:access|refresh|auth)[-_]?token)\s+\S"
-    r"|https?://[^\s<>]*[?@]"
-    r"|\b(?:sk-|hf_|as-|gh[pousr]_|github_pat_|AIza|AKIA|eyJ)[A-Za-z0-9._-]+",
-    re.IGNORECASE,
-)
 
 
 def _truncate_error(message: str) -> str:
+    from comfy_split.modal_diagnostics import _TELA_SENSITIVE_LOG
+
     # Filter whole lines before cutting the tail so no partial credential survives.
     lines = []
     for line in message.splitlines():
-        if _CREDENTIAL_VALUE.search(line):
+        if _TELA_SENSITIVE_LOG.search(line):
             line = "[REDACTED]"
         else:
             line = re.sub(r"(?i)(?:[a-z]:)?[/\\](?:home|users|root)[/\\].*", "[REDACTED]", line)
