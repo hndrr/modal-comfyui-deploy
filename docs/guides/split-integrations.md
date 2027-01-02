@@ -94,15 +94,25 @@ scripts/modal.sh volume put "$MODEL_VOLUME" ./flash-audiotok-lm-lora.safetensors
 scripts/modal.sh volume put "$MODEL_VOLUME" ./flash-audiotok-lm-projector.safetensors /ace_music_v1_flash/audio-encoder/tokenizer/
 ```
 
-ComfyUI のテンプレートから **ComfyUI-ACE-Music-Reference** の **voice-style** を開きます。\
-既存のワークフローで参照区間を表示するには、`reference_ranges` を **Preview as Text** につなぎます。
+ComfyUI で **テンプレート → ComfyUI-ACE-Music-Reference → voice-style-3node** を開き、Flash のチェックポイントを選び直します。ノードは接続済みです。
 
-このノードは ComfyUI の内部 API を使います。ComfyUI 本体の版を固定しても、参照ノードは再デプロイ時の `main` の最新版になります。固定する前に、独立リポジトリの [対応環境とライセンス](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#対応環境とライセンス)で、動作確認済みの ComfyUI の版を確認してください。
+1. **Load Audio · Vocals** で分離した歌声、**Load Audio · Style** で伴奏や歌入りの曲を選びます。**ACE Music Flash Reference CLIP** の入力は歌声が `voice_audio`、曲調が `style_audio` です。使わない入力は外します。
+2. Reference CLIP で、歌声の `voice_start`・`voice_end`（初期値は1〜9秒）と曲調の `style_start`・`style_end`（初期値は6〜24秒）を、各音源に収まる **3〜20秒間** に調整します。開始と終了を両方 `-1` にすると自動で区間を選びます。
+3. 歌声を使う場合は、参照区間で実際に歌っている言葉だけを `voice_lyrics` に入力します。自動選択の場合は、まずこの欄を空にして一度実行し、エラーに表示される区間を確認します。
+4. ComfyUI 公式の **ACE Music Flash Generate Music** で曲の説明と新しい歌詞を設定し、実行します。
+
+Reference CLIP が歌声や曲調の情報を Generate Music に渡し、**ACE Music Flash Reference Latent** が参照区間を保護した **KSampler** 用の入力を作ります。**ACE Music Flash Trim Reference** が KSampler の出力から先頭の参照区間と無音を取り除きます。配線の詳細は[3ノード構成のワークフロー](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#3ノード構成のワークフローで曲を作る)を参照してください。
+
+テンプレートでは Reference CLIP の `reference_ranges` が **Preview as Text**（表示名 **Reference ranges (seconds)**）に接続済みで、実際に使った参照区間を秒単位で確認できます。
+
+従来の統合ノード **ACE Music Flash · Voice & Style Reference** で保存したワークフローもそのまま使えます。参照区間を表示するには、このノードの `reference_ranges` を **Preview as Text** につなぎます。
+
+参照ノードは ComfyUI の内部 API を使います。ComfyUI 本体の版を固定しても、参照ノードは再デプロイ時の `main` の最新版になります。固定する前に、独立リポジトリの [対応環境とライセンス](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#対応環境とライセンス)で、動作確認済みの ComfyUI の版を確認してください。
 
 - 本体の更新で互換性の問題が生じ、参照ノードが ComfyUI v0.50.0 に対応している場合は、[Split のデプロイ手順](comfyui-split.md#1-デプロイ)に従って `SPLIT_COMFYUI_REVISION` に `908b255d84823bcd8449ce149bdd1ef3706a6490` を指定し、本体を v0.50.0 に固定できます。
 - 参照ノードの変更が原因の場合は、独立リポジトリの `main` に修正が入ってから Split を再デプロイしてください。
 
-参照ノードの単体テスト（現在7件）は Split の CI には含まれません。手元で確認するには、[独立リポジトリの `main`](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/tree/main) を取得し、NumPy が入った環境でリポジトリのルートから `python -m unittest discover -s tests` を実行します。
+参照ノードのテストは Split の CI には含まれません。手元で確認するには、[独立リポジトリの `main`](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/tree/main) を取得し、Python 3.11 以上と NumPy が入った環境でリポジトリのルートから `python -m unittest discover -s tests` を実行します。`COMFYUI_DIR` が未設定の場合、[CPU 結合テスト](https://github.com/hndrr/ComfyUI-ACE-Music-Reference/blob/main/README.ja.md#テストの実行)はスキップされます。
 
 ## ローカル検証
 
