@@ -15,6 +15,7 @@ const {privateKey, publicKey} = await generateKeyPair("RS256");
 const SD = "12345678-2222-4333-8444-555555555555", TELA = "11111111-2222-4333-8444-555555555555", COMFY = "99999999-2222-4333-8444-555555555555";
 const jwk = {...await exportJWK(publicKey), kid:"studio"};
 const EXPIRED = "11111111-2222-4333-8444-555555555558";
+const SPEAKER = "11111111-2222-4333-8444-555555555559";
 const ASR = "11111111-2222-4333-8444-555555555557";
 const STEMS = "11111111-2222-4333-8444-555555555556";
 
@@ -40,9 +41,11 @@ async function setup(t, bindings={}) {
     if (path === "/_remote_mcp/stems") return Response.json({prompt_id:STEMS, number:2, gpu:"L4", backend:"stems"});
     if (["/_remote_mcp/speech","/_remote_mcp/voice_conversion"].includes(path))
       return Response.json({prompt_id:TELA, number:1, gpu:"L4", backend:"voice"});
+    if (path === "/_remote_mcp/speaker") return Response.json({prompt_id:SPEAKER, gpu:"CPU", backend:"voice"});
     if (path === "/_remote_mcp/transcription") return Response.json({prompt_id:ASR, gpu:"CPU", backend:"voice"});
     if (path === "/_remote_mcp/progress") {
       const {prompt_id}=await r.clone().json();
+      if (prompt_id===SPEAKER) return Response.json({prompt_id,status:"completed",speaker_file:"saved.voice.gguf"});
       if (prompt_id===EXPIRED) return Response.json({prompt_id,status:"completed",transcript_expired:true});
       if (prompt_id===ASR)
         return Response.json({prompt_id:ASR,status:"completed",transcript:{text:"",segments:[],tokens:[]}});
@@ -226,13 +229,14 @@ test("voice jobs require owner or registered service authentication and preserve
   const unknown=await sign({sub:"",common_name:"other.access"});
   const capabilities="/studio/api/v1/voice-capabilities";
   assert.equal((await call(capabilities,other)).status,403);
-  assert.deepEqual(await (await call(capabilities,owner)).json(),{speech_without_reference:true,speech_voice_gguf:true});
+  assert.deepEqual(await (await call(capabilities,owner)).json(),{speech_without_reference:true,speech_voice_gguf:true,speech_create_gguf:true});
   assert.equal(hits.length,0);
   assert.equal((await (await call("/studio/api/v1/inputs?kind=speech",owner)).json()).kind,"speech");
   for (const [route,args] of [["speech",{text:"音声のみ",duration:2,device:"CPU"}],
                              ["speech",{text:"明日",duration:1.5,voice_ref:"ref.wav"}],
                              ["speech",{text:"今夜",duration:1.5,voice_ref:"ref.wav",device:"CPU"}],
                              ["speech",{text:"今夜",duration:1.5,voice_ref:"sora.voice.gguf",device:"CPU"}],
+                             ["speaker",{voice_ref:"ref.wav"}],
                              ["transcription",{filename:"source.wav"}],
                              ["voice-conversion",{filename:"source.wav",voice_ref:"ref.wav"}]]) {
     const url="/studio/api/v1/jobs/"+route;
@@ -246,6 +250,25 @@ test("voice jobs require owner or registered service authentication and preserve
       assert.deepEqual(await request.json(),args);
     }
   }
+});
+
+test("a speaker job returns an input directly and only the owner can download it",async t=>{
+  const {sign,hits,call}=await setup(t,{SPLIT_MEDIA_ORIGIN:JSON.stringify({hostname:host,origin:"https://media.modal.run"})});
+  const owner=await sign({sub:"user",email:"owner@example.com"});
+  const service=await sign({sub:"",common_name:"studio.access"});
+  const result=await (await call("/studio/api/v1/jobs/"+SPEAKER,owner)).json();
+  assert.equal(result.speaker_file,"saved.voice.gguf");
+  assert.equal(hits.at(-1).url,origin+"/_remote_mcp/progress");
+  const source="/studio/api/v1/sources?filename=";
+  const url=source+result.speaker_file;
+  assert.equal((await call(url,service)).status,403);
+  for(const name of ["model.gguf","..%2Ftest.voice.gguf","a%5Cb.voice.gguf"])
+    assert.equal((await call(source+name,owner)).status,400);
+  const file=await call(url,owner);
+  assert.ok(file.ok);
+  assert.equal(file.headers.get("Content-Disposition"),"attachment");
+  assert.equal(file.headers.get("Content-Type"),"application/octet-stream");
+  assert.equal(hits.at(-1).url,"https://media.modal.run/view?type=input&filename=saved.voice.gguf&subfolder=");
 });
 
 test("silent and expired transcriptions return distinct results without media lookups",async t=>{

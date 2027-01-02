@@ -26,7 +26,7 @@ import { audioPartInputs, audioInputs, audioOutput, audioSchema, base64, getMedi
 const dedicatedRoutes = new Map([
   ["generate_h3","/_remote_mcp/h3"], ["generate_magi2","/_remote_mcp/magi2"], ["generate_music","/_remote_mcp/music"],
   ["separate_stems","/_remote_mcp/stems"],
-  ["transcribe_speech","/_remote_mcp/transcription"],
+  ["transcribe_speech","/_remote_mcp/transcription"], ["create_speaker","/_remote_mcp/speaker"],
   ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
   ["generate_ideogram","/_remote_mcp/ideogram"], ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
@@ -159,7 +159,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
           if (r.status===409) return rejected(r, name);
           if (!r.ok && r.status!==404) return failure(name+" failed ("+r.status+"); check this prompt_id.");
           const progress=await r.json<Record<string,unknown>>();
-          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript && !progress.transcript_expired) {
+          if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript && !progress.transcript_expired && !progress.speaker_file) {
             try {
               const offset=z.number().int().min(0).parse(args.outputs_offset ?? 0),source=mediaSend || send;
               const prompt_id=z.uuid().parse(args.prompt_id).toLowerCase();

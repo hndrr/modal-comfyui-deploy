@@ -329,6 +329,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
         (root / "broken.wav").write_bytes(broken)
         for route, body, reason in [
+            ("speaker", {"voice_ref": "long.wav"}, "voice_ref"),
+            ("speaker", {"voice_ref": "ref.wav", "device": "L4"}, "Unsupported"),
+            ("speaker", {"voice_ref": "ref.voice.gguf"}, "voice_ref"),
+            ("speaker", {"voice_ref": "../ref.wav"}, "voice_ref"),
             ("transcription", {"filename": "long.wav"}, "20 seconds"),
             ("transcription", {"filename": "max.wav"}, "20 seconds"),
             ("speech", dict(synth, duration=True), "duration"),
@@ -362,6 +366,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
         self.control.voice_cpu_worker = cpu
         for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"}),
+                            ("speaker", {"voice_ref": "ref.wav"}),
                             ("speech", dict(synth, device="CPU")),
                             ("speech", {"text": "はい", "duration": 1, "device": "CPU"})]:
             path = "/_remote_mcp/" + route
@@ -373,7 +378,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
-            if route == "transcription" or body.get("device") == "CPU":
+            if route in ("transcription", "speaker") or body.get("device") == "CPU":
+                self.assertEqual((await (await self.client.post(path, json=body, headers=headers)).json())["prompt_id"], key)
                 spec = cpu.spawn.aio.await_args.args[0]
                 self.assertNotIn("allocation", spec)
                 self.assertEqual(spec["id"], key)
@@ -1034,6 +1040,34 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         # The native frontend now counts cached node 1 + completed node 2 (50%).
         self.assertEqual(len({"1"} | {event["node"] for event in completed}) / 4, 0.5)
         self.assertEqual(job["deferred_events"][0]["data"]["output"], output)
+
+    async def test_speaker_is_visible_before_completion_and_retrievable_after_retirement(self):
+        from comfy_split import input_media
+
+        job = self.control.journal.enqueue({"prompt": {"1": {}}}, request_id="speaker-test")
+        job.update(backend="voice", status="running", gpu="CPU")
+        history = {"outputs": {}, "model": "irodori", "speaker_file": "sample.voice.gguf"}
+
+        async def reload_input():
+            self.assertTrue(input_media._lock.locked())
+            self.assertEqual(job["status"], "running")
+
+        self.volumes["input"].reload.aio.side_effect = reload_input
+        await self.control.finish(job, {"status": "completed", "history": history})
+        self.volumes["input"].reload.aio.assert_awaited_once()
+        for retired in (False, True):
+            if retired:
+                self.control.journal.retire([job["id"]])
+                await self.control.persist()
+                self.control.journal = Journal(Path(self.temp.name))
+                self.assertEqual(self.control.journal.data["retired_jobs"][job["id"]]["history"],
+                                 {"model": "irodori", "speaker_file": "sample.voice.gguf"})
+            response = await self.client.post("/_remote_mcp/progress", json={"prompt_id": job["id"]},
+                                              headers={"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"})
+            self.assertEqual(response.status, 200)
+            progress = await response.json()
+            self.assertEqual(progress["status"], "completed")
+            self.assertEqual(progress["speaker_file"], "sample.voice.gguf")
 
     async def test_terminal_event_waits_for_files_and_readable_history_even_with_backlog(self):
         job = self.control.journal.enqueue({"prompt": {"1": {}}, "client_id": "browser"})

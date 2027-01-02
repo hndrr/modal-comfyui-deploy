@@ -49,6 +49,20 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 無音で正常に完了した場合は `{"text":"","segments":[],"tokens":[]}` です。認識の中断や時刻の欠落で `failed` になった場合は `error` を確認します。
 
+### WAV から話者ファイルを作る
+
+Studio の Character で許可を得た PCM WAV（0.5〜60秒）を選び、「WAV から .voice.gguf を作成」を押します。Modal の CPU で `irodori-cpu voice` を実行します。読み上げ原稿は不要で、CPU の利用料がかかります。
+
+REST API では `POST /jobs/speaker` に次のように入力名を渡します。受付の確認に失敗したときは同じ `request_id` と本文で再試行してください。
+
+```json
+{"request_id":"speaker-001","voice_ref":"ref.wav"}
+```
+
+`GET /jobs/<prompt_id>` が `completed` を返したら、応答の `speaker_file` を CPU 読み上げの `voice_ref` に指定できます。所有者は `GET /sources?filename=<speaker_file>` からダウンロードできます。作成したファイルは独立した入力素材です。元の WAV を削除しても利用できます。
+
+反映時には Split 本体と配信用 CPU（利用時）を更新した後で、Worker を更新します。`GET /voice-capabilities` の `speech_create_gguf` が作成機能の有無を示します。
+
 ### テキストから合成する
 
 `POST /jobs/speech` または `synthesize_speech` に、日本語のテキストと目標の秒数（0.5〜60）を渡します。声を任せる場合は `voice_ref` を省略します。CPU では `--voice none` を使い、話者ファイルは作りません。長い原稿を GPU で分割すると、文ごとに声が変わることがあります。同じ声で読み上げるには `voice_ref` に参照音声（0.5〜60秒の PCM WAV）を指定してください。

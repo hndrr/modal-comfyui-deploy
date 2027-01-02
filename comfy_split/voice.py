@@ -24,7 +24,7 @@ NODE = "SplitVoice"
 # Irodori adds one BOS to at most one token per UTF-8 byte (1024 tokens total).
 MAX_TEXT_BYTES = 1000
 ROUTES = {"/_remote_mcp/speech": "synthesize_speech", "/_remote_mcp/voice_conversion": "convert_voice",
-          "/_remote_mcp/transcription": "transcribe_speech"}
+          "/_remote_mcp/transcription": "transcribe_speech", "/_remote_mcp/speaker": "create_speaker"}
 _AUDIO_REPO = "audio-cpp/audio.cpp-gguf"
 _AUDIO_REVISION = "0dc9c9307387635eb7731ae879671026c6994824"
 WEIGHTS = {
@@ -88,7 +88,7 @@ def normalize_request(task, raw):
     if not isinstance(raw, dict):
         raise ValueError("Expected a voice request")
     args = {"task": task}
-    if task == "transcribe_speech":
+    if task in ("transcribe_speech", "create_speaker"):
         device = "CPU"
     else:
         device = raw.get("device", "L4")
@@ -105,6 +105,8 @@ def normalize_request(task, raw):
             raise ValueError("duration must be 0.5 to 60 seconds")
         args.update(text=text, duration=seconds)
         inputs = ("voice_ref",) if "voice_ref" in raw else ()
+    elif task == "create_speaker":
+        inputs = ("voice_ref",)
     elif task == "transcribe_speech":
         inputs = ("filename",)
     elif task == "convert_voice":
@@ -132,7 +134,9 @@ def normalize_request(task, raw):
 
 
 def package(args, root):
-    if args["task"] == "synthesize_speech":
+    if args["task"] == "create_speaker":
+        model = "irodori_cpu"
+    elif args["task"] == "synthesize_speech":
         model = "irodori_cpu" if args["device"] == "CPU" else "irodori_gpu"
     else:
         model = "haas" if args["task"] == "transcribe_speech" else "miocodec"
@@ -214,6 +218,37 @@ def speaker_ref_key(ref):
     return hashlib.sha256(ref.encode()).hexdigest()
 
 
+def encode_speaker(ref, model, output):
+    yield ["irodori-cpu", "voice", str(ref), str(output), "--model", str(model)], 120
+
+
+def publish_speaker(output):
+    # A user-created speaker is an independent input. It must survive cleanup
+    # of the temporary speakers tied to the presence of the original WAV.
+    with output.open("rb") as src:
+        validate_voice(src)
+        src.seek(0)
+        digest = hashlib.file_digest(src, "sha256").hexdigest()
+    root = Path(storage.MOUNTS["input"])
+    name = f"mcp-{digest}{VOICE_SUFFIX}"
+    target = root / name
+    if target.is_symlink():
+        raise ValueError("Conflicting speaker filename")
+    if target.exists():
+        with regular(root, name) as fd, open(fd, "rb", closefd=False) as src:
+            if hashlib.file_digest(src, "sha256").hexdigest() != digest:
+                raise ValueError("Conflicting speaker filename")
+    else:
+        pending = root / f".pending-{uuid4().hex}{VOICE_SUFFIX}"
+        try:
+            with output.open("rb") as src, pending.open("xb") as dest:
+                shutil.copyfileobj(src, dest)
+            pending.replace(target)
+        finally:
+            pending.unlink(missing_ok=True)
+    return {"speaker_file": name}
+
+
 def speech_steps(args, ref, model, name, output):
     # Standalone scripts can write during idle cleanup. Never publish into a
     # directory that cleanup can recursively delete after observing it empty.
@@ -225,7 +260,7 @@ def speech_steps(args, ref, model, name, output):
         storage.VOICES.mkdir(parents=True, exist_ok=True)
         pending = storage.VOICES / f".pending-{uuid4().hex}.voice.gguf"
         try:
-            yield ["irodori-cpu", "voice", str(ref), str(pending), "--model", str(model)], 120
+            yield from encode_speaker(ref, model, pending)
             pending.replace(speaker)
         finally:
             pending.unlink(missing_ok=True)
@@ -459,6 +494,8 @@ def command(args, root, output):
             return require_existing_file(storage.TEMP_ARCHIVE / "voice", args["staged"][key], key)
         return require_existing_file(Path(storage.MOUNTS["input"]), args[key], key)
 
+    if args["task"] == "create_speaker":
+        return encode_speaker(audio("voice_ref"), model, output)
     if args["task"] == "transcribe_speech":
         source = audio("filename")
         return ["/opt/speech/speech", "asr", str(model), "--device", "cpu", "--transcript-mode", "verbatim",
@@ -536,6 +573,9 @@ def transcript(path, filename):
 
 
 async def voice_worker_cpu(spec):
+    if spec["voice"]["task"] == "create_speaker":
+        return await run_cli_worker(spec, "CPU", backend="voice", filename="speaker.voice.gguf",
+                                    command=command, publish_input=publish_speaker)
     if spec["voice"]["task"] == "synthesize_speech":
         return await run_cli_worker(spec, "CPU", backend="voice", filename="voice.wav", command=command,
                                     inspect_output=inspect_output)
