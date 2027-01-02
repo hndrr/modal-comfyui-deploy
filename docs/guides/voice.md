@@ -27,9 +27,9 @@ REST でアップロードする場合は、ファイルごとに64桁の小文�
 
 ### 日本語を文字に起こす
 
-`POST /jobs/transcription` または `transcribe_speech` を使います。CPU で speech.cpp v0.20.3 と Haas-ja-v1.5（Q8_0）を実行します。言い直しも残す `verbatim` モードです。
+`POST /jobs/transcription` または `transcribe_speech` を使います。CPU で speech.cpp v0.21.0 と Haas-ja-v1.5（Q8_0）を実行します。言い直しも残す `verbatim` モードです。
 
-1回に渡せるのは20秒以内の1発話です。全体を一度に認識するため、[複数の文をまとめると文が抜けることがあります](https://github.com/nyosegawa/speech.cpp/blob/v0.20.3/docs/models/haas.md)。長い録音は発話ごとに分けてください。20秒を超える WAV は受付時に拒否します。
+1回に渡せるのは20秒以内の1発話です。全体を一度に認識するため、[複数の文をまとめると文が抜けることがあります](https://github.com/nyosegawa/speech.cpp/blob/v0.21.0/docs/models/haas.md)。長い録音は発話ごとに分けてください。20秒を超える WAV は受付時に拒否します。
 
 ```json
 {"request_id":"transcript-001","filename":"line.wav"}
