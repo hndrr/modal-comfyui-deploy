@@ -1179,7 +1179,8 @@ class Controller:
                     digest = body_digest(submission)
                     probe_media = backend == "tela" and (
                         any(k in arguments for k in ("audio_window", "dub", "extend"))
-                        or (arguments["mode"] == "magi2" and bool(arguments.get("refs")))
+                        or (arguments["mode"] in tela.CLI_MODELS
+                            and any(arguments.get(k) for k in ("refs", "canvas", "mask")))
                     )
                     if probe_media or backend in ("stems", "voice"):
                         if (receipt := await self.existing_submission(key, submission, digest)) is not None:
@@ -1188,8 +1189,9 @@ class Controller:
                         if (retry := await self.check_submission_models(backend, arguments)) is not None:
                             return retry
 
+                checked_media = None
                 if probe_media:
-                    await tela.check_uploaded_media(arguments, self.volumes["input"])
+                    checked_media = await tela.check_uploaded_media(arguments, self.volumes["input"])
                 elif backend == "stems":
                     prepared = await stems.prepare(self, arguments)
                 elif backend == "voice":
@@ -1233,6 +1235,8 @@ class Controller:
                                 verify = tela.verify_request_files if backend == "tela" else sdcpp.verify_request_files
                                 await asyncio.to_thread(verify, arguments,
                                                         models_root=Path(storage.MOUNTS["models"]), input_root=input_root)
+                                if checked_media:
+                                    await asyncio.to_thread(tela.verify_media_versions, input_root, checked_media)
                                 if arguments["seed"] == -1:
                                     arguments["seed"] = secrets.randbelow(0xFFFFFFFF) + 1
                                 worker_args = arguments

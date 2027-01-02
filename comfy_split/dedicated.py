@@ -43,10 +43,9 @@ def is_animated_image(image):
     return image.format != "MPO" and getattr(image, "is_animated", False)
 
 
-def _image_size(root, name, label):
+def _image_size(path, name, label):
     from PIL import Image
 
-    path = require_existing_file(root, name, label)
     try:
         with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
             if is_animated_image(image):

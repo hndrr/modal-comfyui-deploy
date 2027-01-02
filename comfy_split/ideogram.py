@@ -75,10 +75,17 @@ def _check_size(name, w, h):
 def verify_request_files(spec, models_root, input_root):
     for label, path in MODELS.items():
         require_existing_file(models_root, path, label)
+    for name, label, _ in image_checks(spec):
+        require_existing_file(input_root, name, label)
+
+
+def image_checks(spec):
     tokens = 0
-    for i, ref in enumerate(spec["refs"]):
-        w, h = _image_size(input_root, ref, "参照画像")
-        if i == 0 and spec.get("snapback") and "width" in spec and (w, h) != (spec["width"], spec["height"]):
+
+    def check_ref(path, ref):
+        nonlocal tokens
+        w, h = _image_size(path, ref, "参照画像")
+        if not tokens and spec.get("snapback") and "width" in spec and (w, h) != (spec["width"], spec["height"]):
             raise ValueError(f"snapback で背景を保つには {ref} と同じ {w}×{h} にするか、寸法を省略してください。")
         # Tela v0.6.4 snap_reference_size: scale to the pixel budget, then floor to 32 px.
         scale = min(1, sqrt(MAX_PIXELS / (w * h)))
@@ -88,12 +95,21 @@ def verify_request_files(spec, models_root, input_root):
         if tokens > MAX_REF_TOKENS:
             raise ValueError(f"{ref} までの参照画像は合計 {tokens} トークンです。"
                              f"上限は {MAX_REF_TOKENS} です。画像を縮小するか枚数を減らしてください。")
-    if "canvas" in spec:
-        size = _image_size(input_root, spec["canvas"], "元画像")
+
+    def check_canvas(path, name):
+        size = _image_size(path, name, "元画像")
         if "width" not in spec:
-            _check_size(spec["canvas"], *(max(1, round(side / 16)) * 16 for side in size))
+            _check_size(name, *(max(1, round(side / 16)) * 16 for side in size))
+
+    def check_mask(path, name):
+        _image_size(path, name, "マスク")
+
+    for ref in spec["refs"]:
+        yield ref, "参照画像", check_ref
+    if "canvas" in spec:
+        yield spec["canvas"], "元画像", check_canvas
     if "mask" in spec:
-        _image_size(input_root, spec["mask"], "マスク")
+        yield spec["mask"], "マスク", check_mask
 
 
 def render_payload(spec):

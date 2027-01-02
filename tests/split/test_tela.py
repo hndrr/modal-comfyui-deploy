@@ -1566,11 +1566,59 @@ class TelaGatewayTests(AioHTTPTestCase):
         self.assertTrue(ideogram.normalize_request(edit)[0]["snapback"])
         custom, *_ = ideogram.normalize_request({**edit, "width": 1024, "height": 1024})
         self.assertFalse(custom["snapback"])
-        ideogram.verify_request_files(custom, self.models, self.inputs)
+        await tela.check_uploaded_media(custom, self.volumes["input"])
         # A large reference is downscaled, a custom canvas uses the requested dimensions.
         spec, *_ = ideogram.normalize_request({"prompt": "desk", "refs": ["large.png", "wide.png"],
                                                "canvas": "large.png", "width": 1024, "height": 1024})
-        ideogram.verify_request_files(spec, self.models, self.inputs)
+        await tela.check_uploaded_media(spec, self.volumes["input"])
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_ideogram_inspects_copies_outside_locks_and_rechecks_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import ideogram
+
+        # Contended asyncio locks belong to the test's isolated event loop.
+        self.enterContext(patch.object(input_media, "_lock", asyncio.Lock()))
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for path in ideogram.MODELS.values():
+            (self.models / path).touch()
+        for name in ("ref.png", "start.png", "mask.png"):
+            Image.new("L", (512, 512)).save(self.inputs / name)
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "edit"}
+        body = {"prompt": "desk", "refs": ["ref.png"], "canvas": "start.png", "mask": "mask.png"}
+        url = "/_remote_mcp/ideogram"
+        read = ideogram._image_size
+        inspected = []
+
+        def inspect(path, name, label):
+            inspected.append((name, self.control.lock.locked(), input_media._lock.locked()))
+            self.assertFalse(path.is_relative_to(self.inputs))
+            size = read(path, name, label)
+            if name == "mask.png":
+                (self.inputs / "ref.png").write_bytes(b"changed")
+            return size
+
+        with patch.object(ideogram, "_image_size", side_effect=inspect):
+            response = await self.client.post(url, headers=headers, json=body)
+        self.assertEqual(inspected, [(name, False, False) for name in ("ref.png", "start.png", "mask.png")])
+        self.assertEqual(response.status, 409)
+        self.assertIn("ref.png", (await response.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
+        check = tela.check_uploaded_media
+        barrier = asyncio.Barrier(2)
+
+        async def concurrent(*args):
+            result = await check(*args)
+            await asyncio.wait_for(barrier.wait(), 2)
+            return result
+
+        with patch.object(tela, "check_uploaded_media", side_effect=concurrent):
+            first, retry = await asyncio.gather(*(self.client.post(url, headers=headers, json=body) for _ in range(2)))
+        self.assertEqual((first.status, retry.status), (200, 200))
+        self.assertEqual((await first.json())["prompt_id"], (await retry.json())["prompt_id"])
+        self.assertEqual(len(self.control.journal.data["jobs"]), 1)
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     @patch.object(tela, "RESTRICTED_HTTP", True)

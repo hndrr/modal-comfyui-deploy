@@ -92,7 +92,7 @@ def check_reference(path, reference):
     name, durations, visuals = reference
     kind = reference_kind(name)
     if kind is None:
-        w, h = _image_size(path.parent, path.name, "参照画像")
+        w, h = _image_size(path, name, "参照画像")
         _add_visual(visuals, name, _grid_tokens(w, h), 1)
         return
     label = f"{name}（参照{'動画' if kind == 'video' else '音声'}）"

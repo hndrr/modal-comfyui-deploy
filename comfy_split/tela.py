@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 
 from comfy_split import ideogram, magi2
 from comfy_split.dedicated import modal_resources, require_existing_file, validate_relpath, wait_for_allocation
+from comfy_split.media_server import version as file_version
 from comfy_split.state import write_json
 from comfy_split.storage import (
     JOBS,
@@ -1076,11 +1077,15 @@ def verify_clip(path: Path, frames: int) -> None:
 
 
 def _media_checks(spec):
+    if spec["mode"] == "ideogram":
+        for name, label, check in ideogram.image_checks(spec):
+            yield name, label, check, name
+        return
     if spec["mode"] == "magi2":
         durations = {"video": [], "audio": []}
         visuals = []
         for name in spec.get("refs", ()):
-            yield name, magi2.check_reference, (name, durations, visuals)
+            yield name, "ref", magi2.check_reference, (name, durations, visuals)
         return
     # Several anchors may use different lengths of the same source.
     clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
@@ -1088,9 +1093,9 @@ def _media_checks(spec):
         name = clip["filename"]
         clips[name] = max(clip["frames"], clips.get(name, 0))
     for name, length in clips.items():
-        yield name, verify_clip, length
+        yield name, "video", verify_clip, length
     if window := spec.get("audio_window"):
-        yield None, verify_audio_window, window
+        yield None, "audio", verify_audio_window, window
 
 
 async def check_uploaded_media(spec, volume):
@@ -1098,17 +1103,27 @@ async def check_uploaded_media(spec, volume):
 
     # Modal cannot reload a Volume with open files. Keep only the copy under
     # the input lock so that probing and decoding cannot block other requests.
+    versions = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(MOUNTS["input"])
-        for filename, check, value in _media_checks(spec):
+        for filename, label, check, value in _media_checks(spec):
             async with input_media._lock:
                 await volume.reload.aio()
-                label = "ref" if spec["mode"] == "magi2" else "video"
                 source = require_existing_file(root, filename, label) if filename else soundtrack_path(spec, root)
+                if spec["mode"] in CLI_MODELS:
+                    # A repeated reference must still match the first copy we checked.
+                    versions.setdefault(filename, file_version(source.stat()))
                 local = Path(tmp) / source.name
                 await asyncio.to_thread(shutil.copyfile, source, local)
             await asyncio.to_thread(check, local, value)
             local.unlink()
+    return versions
+
+
+def verify_media_versions(root, versions):
+    for name, expected in versions.items():
+        if file_version((root / name).stat()) != expected:
+            raise ValueError(f"検査中に {name} が変更されました。もう一度送信してください。")
 
 
 def verify_audio_window(path: Path, window: dict) -> None:
@@ -1162,7 +1177,7 @@ def validate_request(raw, *, models_root: Path, input_root: Path) -> tuple[dict,
     """Normalize a generate_h3 request and verify referenced files exist."""
     spec, selected_gpu, reason = normalize_request(raw)
     verify_request_files(spec, models_root=models_root, input_root=input_root)
-    for filename, check, value in _media_checks(spec):
+    for filename, _, check, value in _media_checks(spec):
         check(input_root / filename if filename else soundtrack_path(spec, input_root), value)
     return spec, selected_gpu, reason
 
