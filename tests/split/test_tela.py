@@ -1469,6 +1469,53 @@ class TelaGatewayTests(AioHTTPTestCase):
             switch.assert_awaited_once_with(jobs["comfyui"], "RTX-PRO-6000", "自動")
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    @patch.object(tela, "RESTRICTED_HTTP", True)
+    async def test_ideogram_validates_edits_and_publishes_cli_image(self):
+        from comfy_split import ideogram
+        from scripts.prepare_models import read_assets
+
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "ideogram"}
+        url = "/_remote_mcp/ideogram"
+        raw = {"prompt": "Replace the sign", "canvas": "start.png", "mask": "ref.png", "denoise": 0.7}
+        self.assertEqual((await self.client.post(url, json=raw)).status, 403)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        self.enterContext(patch.multiple(tela, JOBS=self.state/"jobs", STATE=self.state, OUTPUT=self.state/"output"))
+        self.assertEqual((await self.client.post(url, json=raw, headers=headers)).status, 409)
+        for asset in read_assets(Path(__file__).parents[2] / "scripts/ideogram-models.json"):
+            (self.models / asset["destination_subdir"] / Path(asset["filename"]).name).touch()
+        for bad in ({"mask": "ref.png"}, {"denoise": 0.6}, {"width": 512}, {"width": 512, "height": 513},
+                    {"width": 256, "height": 2048}, {"refs": ["guide.mp4"]}, {"canvas": "../outside.png"},
+                    {"refs": ["missing.png"]}, {"snapback": True}):
+            response = await self.client.post(url, json={"prompt": "a sign", **bad}, headers=headers)
+            self.assertEqual(response.status, 409, bad)
+        self.assertFalse(self.control.journal.data["jobs"])
+        response = await self.client.post(url, json=raw, headers=headers)
+        self.assertEqual(response.status, 200)
+        receipt = await response.json()
+        self.assertEqual(receipt["gpu"], "L40S")
+        replay = production.production("get_job_workflow", receipt, self.control.journal.data["jobs"])
+        self.assertEqual(replay["tool"], "generate_ideogram")
+        spec = self.control.journal.data["jobs"][receipt["prompt_id"]]["body"]["tela"]
+        self.assertEqual(ideogram.normalize_request(replay["arguments"])[0], spec)
+
+        async def render(cmd, payload, output):
+            self.assertEqual(payload["mask"], self.inputs / "ref.png")
+            self.assertEqual(payload["canvas"], self.inputs / "start.png")
+            self.assertEqual(payload["denoise"], 0.7)
+            self.assertNotIn("size", payload)
+            output.write_bytes(b"png")
+            return {"ok": True}
+
+        with patch.object(tela, "_render_cli", render), patch.object(tela, "server", tela.TelaServer()):
+            result = await tela.run_tela_worker({"id": receipt["prompt_id"], "tela": spec},
+                                                SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=remote_mock([])),
+                                                self.volumes)
+        self.assertEqual(result["status"], "completed", result)
+        image = result["history"]["outputs"]["1"]["images"][0]
+        self.assertTrue(image["filename"].endswith("_ideogram.png"))
+        self.assertEqual((tela.OUTPUT / image["subfolder"] / image["filename"]).read_bytes(), b"png")
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     async def test_magi2_requires_complete_shards_and_preserves_replay(self):
         from comfy_split import magi2
 

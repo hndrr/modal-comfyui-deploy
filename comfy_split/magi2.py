@@ -5,6 +5,7 @@ from comfy_split.dedicated import require_existing_file, validate_relpath
 from comfy_split.storage import MOUNTS
 
 NODE = "TelaMagi2"
+OUTPUT_FORMAT = "mp4"
 CHECKPOINTS = {
     "exl3": ("sfumato-ai/MAGI-2-UD-EXL3-2.5", "0c79477973a1a3b74062dcd38325bce049109f1a"),
     "nvfp4": ("sfumato-ai/MAGI-2-Dynamic-NVFP4", "b9b1d2c51195c06da0d3b8f72bbf4ad350c6b2c7"),

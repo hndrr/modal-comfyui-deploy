@@ -28,7 +28,7 @@ const dedicatedRoutes = new Map([
   ["separate_stems","/_remote_mcp/stems"],
   ["transcribe_speech","/_remote_mcp/transcription"],
   ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
-  ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
+  ["generate_ideogram","/_remote_mcp/ideogram"], ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
 const graph = z.record(z.string(), z.unknown());
 const viewerTools = new Set(["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"]);
@@ -401,6 +401,17 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       scale:z.union([z.literal(2),z.literal(4)]).optional().describe("Width and height multiplier (default 2). 4 requires relayvsr."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
+  server.registerTool("generate_ideogram",{_meta:dashboard("generate_ideogram"),
+    description:"Generate a PNG or edit uploaded images with Ideogram 4.6 dev on Tela. Use refs in order for reference edits, or canvas for img2img with an optional mask (white edits, black preserves). Default size is 1024x1024 or follows the canvas/first ref. Set both width and height to multiples of 16, up to 6:1. Defaults to 12 steps on L40S.",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{
+      request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),prompt:z.string().min(1).max(4096),
+      width:z.int().min(256).max(4096).multipleOf(16).optional(),height:z.int().min(256).max(4096).multipleOf(16).optional(),
+      refs:z.array(relative).max(10).optional(),canvas:relative.optional(),mask:relative.optional(),
+      snapback:z.boolean().optional().describe("Preserve unchanged background pixels at the first ref size (default true for refs without canvas)."),
+      denoise:z.number().positive().max(1).optional().describe("Canvas edit strength, default 0.8."),
+      steps:z.int().min(1).max(100).optional(),seed:z.int().min(-1).max(4294967295).optional(),gpu:z.enum(H3_GPUS).optional(),
+    }},a=>call("generate_ideogram",a,browserOrigin));
   server.registerTool("generate_magi2",{_meta:dashboard("generate_magi2"),
     description:"Generate an MP4 with synchronized audio using MAGI-2 482B on Tela v0.6.4+. Use plain text or a SandAI JSON prompt string. Optional first_frame pins the opening image. Refer to uploaded refs as figure_1, video_1 or audio_1. Defaults to EXL3, 540p 16:9, 25 fps, 5 seconds, 16 Euler steps. NVFP4 requires RTX-PRO-6000.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},

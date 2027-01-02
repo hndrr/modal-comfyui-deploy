@@ -1140,7 +1140,7 @@ class Controller:
             if path == "/_remote_mcp/studio":
                 from comfy_split.studio import handle
                 return await handle(self, request)
-            if path in voice.ROUTES or path in {"/_remote_mcp/h3", "/_remote_mcp/magi2", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
+            if path in voice.ROUTES or path in {"/_remote_mcp/h3", "/_remote_mcp/magi2", "/_remote_mcp/ideogram", "/_remote_mcp/upscale_video", "/_remote_mcp/music",
                         "/_remote_mcp/stems", "/_remote_mcp/sdcpp"}:
                 from comfy_split.remote_mcp import authorize
                 from comfy_split.mcp_approvals import MAX_BODY
@@ -1163,10 +1163,9 @@ class Controller:
                     elif path.endswith("/stems"):
                         backend, node_type = "stems", stems.NODE
                         arguments, selected_gpu, gpu_reason = stems.normalize_request(body)
-                    elif path.endswith("/magi2"):
-                        from comfy_split import magi2
-                        backend, node_type = "tela", magi2.NODE
-                        arguments, selected_gpu, gpu_reason = magi2.normalize_request(body)
+                    elif model := tela.CLI_MODELS.get(path.rsplit("/", 1)[-1]):
+                        backend, node_type = "tela", model.NODE
+                        arguments, selected_gpu, gpu_reason = model.normalize_request(body)
                     elif path.endswith("/h3"):
                         backend, node_type = "tela", tela.TELA_NODE_TYPE
                         arguments, selected_gpu, gpu_reason = tela.normalize_request(body)
