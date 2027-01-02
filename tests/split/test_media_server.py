@@ -96,6 +96,20 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
                      "dir/take.mp4", "dir%5Ctake.mp4", ".take.mp4", "take%00.mp4", "take%1F.mp4"):
             self.assertEqual((await self.request(query="type=input&filename=" + name))[0], 400)
 
+    async def test_speaker_download_is_validated_and_scoped_to_inputs(self):
+        from tests.split.support import speaker
+
+        payload = speaker()
+        file = self.inputs / "actor.voice.gguf"
+        file.write_bytes(payload)
+        url = "type=input&filename=" + file.name
+        code, headers, body, _ = await self.request(query=url)
+        self.assertEqual((code, headers[b"content-type"], body), (200, b"application/octet-stream", payload))
+        self.assertEqual((await self.request(query="filename=" + file.name))[0], 400)
+        self.assertEqual((await self.request(query="type=input&filename=model.gguf"))[0], 400)
+        file.write_bytes(b"GGUFbroken")
+        self.assertEqual((await self.request(query=url))[0], 400)
+
     async def test_colon_and_del_in_studio_input_names_only(self):
         for name in ("take:01.mp4", "take\x7f01.mp4"):
             with self.subTest(name=name):

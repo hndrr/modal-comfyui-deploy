@@ -107,6 +107,49 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
                                                             "voice_ref": ref.name})[0]
         return ref, args
 
+    async def test_create_speaker_only_publishes_a_complete_reusable_input(self):
+        from tests.split.support import speaker
+
+        ref, _ = self.cpu_speech()
+        self.volumes.update(volume_mocks("input"))
+        with wave.open(str(ref), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", ""))
+            wav.writeframes(bytes(32000))
+        args, device, _ = voice.normalize_request("create_speaker", {"voice_ref": ref.name})
+        self.assertEqual(device, "CPU")
+        voice.check_inputs(args)
+
+        async def cli(*cmd, **kwargs):
+            self.assertEqual(cmd[:3], ("irodori-cpu", "voice", str(ref.resolve())))
+            self.assertEqual(cmd[4], "--model")
+            Path(cmd[3]).write_bytes(payload)
+            return SimpleNamespace(returncode=0, wait=AsyncMock())
+
+        runner = self.enterContext(patch.object(asyncio, "create_subprocess_exec", side_effect=cli))
+        payload = b"GGUF-incomplete"
+        bad = await voice.voice_worker_cpu({"id": str(uuid4()), "voice": args})
+        self.assertEqual(bad["status"], "failed", bad)
+        self.assertFalse(list(self.root.glob("*.voice.gguf")))
+        self.volumes["input"].commit.aio.assert_not_awaited()
+
+        payload = speaker()
+        spec = {"id": str(uuid4()), "voice": args, "backend": "voice"}
+        result = await voice.voice_worker_cpu(spec)
+        self.assertEqual(result["status"], "completed", result)
+        self.assertEqual(result["history"]["outputs"], {})
+        name = job_progress.snapshot(dict(spec, **result))["speaker_file"]
+        self.assertTrue(name.endswith(".voice.gguf"))
+        self.assertEqual((self.root / name).read_bytes(), payload)
+        self.volumes["input"].commit.aio.assert_awaited_once()
+        self.volumes["output"].commit.aio.assert_not_awaited()
+        ref.unlink()
+        self.assertEqual(await voice.voice_worker_cpu(spec), result)
+        self.assertEqual(runner.await_count, 2)
+        speech = dict(task="synthesize_speech", device="CPU", voice_ref=name, text="テスト", duration=2)
+        voice.check_inputs(speech)
+        cmd = voice.command(speech, self.root, self.root / "out.wav")
+        self.assertEqual(cmd[cmd.index("--voice") + 1], str((self.root / name).resolve()))
+
     async def test_cpu_speaker_persists_until_reference_changes_or_disappears(self):
         ref, args = self.cpu_speech()
 

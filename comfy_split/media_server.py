@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import parse_qs
 from uuid import UUID
 
+from comfy_split.voice_file import VOICE_SUFFIX, validate_voice
+
 FORMATS = {
     "png": ("image", "image/png"), "jpg": ("image", "image/jpeg"),
     "jpeg": ("image", "image/jpeg"), "webp": ("image", "image/webp"),
@@ -308,13 +310,17 @@ class MediaServer:
                 if "/" in name:
                     raise ValueError("Filename must be a basename")
                 names = parts((folder + "/" if folder else "") + name)
-            fmt = FORMATS.get(Path(name).suffix.lower()[1:])
+            speaker = kind == "input" and name.lower().endswith(VOICE_SUFFIX)
+            fmt = ("voice", "application/octet-stream") if speaker else FORMATS.get(Path(name).suffix.lower()[1:])
             if not fmt or (kind == "input" and fmt[0] == "3d"):
                 raise ValueError("Unsupported media format")
             root = self.inputs if kind == "input" else self.output
 
             def file_info():
                 with regular_file(root, names) as fd:
+                    if speaker:
+                        with open(fd, "rb", closefd=False) as src:
+                            validate_voice(src)
                     return os.fstat(fd)
 
             async with self.lock:

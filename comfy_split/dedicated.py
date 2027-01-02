@@ -109,7 +109,8 @@ def job_workflow_payload(job):
         if "device" in arguments:
             arguments["device"] = job["gpu"]
         return {"backend": "voice", "tool": tool, "arguments": arguments, "workflow": None,
-                "note": f"Edit the arguments and resubmit with {tool}."}
+                "note": "Resubmit through Studio POST /jobs/speaker." if tool == "create_speaker" else
+                        f"Edit the arguments and resubmit with {tool}."}
     if job.get("backend") == "stems" and node.get("class_type") == stems.NODE:
         return {"backend": "stems", "tool": "separate_stems", "arguments": {**arguments, "gpu": job["gpu"]},
                 "workflow": None, "note": "Resubmit through Studio POST /jobs/stems."}
@@ -161,7 +162,8 @@ async def _run_step(cmd, timeout_seconds, stdout, log, commands, job_id, backend
     return True
 
 
-async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output=None, parts=(), read_stdout=None):
+async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_output=None, parts=(),
+                         read_stdout=None, publish_input=None):
     """Run a CLI with Split cancellation, replay and durable publication."""
     events, commands, volumes = modal_resources(("models", "output", "data")) if backend in ("music", "stems") else modal_resources()
     job_id = spec["id"]
@@ -199,7 +201,10 @@ async def run_cli_worker(spec, gpu, *, backend, filename, command, inspect_outpu
                     result = {"status": "cancelled"}
                 else:
                     metadata, outputs = {}, {}
-                    if read_stdout:
+                    if publish_input:
+                        metadata = await asyncio.to_thread(publish_input, output)
+                        await volumes["input"].commit.aio()
+                    elif read_stdout:
                         metadata["transcript"] = await asyncio.to_thread(read_stdout, output)
                     else:
                         kind, mime, metadata = await asyncio.to_thread(inspect_output, output, spec[backend])

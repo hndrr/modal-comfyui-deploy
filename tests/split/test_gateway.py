@@ -329,6 +329,10 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         broken[40:44] = (64000).to_bytes(4, "little")  # data extends beyond RIFF
         (root / "broken.wav").write_bytes(broken)
         for route, body, reason in [
+            ("speaker", {"voice_ref": "long.wav"}, "voice_ref"),
+            ("speaker", {"voice_ref": "ref.wav", "device": "L4"}, "Unsupported"),
+            ("speaker", {"voice_ref": "ref.voice.gguf"}, "voice_ref"),
+            ("speaker", {"voice_ref": "../ref.wav"}, "voice_ref"),
             ("transcription", {"filename": "long.wav"}, "20 seconds"),
             ("transcription", {"filename": "max.wav"}, "20 seconds"),
             ("speech", dict(synth, duration=True), "duration"),
@@ -362,6 +366,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
         self.control.voice_cpu_worker = cpu
         for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"}),
+                            ("speaker", {"voice_ref": "ref.wav"}),
                             ("speech", dict(synth, device="CPU")),
                             ("speech", {"text": "はい", "duration": 1, "device": "CPU"})]:
             path = "/_remote_mcp/" + route
@@ -373,7 +378,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             key = (await r.json())["prompt_id"]
             job = self.control.journal.data["jobs"][key]
             await self.control.spawn(job, "generate")
-            if route == "transcription" or body.get("device") == "CPU":
+            if route in ("transcription", "speaker") or body.get("device") == "CPU":
+                self.assertEqual((await (await self.client.post(path, json=body, headers=headers)).json())["prompt_id"], key)
                 spec = cpu.spawn.aio.await_args.args[0]
                 self.assertNotIn("allocation", spec)
                 self.assertEqual(spec["id"], key)

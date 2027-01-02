@@ -8,7 +8,7 @@ import {readAtMost} from "./bounded-response.ts";
 type Send = (path:string, init:RequestInit) => Promise<Response>;
 export const STUDIO_API = "/studio/api/v1/";
 const jobTools = new Map([["h3","generate_h3"], ["magi2","generate_magi2"], ["ideogram","generate_ideogram"], ["music","generate_music"], ["stems","separate_stems"],
-  ["transcription","transcribe_speech"], ["speech","synthesize_speech"], ["voice-conversion","convert_voice"],
+  ["speaker","create_speaker"], ["transcription","transcribe_speech"], ["speech","synthesize_speech"], ["voice-conversion","convert_voice"],
   ["sdcpp","generate_sdcpp"], ["upscale","upscale_video"]]);
 const PART = 8 * 1024 ** 2, JSON_LIMIT = 256 * 1024;
 const REQUEST_ID = /^[a-zA-Z0-9_-]{1,96}$/;
@@ -163,7 +163,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   try {
     if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
     if (parts.join("/") === "voice-capabilities" && method === "GET")
-      return json({speech_without_reference:true,speech_voice_gguf:true});
+      return json({speech_without_reference:true,speech_voice_gguf:true,speech_create_gguf:true});
     if (parts[0] === "library" || parts[0] === "projects") {
       const [resource,id,index]=parts;
       if(id!==undefined&&!UUID.test(id))return json({error:"Invalid ID"},400);
@@ -214,6 +214,14 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
     }
     if(parts.length===1&&parts[0]==="sources"&&method==="GET"){
       const filename=q.get("filename")??"";
+      if(filename.length<=255 && /^[^./\\:\x00-\x1f\x7f][^/\\:\x00-\x1f\x7f]*\.voice\.gguf$/i.test(filename)){
+        const file=await serveMedia(request,mediaSend??send,{filename},"input");
+        if(file.ok){
+          file.headers.set("Content-Type","application/octet-stream");
+          file.headers.set("Content-Disposition","attachment");
+        }
+        return file;
+      }
       if(!/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*\.(wav|mp3|ogg|opus|flac|m4a|mp4|webm|mkv|mov|png|webp|jpe?g)$/i.test(filename))
         return json({error:"Invalid media filename"},400);
       return await serveMedia(request,mediaSend??send,{filename},"input");
@@ -235,7 +243,7 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
       if (parts.length === 2 && method === "GET") {
         const progress = await run("get_job_progress", {prompt_id});
         const value = data(progress) as Record<string,unknown>;
-        if (progress.isError || value?.status !== "completed" || value.transcript || value.transcript_expired) return reply(progress);
+        if (progress.isError || value?.status !== "completed" || value.transcript || value.transcript_expired || value.speaker_file) return reply(progress);
         const page = await run("list_outputs", {prompt_id, limit:32});
         const items = page.isError ? undefined : (data(page) as {items?:{index:number}[]})?.items;
         // A failed listing is not an empty one: report it so the client can retry.
