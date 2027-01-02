@@ -42,14 +42,14 @@ ComfyUI標準のワークフロー作成・編集・保存・読み込みを行�
 
 #### Ideogram 4.6 dev を準備する
 
-1. [配布元](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy) で利用条件とアクセス権を確認し、モデル取得用の `HF_TOKEN` に読み取り権限があることを確認します。
+1. [配布元](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy#license) は [非商用ライセンス（Ideogram 4.6 Non-Commercial）](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) を適用しています。生成画像の利用条件と商用利用の例外を確認してください。第三者への API・ホスティング提供には別途契約が必要です。モデルのアクセス権と取得用の `HF_TOKEN` の読み取り権限も確認します。
 2. [専用のマニフェスト](../../scripts/ideogram-models.json) で INT8 ConvRot の本体、Qwen3-VL 8B、Flux.2 VAE を用意します。同じ VAE がある場合はハッシュを照合して再利用します。
 
    ```sh
    ./scripts/modal.sh run scripts/prepare_models.py --manifest scripts/ideogram-models.json --missing-only
    ```
 
-3. Tela v0.6.2 以降を使う Split、Worker、Studio の順に反映します。[生成と編集の例](../mcp/usage.md#ideogram-46-dev-で画像を生成編集する) で PNG を取得できることを確認します。
+3. Tela v0.6.2 以降が必要です。[生成と編集の例](../mcp/usage.md#ideogram-46-dev-で画像を生成編集する) で PNG を取得できることを確認します。
 
 #### Krea 2 Turbo と FLUX.3 Image Klein を準備する
 

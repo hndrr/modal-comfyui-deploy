@@ -1485,14 +1485,57 @@ class TelaGatewayTests(AioHTTPTestCase):
             switch.assert_awaited_once_with(jobs["comfyui"], "RTX-PRO-6000", "自動")
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_ideogram_checks_images_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import ideogram
+
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for path in ideogram.MODELS.values():
+            (self.models / path).touch()
+        for name, size in [("photo", (4032, 3024)), ("large", (6000, 4000)), ("small", (200, 200)),
+                           ("wide", (1540, 256)), ("thin", (1568, 256))]:
+            Image.new("1", size).save(self.inputs / (name + ".png"))
+        Image.new("L", (256, 256)).save(self.inputs / "motion.png", save_all=True,
+                                        append_images=[Image.new("L", (256, 256), 255)])
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "images"}
+        for args, reason in [
+            ({"refs": ["photo.png"] * 2}, "23688.*20480"),
+            ({"refs": ["thin.png"]}, "thin.png.*6:1"),
+            ({"canvas": "large.png"}, "large.png.*16777216"),
+            ({"canvas": "small.png"}, "small.png.*256"),
+            ({"canvas": "thin.png"}, "thin.png.*6:1"),
+            ({"refs": ["ref.png"]}, "ref.png"),
+            ({"canvas": "wide.png", "mask": "ref.png"}, "ref.png"),
+            ({"refs": ["motion.png"]}, "motion.png"),
+            ({"refs": ["photo.png"], "snapback": True, "width": 1024, "height": 1024}, "snapback"),
+        ]:
+            with self.subTest(args=args):
+                response = await self.client.post("/_remote_mcp/ideogram", headers=headers, json={"prompt": "desk", **args})
+                self.assertEqual(response.status, 409)
+                self.assertRegex((await response.json())["error"], reason)
+        self.assertFalse(self.control.journal.data["jobs"])
+        edit = {"prompt": "desk", "refs": ["photo.png"]}
+        self.assertTrue(ideogram.normalize_request(edit)[0]["snapback"])
+        custom, *_ = ideogram.normalize_request({**edit, "width": 1024, "height": 1024})
+        self.assertFalse(custom["snapback"])
+        ideogram.verify_request_files(custom, self.models, self.inputs)
+        # A large reference is downscaled, a custom canvas uses the requested dimensions.
+        spec, *_ = ideogram.normalize_request({"prompt": "desk", "refs": ["large.png", "wide.png"],
+                                               "canvas": "large.png", "width": 1024, "height": 1024})
+        ideogram.verify_request_files(spec, self.models, self.inputs)
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     @patch.object(tela, "RESTRICTED_HTTP", True)
     async def test_ideogram_validates_edits_and_publishes_cli_image(self):
+        from PIL import Image
         from comfy_split import ideogram
         from scripts.prepare_models import read_assets
 
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "ideogram"}
         url = "/_remote_mcp/ideogram"
-        raw = {"prompt": "Replace the sign", "canvas": "start.png", "mask": "ref.png", "denoise": 0.7}
+        for name in ("start.png", "ref.png"):
+            Image.new("L", (512, 512)).save(self.inputs / name)
+        raw = {"prompt": "Replace the sign", "seed": 0, "canvas": "start.png", "mask": "ref.png", "denoise": 0.7}
         self.assertEqual((await self.client.post(url, json=raw)).status, 403)
         self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
         self.enterContext(patch.multiple(tela, JOBS=self.state/"jobs", STATE=self.state, OUTPUT=self.state/"output"))
@@ -1511,6 +1554,7 @@ class TelaGatewayTests(AioHTTPTestCase):
         self.assertEqual(receipt["gpu"], "L40S")
         replay = production.production("get_job_workflow", receipt, self.control.journal.data["jobs"])
         self.assertEqual(replay["tool"], "generate_ideogram")
+        self.assertGreater(replay["arguments"]["seed"], 0)
         spec = self.control.journal.data["jobs"][receipt["prompt_id"]]["body"]["tela"]
         self.assertEqual(ideogram.normalize_request(replay["arguments"])[0], spec)
 

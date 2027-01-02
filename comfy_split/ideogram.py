@@ -1,4 +1,5 @@
 """Ideogram 4.6 dev image generation and editing with the dedicated Tela worker."""
+from math import sqrt
 from pathlib import Path
 
 from comfy_split.dedicated import require_existing_file, validate_relpath
@@ -6,6 +7,8 @@ from comfy_split.storage import MOUNTS
 
 NODE = "TelaIdeogram46"
 OUTPUT_FORMAT = "png"
+MAX_PIXELS = 4096 * 4096
+MAX_REF_TOKENS = 20480
 MODELS = {
     "checkpoint": "diffusion_models/ideogram_4.6_int8_convrot.safetensors",
     "text_encoder": "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
@@ -28,6 +31,8 @@ def normalize_request(raw):
     for key, low, high in (("steps", 1, 100), ("seed", -1, 0xFFFFFFFF)):
         if type(spec[key]) is not int or not low <= spec[key] <= high:
             raise ValueError(f"{key} must be an integer in [{low}, {high}]")
+    if spec["seed"] == 0:
+        spec["seed"] = -1  # Tela treats zero as random. Let the gateway record a concrete seed.
     if "width" in spec or "height" in spec:
         w, h = spec.get("width"), spec.get("height")
         if any(type(d) is not int or d % 16 or not 256 <= d <= 4096 for d in (w, h)):
@@ -49,7 +54,7 @@ def normalize_request(raw):
     elif "mask" in spec or "denoise" in spec:
         raise ValueError("mask and denoise require a canvas image")
     if refs and "canvas" not in spec:
-        if not isinstance(spec.setdefault("snapback", True), bool):
+        if not isinstance(spec.setdefault("snapback", "width" not in spec), bool):
             raise ValueError("snapback must be boolean")
     elif "snapback" in spec:
         raise ValueError("snapback requires refs without canvas")
@@ -61,14 +66,48 @@ def normalize_request(raw):
     return spec, gpu, f"Ideogram 4.6 dev（INT8、{gpu}）"
 
 
+def _image_size(root, name, label):
+    from PIL import Image
+
+    path = require_existing_file(root, name, label)
+    try:
+        with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
+            if getattr(image, "is_animated", False):
+                raise ValueError(f"{label} {name} には静止画を指定してください。")
+            image.load()
+            return image.size
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"{label} {name} を画像として読み込めません。") from exc
+
+
+def _check_size(name, w, h):
+    if min(w, h) < 256 or max(w, h) > 8192 or w * h > MAX_PIXELS or max(w, h) > 6 * min(w, h):
+        raise ValueError(f"{name} の処理サイズは {w}×{h} です。各辺256〜8192 px、"
+                         f"{MAX_PIXELS}画素以下、縦横比6:1以内にしてください。")
+
+
 def verify_request_files(spec, models_root, input_root):
     for label, path in MODELS.items():
         require_existing_file(models_root, path, label)
-    for ref in spec["refs"]:
-        require_existing_file(input_root, ref, "ref")
-    for key in ("canvas", "mask"):
-        if key in spec:
-            require_existing_file(input_root, spec[key], key)
+    tokens = 0
+    for i, ref in enumerate(spec["refs"]):
+        w, h = _image_size(input_root, ref, "参照画像")
+        if i == 0 and spec.get("snapback") and "width" in spec and (w, h) != (spec["width"], spec["height"]):
+            raise ValueError(f"snapback で背景を保つには {ref} と同じ {w}×{h} にするか、寸法を省略してください。")
+        # Tela v0.6.4 snap_reference_size: scale to the pixel budget, then floor to 32 px.
+        scale = min(1, sqrt(MAX_PIXELS / (w * h)))
+        cols, rows = (max(1, int(side * scale) // 32) for side in (w, h))
+        _check_size(ref, cols * 32, rows * 32)
+        tokens += cols * rows
+        if tokens > MAX_REF_TOKENS:
+            raise ValueError(f"{ref} までの参照画像は合計 {tokens} トークンです。"
+                             f"上限は {MAX_REF_TOKENS} です。画像を縮小するか枚数を減らしてください。")
+    if "canvas" in spec:
+        size = _image_size(input_root, spec["canvas"], "元画像")
+        if "width" not in spec:
+            _check_size(spec["canvas"], *(max(1, round(side / 16)) * 16 for side in size))
+    if "mask" in spec:
+        _image_size(input_root, spec["mask"], "マスク")
 
 
 def render_payload(spec):
