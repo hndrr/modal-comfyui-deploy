@@ -37,15 +37,17 @@ const relative = z.string().max(512).refine(s => !s.includes("\\") && !s.startsW
 const failure = (text:string): CallToolResult => ({isError:true,content:[{type:"text",text}]});
 type Send = (path:string, options: RequestInit) => Promise<Response>;
 
-async function rejected(response: Response): Promise<CallToolResult> {
+async function rejected(response: Response, tool: string): Promise<CallToolResult> {
   const fallback = "Request rejected with HTTP 409.";
   try {
     const bytes = await readAtMost(response, 8192);
     if (!bytes) return failure(fallback);
     const reason = JSON.parse(new TextDecoder().decode(bytes))?.error;
     if (typeof reason !== "string") return failure(fallback);
-    const detail = reason.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 300);
-    return failure(detail ? fallback + " " + detail : fallback);
+    const detail = reason.replace(/[\x00-\x1f\x7f]/g, " ").trim();
+    // MAGI-2 lists the largest references before the remedy. Keep the whole reason within the 8 KiB response limit.
+    const message = tool === "generate_magi2" ? detail : detail.slice(0, 300);
+    return failure(message ? fallback + " " + message : fallback);
   } catch {
     return failure(fallback);
   }
@@ -154,7 +156,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
         if (name === "cancel_job" || name === "get_job_progress") {
           const r = await send(name === "cancel_job" ? "/_remote_mcp/cancel" : "/_remote_mcp/progress",{method:"POST",headers:{"X-Split-Remote-Tool":"1"},
             body:JSON.stringify({prompt_id:args.prompt_id}),signal:AbortSignal.timeout(30_000)});
-          if (r.status===409) return rejected(r);
+          if (r.status===409) return rejected(r, name);
           if (!r.ok && r.status!==404) return failure(name+" failed ("+r.status+"); check this prompt_id.");
           const progress=await r.json<Record<string,unknown>>();
           if(delivery && name==="get_job_progress" && r.ok && progress.status==="completed" && !progress.transcript && !progress.transcript_expired) {
@@ -205,7 +207,7 @@ export async function callSplit(send:Send, name:string, args:Record<string,unkno
             : {"X-Split-Remote-Tool":"1"},
           body:JSON.stringify(submit ? {prompt:args.workflow,client_id:"remote-mcp",gpu:args.gpu} : dedicated ? payload : {name,arguments:args}),
         });
-        if (r.status === 409) return await rejected(r);
+        if (r.status === 409) return await rejected(r, name);
         if (!r.ok) return failure("Split tool returned HTTP "+r.status+
           ((submit || dedicated) ? ". If retrying this submission, reuse the same request_id and unchanged parameters." : "."));
         if (submit || dedicated) {
