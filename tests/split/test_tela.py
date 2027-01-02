@@ -1533,6 +1533,145 @@ class TelaGatewayTests(AioHTTPTestCase):
             switch.assert_awaited_once_with(jobs["comfyui"], "RTX-PRO-6000", "自動")
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_ideogram_checks_images_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import ideogram
+
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for path in ideogram.MODELS.values():
+            (self.models / path).touch()
+        for name, size in [("photo", (4032, 3024)), ("large", (6000, 4000)), ("small", (200, 200)),
+                           ("wide", (1540, 256)), ("thin", (1568, 256))]:
+            Image.new("1", size).save(self.inputs / (name + ".png"))
+        Image.new("L", (256, 256)).save(self.inputs / "motion.png", save_all=True,
+                                        append_images=[Image.new("L", (256, 256), 255)])
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "images"}
+        for args, reason in [
+            ({"refs": ["photo.png"] * 2}, "23688.*20480"),
+            ({"refs": ["thin.png"]}, "thin.png.*6:1"),
+            ({"canvas": "large.png"}, "large.png.*16777216"),
+            ({"canvas": "small.png"}, "small.png.*256"),
+            ({"canvas": "thin.png"}, "thin.png.*6:1"),
+            ({"refs": ["ref.png"]}, "ref.png"),
+            ({"canvas": "wide.png", "mask": "ref.png"}, "ref.png"),
+            ({"refs": ["motion.png"]}, "motion.png"),
+            ({"refs": ["photo.png"], "snapback": True, "width": 1024, "height": 1024}, "snapback"),
+        ]:
+            with self.subTest(args=args):
+                response = await self.client.post("/_remote_mcp/ideogram", headers=headers, json={"prompt": "desk", **args})
+                self.assertEqual(response.status, 409)
+                self.assertRegex((await response.json())["error"], reason)
+        self.assertFalse(self.control.journal.data["jobs"])
+        edit = {"prompt": "desk", "refs": ["photo.png"]}
+        self.assertTrue(ideogram.normalize_request(edit)[0]["snapback"])
+        custom, *_ = ideogram.normalize_request({**edit, "width": 1024, "height": 1024})
+        self.assertFalse(custom["snapback"])
+        await tela.check_uploaded_media(custom, self.volumes["input"])
+        # A large reference is downscaled, a custom canvas uses the requested dimensions.
+        spec, *_ = ideogram.normalize_request({"prompt": "desk", "refs": ["large.png", "wide.png"],
+                                               "canvas": "large.png", "width": 1024, "height": 1024})
+        await tela.check_uploaded_media(spec, self.volumes["input"])
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_ideogram_inspects_copies_outside_locks_and_rechecks_before_enqueue(self):
+        from PIL import Image
+        from comfy_split import ideogram
+
+        # Contended asyncio locks belong to the test's isolated event loop.
+        self.enterContext(patch.object(input_media, "_lock", asyncio.Lock()))
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for path in ideogram.MODELS.values():
+            (self.models / path).touch()
+        for name in ("ref.png", "start.png", "mask.png"):
+            Image.new("L", (512, 512)).save(self.inputs / name)
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "edit"}
+        body = {"prompt": "desk", "refs": ["ref.png"], "canvas": "start.png", "mask": "mask.png"}
+        url = "/_remote_mcp/ideogram"
+        read = ideogram._image_size
+        inspected = []
+
+        def inspect(path, name, label):
+            inspected.append((name, self.control.lock.locked(), input_media._lock.locked()))
+            self.assertFalse(path.is_relative_to(self.inputs))
+            size = read(path, name, label)
+            if name == "mask.png":
+                (self.inputs / "ref.png").write_bytes(b"changed")
+            return size
+
+        with patch.object(ideogram, "_image_size", side_effect=inspect):
+            response = await self.client.post(url, headers=headers, json=body)
+        self.assertEqual(inspected, [(name, False, False) for name in ("ref.png", "start.png", "mask.png")])
+        self.assertEqual(response.status, 409)
+        self.assertIn("ref.png", (await response.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
+        check = tela.check_uploaded_media
+        barrier = asyncio.Barrier(2)
+
+        async def concurrent(*args):
+            result = await check(*args)
+            await asyncio.wait_for(barrier.wait(), 2)
+            return result
+
+        with patch.object(tela, "check_uploaded_media", side_effect=concurrent):
+            first, retry = await asyncio.gather(*(self.client.post(url, headers=headers, json=body) for _ in range(2)))
+        self.assertEqual((first.status, retry.status), (200, 200))
+        self.assertEqual((await first.json())["prompt_id"], (await retry.json())["prompt_id"])
+        self.assertEqual(len(self.control.journal.data["jobs"]), 1)
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    @patch.object(tela, "RESTRICTED_HTTP", True)
+    async def test_ideogram_validates_edits_and_publishes_cli_image(self):
+        from PIL import Image
+        from comfy_split import ideogram
+        from scripts.prepare_models import read_assets
+
+        headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "ideogram"}
+        url = "/_remote_mcp/ideogram"
+        for name in ("start.png", "ref.png"):
+            Image.new("L", (512, 512)).save(self.inputs / name)
+        raw = {"prompt": "Replace the sign", "seed": 0, "canvas": "start.png", "mask": "ref.png", "denoise": 0.7}
+        self.assertEqual((await self.client.post(url, json=raw)).status, 403)
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        self.enterContext(patch.multiple(tela, JOBS=self.state/"jobs", STATE=self.state, OUTPUT=self.state/"output"))
+        self.assertEqual((await self.client.post(url, json=raw, headers=headers)).status, 409)
+        for asset in read_assets(Path(__file__).parents[2] / "scripts/ideogram-models.json"):
+            (self.models / asset["destination_subdir"] / Path(asset["filename"]).name).touch()
+        for bad in ({"mask": "ref.png"}, {"denoise": 0.6}, {"width": 512}, {"width": 512, "height": 513},
+                    {"width": 256, "height": 2048}, {"refs": ["guide.mp4"]}, {"canvas": "../outside.png"},
+                    {"refs": ["missing.png"]}, {"snapback": True}):
+            response = await self.client.post(url, json={"prompt": "a sign", **bad}, headers=headers)
+            self.assertEqual(response.status, 409, bad)
+        self.assertFalse(self.control.journal.data["jobs"])
+        response = await self.client.post(url, json=raw, headers=headers)
+        self.assertEqual(response.status, 200)
+        receipt = await response.json()
+        self.assertEqual(receipt["gpu"], "L40S")
+        replay = production.production("get_job_workflow", receipt, self.control.journal.data["jobs"])
+        self.assertEqual(replay["tool"], "generate_ideogram")
+        self.assertGreater(replay["arguments"]["seed"], 0)
+        spec = self.control.journal.data["jobs"][receipt["prompt_id"]]["body"]["tela"]
+        self.assertEqual(ideogram.normalize_request(replay["arguments"])[0], spec)
+
+        async def render(cmd, payload, output):
+            self.assertEqual(payload["mask"], self.inputs / "ref.png")
+            self.assertEqual(payload["canvas"], self.inputs / "start.png")
+            self.assertEqual(payload["denoise"], 0.7)
+            self.assertNotIn("size", payload)
+            output.write_bytes(b"png")
+            return {"ok": True}
+
+        with patch.object(tela, "_render_cli", render), patch.object(tela, "server", tela.TelaServer()):
+            result = await tela.run_tela_worker({"id": receipt["prompt_id"], "tela": spec},
+                                                SimpleNamespace(put=remote_mock()), SimpleNamespace(get_many=remote_mock([])),
+                                                self.volumes)
+        self.assertEqual(result["status"], "completed", result)
+        image = result["history"]["outputs"]["1"]["images"][0]
+        self.assertTrue(image["filename"].endswith("_ideogram.png"))
+        self.assertEqual((tela.OUTPUT / image["subfolder"] / image["filename"]).read_bytes(), b"png")
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     async def test_magi2_reference_limits_before_enqueue(self):
         from PIL import Image
         from comfy_split import magi2

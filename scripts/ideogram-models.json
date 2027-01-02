@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "repo_id": "ideogram-ai/Ideogram-4.6-dev-Comfy",
+      "revision": "d93b2476272e07ca999f8931ed950b7d8691c2ac",
+      "filename": "diffusion_models/ideogram_4.6_int8_convrot.safetensors",
+      "destination_subdir": "diffusion_models",
+      "expected_sha256": "065b12b2ccd96cf7a79a89d8bb8bd932e7fd756b24ed249c980d1a712042d5af"
+    },
+    {
+      "repo_id": "ideogram-ai/Ideogram-4.6-dev-Comfy",
+      "revision": "d93b2476272e07ca999f8931ed950b7d8691c2ac",
+      "filename": "text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+      "destination_subdir": "text_encoders",
+      "expected_sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f"
+    },
+    {
+      "repo_id": "ideogram-ai/Ideogram-4.6-dev-Comfy",
+      "revision": "d93b2476272e07ca999f8931ed950b7d8691c2ac",
+      "filename": "vae/flux2-vae.safetensors",
+      "destination_subdir": "vae",
+      "expected_sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+    }
+  ]
+}

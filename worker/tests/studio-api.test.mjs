@@ -63,7 +63,7 @@ async function setup(t, bindings={}) {
         ?Response.json({error:"Timed out"},{status:504}):Response.json({cuts:[1,2]});
       return Response.json(data);
     }
-    if (path === "/_remote_mcp/h3" || path === "/_remote_mcp/magi2") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
+    if (path === "/_remote_mcp/h3" || path === "/_remote_mcp/magi2" || path === "/_remote_mcp/ideogram") return Response.json({prompt_id:TELA, number:1, gpu:"RTX-PRO-6000", backend:"tela"});
     if (path === "/_remote_mcp/operations") {
       const {name, arguments:args} = await r.clone().json();
       if (name === "inspect_media") return Response.json({...args,video_frames_24:96,video_duration_seconds:4});
@@ -134,6 +134,12 @@ test("a Studio service token reaches only the Studio API on the split host", asy
   const render = hits.find(r=>r.url===origin+"/_remote_mcp/magi2");
   assert.equal(render.headers.get("Idempotency-Key"),"remote-mcp:studio-magi2");
   assert.deepEqual(await render.json(),magi);
+
+  const patch = {prompt:"A red scarf",canvas:"photo.png",mask:"area.png",denoise:0.85};
+  const image = await call("/studio/api/v1/jobs/ideogram", service, {method:"POST",
+    body:JSON.stringify({request_id:"studio-ideogram",...patch})});
+  assert.equal(image.status,200);
+  assert.deepEqual(await hits.find(r=>r.url===origin+"/_remote_mcp/ideogram").json(),patch);
 });
 
 test("retired Studio pages return 404 and the API still requires authorized same-origin writes", async t => {

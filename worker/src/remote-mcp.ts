@@ -28,7 +28,7 @@ const dedicatedRoutes = new Map([
   ["separate_stems","/_remote_mcp/stems"],
   ["transcribe_speech","/_remote_mcp/transcription"],
   ["synthesize_speech","/_remote_mcp/speech"], ["convert_voice","/_remote_mcp/voice_conversion"],
-  ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
+  ["generate_ideogram","/_remote_mcp/ideogram"], ["generate_sdcpp","/_remote_mcp/sdcpp"], ["upscale_video","/_remote_mcp/upscale_video"],
 ]);
 const graph = z.record(z.string(), z.unknown());
 const viewerTools = new Set(["open_split_dashboard","get_image","get_audio","get_video","get_3d","open_split_video_review"]);
@@ -401,6 +401,18 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
       scale:z.union([z.literal(2),z.literal(4)]).optional().describe("Width and height multiplier (default 2). 4 requires relayvsr."),
       source_prompt_id:z.uuid().optional(),output_index:z.number().int().nonnegative().optional()}
   }, a=>call("upscale_video",a,browserOrigin));
+  server.registerTool("generate_ideogram",{_meta:dashboard("generate_ideogram"),
+    description:"Ideogram 4.6 dev で PNG を生成・編集します。参照画像は refs に順番に指定し、元画像は canvas、任意のマスクは mask に指定します（白を編集、黒を保持）。既定は1024×1024、編集では元画像または最初の参照画像に合わせます。幅と高さを指定する場合は16の倍数、縦横比は6:1以内です。既定は12ステップ、L40S です。プロンプトは4,096文字以内で、実行時の上限は2,048トークンです（日本語は約2,500文字が目安）。参照画像は縮小後の合計で20,480トークンまでです。",
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    inputSchema:{
+      request_id:z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),prompt:z.string().min(1).max(4096),
+      width:z.int().min(256).max(4096).multipleOf(16).optional(),height:z.int().min(256).max(4096).multipleOf(16).optional(),
+      refs:z.array(relative).max(10).optional(),canvas:relative.optional(),mask:relative.optional(),
+      snapback:z.boolean().optional().describe("参照画像だけの編集で1枚目と同じ寸法の背景を保ちます。寸法を省くと既定は true、指定すると false です。"),
+      denoise:z.number().positive().max(1).optional().describe("元画像の編集の強さ。既定は0.8です。"),
+      steps:z.int().min(1).max(100).optional(),seed:z.int().min(-1).max(4294967295).optional().describe("省略・-1・0はランダム。実際のシードを履歴に記録します。"),
+      gpu:z.enum(H3_GPUS).optional(),
+    }},a=>call("generate_ideogram",a,browserOrigin));
   server.registerTool("generate_magi2",{_meta:dashboard("generate_magi2"),
     description:"Generate an MP4 with synchronized audio using MAGI-2 482B on Tela v0.6.4+. Use plain text or a SandAI JSON prompt string. Optional first_frame pins the opening image. Refer to uploaded refs as figure_1, video_1 or audio_1 in order within each type (16 refs total). Videos and standalone audio clips are each limited to 10 per type, 2-30 seconds per clip and 60 seconds total per type. Defaults to EXL3, 540p 16:9, 25 fps, 5 seconds, 16 Euler steps. NVFP4 requires RTX-PRO-6000.",
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},

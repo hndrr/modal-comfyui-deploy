@@ -72,6 +72,31 @@ gemini mcp add --transport http comfyui-remote "https://<SPLIT_PUBLIC_HOST>/mcp"
 
 添付は `upload_media`、生成済みの出力は `reuse_output` で入力名を取得します。[モデルごとの指定方法](../guides/split-studio.md#画像生成と編集)に沿って生成し、返った `prompt_id` で `get_job_progress`、完了後に `get_image` を使います。`get_job_workflow` の `arguments` を再利用して別の画像を作るときは新しい `request_id` を付けます。
 
+## Ideogram 4.6 dev で画像を生成・編集する
+
+[モデルを準備した環境](../guides/comfyui-split.md#ideogram-46-dev-を準備する) では、MCP の `generate_ideogram` または Studio API の `POST /studio/api/v1/jobs/ideogram` に次のように指定します。
+
+```json
+{"request_id":"poster-1","prompt":"A blue and white poster reading RIVER MARKET","width":1024,"height":1280}
+```
+
+入力素材を使うときは、先に `upload_media` で画像を送り、返されたファイル名を使います。
+
+```json
+{"request_id":"edit-1","prompt":"Place the lamp from image 2 on the desk in image 1.","refs":["desk.png","lamp.png"],"snapback":true}
+```
+
+```json
+{"request_id":"edit-2","prompt":"A small green desk lamp","canvas":"desk.png","mask":"area.png","denoise":0.8}
+```
+
+- `prompt` は受付時に4,096文字まで、Tela では2,048トークンまでです。日本語は約2,500文字が目安で、内容によっては短くても上限を超えます。トークン数は実行時に判定します。
+- `refs` は静止画（アップロードは PNG・JPEG・WebP、保存済みの BMP も可）10枚まで、縮小後の合計で20,480トークンまでです。4032×3024 の写真は1枚で11,844トークンになるため、2枚使う場合は事前に縮小してください。
+- 参照画像だけで編集するときは、寸法を省略すると `snapback` は既定で `true` になり、1枚目と同じ寸法で変化の少ない背景を元に戻します。寸法を指定すると既定は `false` です。1枚目と異なる寸法で `true` を指定すると受付時にエラーになります。
+- 元画像は `canvas` に指定します。任意の `mask` は白い部分を編集し、黒い部分を残します。`denoise` は変更の強さで、0より大きく1以下、既定は0.8です。`canvas` と `refs` は併用できます。`canvas` を使う場合は `snapback` を省きます。
+- 寸法の省略時は元画像（各辺を16の倍数に丸めます）、参照画像の1枚目、1024×1024の順で決まります。元画像の自動サイズと縮小後の参照画像は各辺256〜8192 px、4096×4096相当の画素数までです。明示する場合は幅・高さとも256〜4096の16の倍数です。いずれも長辺は短辺の6倍以内です。
+- `steps` は1〜100（既定12）、`gpu` は `auto`（L40S）・`L40S`・`RTX-PRO-6000` です。`seed` の省略・−1・0はランダムになり、実際に使う1〜4294967295の値を履歴に残します。`prompt_id` で `get_job_progress` を確認し、完了後に `get_image` で PNG を取得します。設定は `get_job_workflow` から再利用できます。
+
 ## MAGI-2 482B で音声付き動画を生成する
 
 [Tela とモデルを準備した環境](../guides/magi2.md) では、`generate_magi2` を使って音声付き MP4 を作れます。

@@ -528,7 +528,7 @@ test('an external submission advertises only its trusted browser link, never a p
   }
 });
 
-test("MAGI-2 forwards reference media and rejects H3 frame rates",async()=>{
+test("Tela tools forward reference media and reject unsupported frame rates or dimensions",async()=>{
   const args={prompt:"figure_1 smiles",first_frame:"still.jpg",refs:["face.png","hello.wav"],resolution:"720p"};
   const hits=[];
   const send=async(path,init)=>{
@@ -536,15 +536,19 @@ test("MAGI-2 forwards reference media and rejects H3 frame rates",async()=>{
     hits.push([path,JSON.parse(init.body)]);
     return Response.json({prompt_id:"11111111-2222-4333-8444-555555555555"});
   };
-  for(const fps of [24,12.5]){
-    const params={name:"generate_magi2",arguments:{request_id:"magi2",...args,fps}};
+  const edit={prompt:"Use the second outfit",refs:["person.png","outfit.png"],snapback:false,height:1024};
+  for(const [name,payload,invalid] of [
+    ["generate_magi2",{...args,fps:24},true],["generate_magi2",{...args,fps:12.5},false],
+    ["generate_ideogram",{...edit,width:513},true],["generate_ideogram",{...edit,width:768},false],
+  ]){
+    const params={name,arguments:{request_id:name,...payload}};
     const request=new Request("https://test.example/mcp",{method:"POST",headers:{
       "content-type":"application/json",accept:"application/json, text/event-stream"},
       body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params})});
     const {result}=await (await remoteMcp(request,send,"https://test.example")).json();
-    assert.equal(!!result.isError,fps===24);
+    assert.equal(!!result.isError,invalid);
   }
-  assert.deepEqual(hits,[["/_remote_mcp/magi2",{...args,fps:12.5}]]);
+  assert.deepEqual(hits,[["/_remote_mcp/magi2",{...args,fps:12.5}],["/_remote_mcp/ideogram",{...edit,width:768}]]);
 });
 
 test('generate_h3 forwards validated payload with idempotency key to /_remote_mcp/h3',async()=>{

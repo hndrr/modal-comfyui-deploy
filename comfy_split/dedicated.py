@@ -43,10 +43,9 @@ def is_animated_image(image):
     return image.format != "MPO" and getattr(image, "is_animated", False)
 
 
-def _image_size(root, name, label):
+def _image_size(path, name, label):
     from PIL import Image
 
-    path = require_existing_file(root, name, label)
     try:
         with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
             if is_animated_image(image):
@@ -87,7 +86,7 @@ async def wait_for_allocation(spec, events, commands):
 
 def job_workflow_payload(job):
     """Saved job records retain the public prompt, not private worker arguments."""
-    from comfy_split import flashvsr, magi2, music, sdcpp, stems, tela, voice
+    from comfy_split import flashvsr, music, sdcpp, stems, tela, voice
 
     graph = job.get("body", {}).get("prompt")
     if not isinstance(graph, dict) or len(graph) != 1:
@@ -117,10 +116,13 @@ def job_workflow_payload(job):
     if node.get("class_type") == music.NODE:
         return {"backend": "music", "tool": "generate_music", "arguments": {**arguments, "gpu": job.get("gpu", "L4")},
                 "workflow": None, "note": "Edit the arguments and resubmit with generate_music."}
-    if job.get("backend") == "tela" and node.get("class_type") == magi2.NODE:
-        arguments.pop("mode")
-        return {"backend": "tela", "tool": "generate_magi2", "arguments": {**arguments, "gpu": job["gpu"]},
-                "workflow": None, "note": "Edit the arguments and resubmit with generate_magi2."}
+    if job.get("backend") == "tela":
+        for name, model in tela.CLI_MODELS.items():
+            if node.get("class_type") == model.NODE:
+                arguments.pop("mode")
+                tool = f"generate_{name}"
+                return {"backend": "tela", "tool": tool, "arguments": {**arguments, "gpu": job["gpu"]},
+                        "workflow": None, "note": f"Edit the arguments and resubmit with {tool}."}
     if node.get("class_type") == tela.TELA_NODE_TYPE:
         if job.get("gpu") in tela.TELA_GPUS:
             arguments["gpu"] = job["gpu"]

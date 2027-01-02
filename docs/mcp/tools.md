@@ -84,7 +84,7 @@ CLI の転送は、`upload_id + filename` で開始・再開位置を確認し�
 
 GLB/SPZのアップロード・入力への再利用は追加していません。`list_inputs` も従来どおり画像・音声・動画だけを対象にします。
 
-## 生成する・状況を見る・止める（12ツール）
+## 生成する・状況を見る・止める
 
 | ツール | 主な引数・アクション | できること・返るもの | 実行先・保存への影響 |
 | --- | --- | --- | --- |
@@ -95,6 +95,7 @@ GLB/SPZのアップロード・入力への再利用は追加していません�
 | `synthesize_speech` | `request_id`、`voice_ref`（入力 WAV）、`text`、目標秒数 `duration` | [日本語の音声合成](../guides/voice.md)。`get_job_progress` で使用モデルと実測秒数、`get_audio` で WAV を取得 | `device` は L4（既定）/ L40S / CPU。CPU は参照 WAV の保存中に話者ファイルを再利用 |
 | `convert_voice` | `request_id`、元の音声の `filename`、変換先の声の `voice_ref`（それぞれ0.5〜60秒） | [MioCodec v2 の声質変換](../guides/voice.md)。圧縮音声は CPU で WAV に変換。合成と同じ手順で取得 | `device` は L4（既定）/ L40S |
 | `generate_music` | `request_id`、曲調の `prompt`。任意で `model`（`ace_music` / `ace_step` / `yue2` / `stable_audio`）、`duration`（1〜360秒）、`seed`、`gpu`（L4 / L40S）。ACE 系は `lyrics` と `language`、ACE-Step はさらに `bpm`・`keyscale`・`timesignature`。YuE2 は `lyrics` 必須 | [ACE Music](https://acemusic.ai) が既定。1曲の生成を受け付け、`prompt_id` を返す。進捗・中止・WAV 取得は共通ツールを使用 | CPU で [必要ファイル](../guides/split-studio.md#作曲に使うモデル) を確認し、audio.cpp 専用 GPU で実行 |
+| `generate_ideogram` | `request_id`、`prompt`。任意で `refs`、`snapback`、`canvas`、`mask`、`denoise`、`width`、`height`、`steps`、`seed`、`gpu` | [Ideogram 4.6 dev で画像を生成・編集](usage.md#ideogram-46-dev-で画像を生成編集する)。PNG を1枚保存。 | CPU でモデルと入力を確認後、Tela 専用 GPU で実行。L40S（既定）/ RTX PRO 6000。 |
 | `generate_magi2` | `request_id`、`prompt`。任意で `first_frame`、`refs`、`checkpoint`、`gpu`、`resolution`、`aspect_ratio`、`fps`、`seconds`、`steps`、`sampler`、`seed` | [MAGI-2 482B で音声付き MP4 を生成](../guides/magi2.md)。`refs` は合計16件まで。動画と単独音声は各10本まで、1本2〜30秒、各合計60秒までです。受付後は `prompt_id` で進捗と出力を取得します。 | CPU でモデルと入力を確認後、Tela 専用 GPU で実行。EXL3 は RTX PRO 6000 / L40S、NVFP4 は RTX PRO 6000 専用。 |
 | `generate_h3` | `request_id`、`mode`（`fl2va` / `ref2va` / `image`）、`prompt`。任意で `preset`（`fl2va_turbo8` / `ref2va_pika6` / `image_pdd6` / `viggle_remake_swap` / `viggle_remake_edit`）、`checkpoint`、`loras`、`first_frame` / `last_frame` / `refs`、`pins`、`keyframe_until`、マスク編集用の `canvas`・`mask`・`denoise`・`diff_diffusion`・`facefix`、参照素材 `refmods`、`controlnet`・`dials`・`spark_reblock_reuse`・`latent_upscaler`、サイズ・`frames`・`spark`・`quant`・`gpu`（`auto` / `RTX-PRO-6000` / `L40S`）など | ComfyUI を経由せず H3 専用エンジン（`tela`）で生成を受付し、`prompt_id`・`gpu`・`gpu_reason`・`backend: "tela"` を返す。進捗・キャンセル・出力取得は共通ツールを使用 | ComfyUI CPUで受付 → 外向き通信遮断の H3 専用 GPU ワーカーで実行 → 出力と完了記録を通常と同じ Volume に保存 |
 | `queue` | `action: list / status`。個別確認は `prompt_id` | ジョブ一覧、または指定したジョブの現在の状態 | ComfyUI CPU。新規ジョブを作らない |
