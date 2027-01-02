@@ -40,6 +40,17 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(web.HTTPConflict):
             other.apply("status","different.png")
 
+    def test_mpo_upload_preserves_jpeg_with_auxiliary_image(self):
+        stream = io.BytesIO()
+        Image.new("RGB", (64, 48)).save(stream, "MPO", save_all=True,
+                                        append_images=[Image.new("RGB", (8, 6), "white")])
+        data = stream.getvalue()
+        self.t.apply("status", "phone.jpg")
+        self.t.apply("part", data=data)
+        receipt = self.t.apply("finish", total=len(data))
+        self.assertTrue(receipt["filename"].endswith(".jpg"))
+        self.assertEqual((self.root / receipt["filename"]).read_bytes(), data)
+
     def test_interrupted_publication_is_recovered_and_name_collision_is_not_overwritten(self):
         self.t.apply("status", "probe.png")
         self.t.apply("part", data=self.png)

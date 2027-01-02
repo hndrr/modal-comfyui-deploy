@@ -32,7 +32,7 @@ def detect(path):
     if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or head[8:12] == b"WEBP":
         try:
             with Image.open(path) as im:
-                kind = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[im.format]
+                kind = {"PNG": "png", "JPEG": "jpg", "MPO": "jpg", "WEBP": "webp"}[im.format]
                 im.verify()
             return kind
         except (KeyError, OSError, UnidentifiedImageError, Image.DecompressionBombError):
