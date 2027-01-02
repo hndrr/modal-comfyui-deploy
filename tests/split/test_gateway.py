@@ -1041,6 +1041,34 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({"1"} | {event["node"] for event in completed}) / 4, 0.5)
         self.assertEqual(job["deferred_events"][0]["data"]["output"], output)
 
+    async def test_speaker_is_visible_before_completion_and_retrievable_after_retirement(self):
+        from comfy_split import input_media
+
+        job = self.control.journal.enqueue({"prompt": {"1": {}}}, request_id="speaker-test")
+        job.update(backend="voice", status="running", gpu="CPU")
+        history = {"outputs": {}, "model": "irodori", "speaker_file": "sample.voice.gguf"}
+
+        async def reload_input():
+            self.assertTrue(input_media._lock.locked())
+            self.assertEqual(job["status"], "running")
+
+        self.volumes["input"].reload.aio.side_effect = reload_input
+        await self.control.finish(job, {"status": "completed", "history": history})
+        self.volumes["input"].reload.aio.assert_awaited_once()
+        for retired in (False, True):
+            if retired:
+                self.control.journal.retire([job["id"]])
+                await self.control.persist()
+                self.control.journal = Journal(Path(self.temp.name))
+                self.assertEqual(self.control.journal.data["retired_jobs"][job["id"]]["history"],
+                                 {"model": "irodori", "speaker_file": "sample.voice.gguf"})
+            response = await self.client.post("/_remote_mcp/progress", json={"prompt_id": job["id"]},
+                                              headers={"X-Modal-Execution-Mode": "split", "X-Split-Remote-Tool": "1"})
+            self.assertEqual(response.status, 200)
+            progress = await response.json()
+            self.assertEqual(progress["status"], "completed")
+            self.assertEqual(progress["speaker_file"], "sample.voice.gguf")
+
     async def test_terminal_event_waits_for_files_and_readable_history_even_with_backlog(self):
         job = self.control.journal.enqueue({"prompt": {"1": {}}, "client_id": "browser"})
         job["status"] = "running"

@@ -547,6 +547,12 @@ class Controller:
                     log.warning("Extension cleanup failed for %s", record["id"])
         async with self.output_lock:
             await self.volumes["output"].reload.aio()
+        # The CPU worker publishes speaker files to the input volume. Make
+        # the file visible to list_inputs and /view before publishing success.
+        if (result.get("history") or {}).get("speaker_file"):
+            from comfy_split import input_media
+            async with input_media._lock:
+                await self.volumes["input"].reload.aio()
         record.update({key: value for key, value in result.items()
                        if key in {"status", "error", "history", "seconds"}})
         record["finished_at"] = time.time()

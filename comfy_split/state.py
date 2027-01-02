@@ -169,8 +169,13 @@ class Journal:
             # Keep only public replay parameters and pointers to permanent dedicated outputs.
             if job.get("backend") and job["status"] == "completed":
                 from comfy_split.media_server import output_rows
-                if "transcript" in (job.get("history") or {}):
+                history = job.get("history") or {}
+                if "transcript" in history:
                     record["transcript_expired"] = True
+                # Speaker files remain inputs after job cleanup. Keep the fields
+                # read by the progress endpoint, without the prompt or transcript.
+                if job["backend"] == "voice" and history.get("speaker_file"):
+                    record.update(backend="voice", history={k: history[k] for k in ("speaker_file", "model") if k in history})
                 rows = output_rows(job)
                 if rows:
                     compact = {k: job[k] for k in ("id", "status", "created_at", "backend", "gpu", "seconds") if k in job}
