@@ -1519,8 +1519,10 @@ class TelaGatewayTests(AioHTTPTestCase):
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     async def test_magi2_reference_limits_before_enqueue(self):
+        from PIL import Image
         from comfy_split import magi2
 
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "limits"}
         self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
         for ext in ("mp4", "WAV"):
@@ -1543,9 +1545,66 @@ class TelaGatewayTests(AioHTTPTestCase):
         self.assertFalse(self.control.journal.data["jobs"])
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
-    async def test_magi2_requires_complete_shards_and_preserves_replay(self):
+    async def test_magi2_vision_budget_before_enqueue(self):
+        from PIL import Image
         from comfy_split import magi2
 
+        self.enterContext(patch.dict(storage.MOUNTS, models=str(self.models), input=str(self.inputs)))
+        for _, _, files in magi2.releases("exl3"):
+            for _, filename in files:
+                target = self.models / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+        (self.models / magi2.WAN_VAE).touch()
+        photo = Image.new("L", (4032, 3024))
+        photo.save(self.inputs / "photo.jpg")
+        exif = Image.Exif()
+        exif[274] = 6
+        photo.save(self.inputs / "rotated.jpg", exif=exif)
+        Image.new("L", (3024, 4032)).save(self.inputs / "portrait.jpg")
+
+        async def submit(key, refs, **extra):
+            headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": key}
+            return await self.client.post("/_remote_mcp/magi2", headers=headers,
+                                          json={"prompt": "rain", "refs": refs, **extra})
+
+        # The grid alone fills the cap, so even the mandatory prefix does not fit.
+        Image.new("L", (4096, 4096)).save(self.inputs / "full.jpg")
+        self.assertEqual((await submit("full", ["full.jpg"])).status, 409)
+        for second in ("portrait.jpg", "rotated.jpg"):
+            response = await submit("photos", ["photo.jpg", second])
+            self.assertEqual(response.status, 409)
+            reason = (await response.json())["error"]
+            for detail in (second, "11,844", "16,384", "縮小", "枚数"):
+                self.assertIn(detail, reason)
+
+        # Two images have at least five preceding tokens at the last budget check.
+        for name, cols, rows in (("a", 80, 81), ("b", 99, 100), ("c", 80, 85), ("d", 93, 103)):
+            Image.new("L", (cols * 32, rows * 32)).save(self.inputs / (name + ".png"))
+        self.assertEqual((await submit("over", ["a.png", "b.png"])).status, 409)  # 16,385
+        video = {"codec_type": "video", "width": 3840, "height": 2160}
+        with patch.object(production, "probe_streams", return_value={"streams": [video], "video_duration_seconds": 2}):
+            response = await submit("mixed", ["guide.mp4", "photo.jpg"])
+            self.assertEqual(response.status, 409)
+            self.assertIn("guide.mp4", (await response.json())["error"])
+        self.assertFalse(self.control.journal.data["jobs"])
+        await self.control.dispatch_jobs()
+        self.tela_rtx.spawn.aio.assert_not_awaited()
+        self.tela_l40s.spawn.aio.assert_not_awaited()
+
+        self.assertEqual((await submit("limit", ["c.png", "d.png"])).status, 200)  # 16,384
+        self.assertEqual((await submit("one", ["photo.jpg"])).status, 200)
+        # The unresized grid would exceed the cap. Tela scales it to 16,215.
+        Image.new("L", (7800, 6400)).save(self.inputs / "large.jpg")
+        self.assertEqual((await submit("scaled", ["large.jpg"])).status, 200)
+        self.assertEqual((await submit("start", ["rotated.jpg"], first_frame="photo.jpg")).status, 200)
+
+    @patch.object(tela, "TELA_VERSION", (0, 6, 4))
+    async def test_magi2_requires_complete_shards_and_preserves_replay(self):
+        from PIL import Image
+        from comfy_split import magi2
+
+        Image.new("L", (512, 512)).save(self.inputs / "ref.png")
         headers = {"X-Split-Remote-Tool": "1", "X-Modal-Execution-Mode": "split", "Idempotency-Key": "magi2"}
         url = "/_remote_mcp/magi2"
         info = {"streams": [{"codec_type": "audio"}], "duration_seconds": 30, "video_duration_seconds": 30}

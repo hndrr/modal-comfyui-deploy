@@ -42,6 +42,14 @@ MCP の `generate_magi2` または Studio API の `POST /studio/api/v1/jobs/magi
 - 種類ごとの追加順に `figure_1`、`video_1`、`audio_1` などと指定します。通し番号は画像→動画→単独音声の順です。たとえば `"refs": ["motion.mp4", "actor.png", "rain.wav"]` では、`ref_1` は画像、`ref_2` は動画、`ref_3` は音声です。[Tela のプロンプトガイド](https://github.com/sfumato-ai/tela/blob/v0.6.4/docs/MAGI2_PROMPT_GUIDE.md) に沿った JSON も文字列として渡せます。
 - 返された `prompt_id` を使い、`get_job_progress` で進捗、`get_video` で動画、`get_job_workflow` で再実行用の引数を取得できます。通信が途切れたときは同じ `request_id` と同じ内容で再送してください。
 
+### 参照画像と動画の上限
+
+参照画像・参照動画とそのラベルなどの上限は合計 **16,384 トークン** です。4032×3024 の写真は1枚で11,844トークンを使い、2枚で上限を超えます。大きな写真は追加する前に縮小するか、枚数を減らしてください。たとえば、2枚とも2016×1512に縮小すると画像分は合計5,922トークンです。開始画像（`first_frame`）と単独音声はこの枠を使いません。
+
+- [Tela v0.6.4 の画像処理](https://github.com/sfumato-ai/tela/blob/v0.6.4/native/src/models/common/fit.h#L39-L64)では、縦横をそれぞれ最も近い32の倍数に丸めます。中間なら偶数個のマスになる方を選びます。面積が65,536〜16,777,216画素を外れる場合は元の縦横比を保って補正し、拡大時は32単位で切り上げ、縮小時は切り捨てます。補正後の幅と高さをそれぞれ32で割り、掛け合わせた値が画像のトークン数です。
+- [動画](https://github.com/sfumato-ai/tela/blob/v0.6.4/native/src/models/magi2/ref_media.cpp#L295-L346)は毎秒2フレームを抽出し、2フレームを1組として数えます。受付では映像の寸法と、許容される再生時間の範囲から求めた最小値を使います。デコード後のフレーム数とファイルに記録された長さが一致するとは限りません。
+- [Tela の展開処理](https://github.com/sfumato-ai/tela/blob/v0.6.4/native/src/models/magi2/prompt.cpp#L350-L500)では、各画像や動画の各組を追加するたびに、それまでの説明文・ラベル・時刻・区切りも含めて検査します。受付では確実に必要な分だけを数え、下限が16,384を超えるとジョブ登録前に素材名と対処方法を返します。実際のフレーム数やラベルなどの長さによっては、受付後にも上限を超えることがあります。プロンプト本文は映像の展開後に追加され、整形後の本文単独で16,384トークンまでです。
+
 ### 生成の時間制限
 
 Split の `COMFYUI_FUNCTION_TIMEOUT` は既定で1,800秒です。時間切れになると動画は保存されません。[Tela v0.6.4 の計測値](https://github.com/sfumato-ai/tela/blob/v0.6.4/README.md#verified-3-gpu-benchmark-table) では、RTX PRO 6000 で EXL3・540p・25 fps・5秒を生成した場合、1ステップに16.6秒、モデルの読み込みに約86〜122秒かかります。

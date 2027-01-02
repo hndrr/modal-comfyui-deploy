@@ -1077,9 +1077,9 @@ def verify_clip(path: Path, frames: int) -> None:
 def _media_checks(spec):
     if spec["mode"] == "magi2":
         durations = {"video": [], "audio": []}
+        visuals = []
         for name in spec.get("refs", ()):
-            if kind := magi2.reference_kind(name):
-                yield name, magi2.check_reference, (name, kind, durations[kind])
+            yield name, magi2.check_reference, (name, durations, visuals)
         return
     # Several anchors may use different lengths of the same source.
     clips = {spec["dub"]: spec["frames"]} if "dub" in spec else {}
