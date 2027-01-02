@@ -13,6 +13,7 @@ from aiohttp import web
 from PIL import Image, UnidentifiedImageError
 
 from comfy_split.storage import MAX_INPUT_BYTES as MAX, MOUNTS
+from comfy_split.voice_file import MAX_VOICE, VOICE_SUFFIX, validate_voice
 
 PART = 8 * 1024**2
 EXTENSIONS = {
@@ -124,7 +125,7 @@ class Transfers:
             if not name or len(name) > 220 or any(c in name for c in "/\\") or any(ord(c)<32 for c in name):
                 invalid("Invalid filename")
             suffix = Path(name).suffix.lower().lstrip(".")
-            if suffix and suffix not in EXTENSIONS:
+            if suffix and suffix not in EXTENSIONS and not name.lower().endswith(VOICE_SUFFIX):
                 invalid("Unsupported filename extension")
             # Cleanup on demand; no timer or container keep-alive.
             now = time.time()
@@ -160,9 +161,12 @@ class Transfers:
         if self.part.is_symlink():
             invalid("Invalid staging file")
         size = self.part.stat().st_size
+        speaker = meta["name"].lower().endswith(VOICE_SUFFIX)
         if op == "part":
             if offset < 0 or not data or len(data) > PART or offset + len(data) > MAX:
                 invalid("Invalid part or 256 MiB limit exceeded")
+            if speaker and offset + len(data) > MAX_VOICE:
+                invalid("Irodori .voice.gguf must be at most 8 MiB")
             with self.part.open("r+b") as f:
                 f.seek(offset)
                 if offset == size:
@@ -174,10 +178,18 @@ class Transfers:
         elif op == "finish":
             if size != total or not 0 < size <= MAX:
                 invalid("Incomplete or oversized file")
-            ext = detect(self.part)
-            suffix = Path(meta["name"]).suffix.lower().lstrip(".")
-            if suffix and suffix != ext and (suffix, ext) not in {("jpeg","jpg"), ("ogg","opus")}:
-                invalid("Filename extension does not match the content")
+            if speaker:
+                with self.part.open("rb") as src:
+                    try:
+                        validate_voice(src)
+                    except ValueError as exc:
+                        invalid(str(exc))
+                ext = VOICE_SUFFIX[1:]
+            else:
+                ext = detect(self.part)
+                suffix = Path(meta["name"]).suffix.lower().lstrip(".")
+                if suffix and suffix != ext and (suffix, ext) not in {("jpeg","jpg"), ("ogg","opus")}:
+                    invalid("Filename extension does not match the content")
             # Hashing also makes a lost finish receipt safe to retry after a restart.
             with self.part.open("rb") as f:
                 digest = hashlib.file_digest(f, "sha256").hexdigest()

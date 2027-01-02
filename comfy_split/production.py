@@ -20,6 +20,7 @@ from comfy_split.dedicated import job_workflow_payload
 # Share list_outputs rows so output indexes agree across the media CPU and MCP.
 from comfy_split.media_server import FORMATS, output_rows as outputs
 from comfy_split.storage import MOUNTS
+from comfy_split.voice_file import VOICE_SUFFIX
 
 # Input browsing retains its existing image/audio/video formats.
 INPUT_KINDS = {ext: kind for ext, (kind, _) in FORMATS.items() if kind in {"image", "audio", "video"}}
@@ -158,16 +159,22 @@ def production(name, a, jobs):
     root = Path(MOUNTS["input"])
     if name == "list_inputs":
         kind, query = a.get("kind"), a.get("query", "")
-        require(kind is None or kind in INPUT_KINDS.values(), "Unknown media kind")
+        require(kind in (None, "speech") or kind in INPUT_KINDS.values(), "Unknown media kind")
         require(isinstance(query, str), "Invalid search")
         query = query.casefold()
         rows = []
         with os.scandir(root) as entries:
             for e in entries:
-                k = INPUT_KINDS.get(Path(e.name).suffix.lower()[1:])
+                if kind == "speech":
+                    # Speaker files are not playable audio and must not enter other pickers.
+                    if not e.name.lower().endswith((".wav", VOICE_SUFFIX)):
+                        continue
+                    k = "voice" if e.name.lower().endswith(VOICE_SUFFIX) else "audio"
+                else:
+                    k = INPUT_KINDS.get(Path(e.name).suffix.lower()[1:])
                 if (
                     k
-                    and (not kind or k == kind)
+                    and (not kind or kind == "speech" or k == kind)
                     and not e.name.startswith(".")
                     and query in e.name.casefold()
                     and e.is_file(follow_symlinks=False)

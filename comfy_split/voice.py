@@ -18,6 +18,7 @@ import wave
 from comfy_split import music, stems, storage
 from comfy_split.dedicated import require_existing_file, run_cli_worker
 from comfy_split.media_server import parts, regular
+from comfy_split.voice_file import VOICE_SUFFIX, validate_voice
 
 NODE = "SplitVoice"
 # Irodori adds one BOS to at most one token per UTF-8 byte (1024 tokens total).
@@ -114,10 +115,15 @@ def normalize_request(task, raw):
     for key in inputs:
         name = raw.get(key)
         try:
-            valid = len(parts(name)) == 1 and Path(name).suffix.lower() in formats
+            speaker = task == "synthesize_speech" and device == "CPU"
+            valid = len(parts(name)) == 1 and (
+                Path(name).suffix.lower() in formats or (speaker and name.lower().endswith(VOICE_SUFFIX))
+            )
         except ValueError:
             valid = False
         if not valid:
+            if isinstance(name, str) and name.lower().endswith(VOICE_SUFFIX):
+                raise ValueError(f"Select a .voice.gguf only for Irodori-TTS CPU voice_ref ({key})")
             raise ValueError(f"Select an uploaded audio file for {key} ({', '.join(formats)})")
         args[key] = name
     if "task" in raw or raw.keys() - args.keys():
@@ -143,6 +149,9 @@ def check_inputs(args):
             continue
         try:
             with regular(Path(storage.MOUNTS["input"]), args[key]) as fd, open(fd, "rb", closefd=False) as src:
+                if args[key].lower().endswith(VOICE_SUFFIX):
+                    validate_voice(src)
+                    continue
                 with wave.open(src) as wav:
                     if not wav.getframerate() or not wav.getnframes():
                         raise ValueError(f"Empty or invalid WAV for {key}")
@@ -157,7 +166,8 @@ def check_inputs(args):
                     if len(wav.readframes(1)) != wav.getsampwidth() * wav.getnchannels():
                         raise ValueError("Truncated WAV")
         except (OSError, EOFError, wave.Error, RuntimeError) as exc:
-            raise ValueError(f"Expected an available PCM WAV for {key}") from exc
+            kind = "Irodori .voice.gguf" if args[key].lower().endswith(VOICE_SUFFIX) else "PCM WAV"
+            raise ValueError(f"Expected an available {kind} for {key}") from exc
 
 
 async def prepare_inputs(args, output_volume, output_lock=None):
@@ -457,6 +467,8 @@ def command(args, root, output):
     if args["device"] == "CPU":
         if ref is None:
             return cpu_say(args, model, "none", output)
+        if ref.name.lower().endswith(VOICE_SUFFIX):
+            return cpu_say(args, model, ref, output)
         with ref.open("rb") as source:
             name = speaker_name(hashlib.file_digest(source, "sha256"))
         return speech_steps(args, ref, model, name, output)

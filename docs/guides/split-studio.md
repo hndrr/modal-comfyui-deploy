@@ -188,7 +188,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `GET /models/loras?offset=0` | 保存済み LoRA の候補。続きは `next_offset` を `offset` に渡す |
 | `POST /jobs/music` | 音楽を生成する。本文は `generate_music` の引数。例は `{"request_id":"song-001","model":"ace_music","prompt":"Slow piano","duration":30}` |
 | `POST /jobs/transcription` | [日本語を文字に起こす](voice.md)。本文は `transcribe_speech` の引数 |
-| `GET /voice-capabilities` | 参照音声を省略できる場合は `speech_without_reference` が `true`。旧版で情報を取得できない場合は参照 WAV が必要 |
+| `GET /voice-capabilities` | 参照音声を省略できる場合は `speech_without_reference` が `true`。CPU の話者ファイルを受け付ける場合は `speech_voice_gguf` が `true`。旧版で情報を取得できない場合は参照 WAV が必要 |
 | `POST /jobs/speech` | [日本語を合成する](voice.md)。本文は `synthesize_speech` の引数 |
 | `POST /jobs/voice-conversion` | [録音の声質を変える](voice.md)。本文は `convert_voice` の引数 |
 | `POST /jobs/stems` | [音源をパートに分ける](#音源をパートに分ける)。入力素材または完了したジョブの音声を指定 |
@@ -205,7 +205,7 @@ Tela v0.5.20 以降では、MCP の制作画面で次の設定を使えます。
 | `GET /inputs/inspect?filename=` | 入力動画を検査する。取得できれば映像の秒数 `video_duration_seconds` と24 fps 換算のフレーム数 `video_frames_24` を返す |
 | `GET /inputs/scenes` | 所有者専用。カット点を解析できる環境では `{"enabled":true}` を返す |
 | `POST /inputs/scenes` | 所有者専用。アップロード済み動画の映像をCPUで解析する |
-| `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
+| `GET /inputs?kind=&query=&offset=&limit=` | 入力素材の一覧。`kind` は `image`・`audio`・`video`・`speech`（WAV と `.voice.gguf`）、`limit` は1〜100。続きは `next_offset` を `offset` に渡す |
 | `POST /uploads/<upload_id>?name=<ファイル名>` | アップロードの開始・再開。`next_offset` を返す |
 | `PUT /uploads/<upload_id>?offset=<n>` | 本文に 8 MiB 以下の1パートを送る |
 | `POST /uploads/<upload_id>?total=<バイト数>` | アップロードを完了する。`filename` が `refs` などに渡す入力名 |
