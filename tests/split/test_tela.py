@@ -918,6 +918,8 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         async def render(*cmd, **kwargs):
             self.assertEqual(cmd[:2], ("tela", "render"))
             self.assertEqual(cmd[cmd.index("--checkpoint")+1], str(root/"models/magi2-482b/exl3"))
+            self.assertEqual(cmd[cmd.index("--text-encoder")+1],
+                             str(root/"models/text_encoders/qwen3.5_27b_w4a8_int.safetensors"))
             self.assertEqual(Path(cmd[cmd.index("--prompt")+1][1:]).read_text(), "@private.txt")
             self.assertEqual([cmd[i+1] for i, v in enumerate(cmd) if v == "--ref"],
                              [str(root/"input/actor.png"), str(root/"input/rain.wav")])
@@ -1550,6 +1552,7 @@ class TelaGatewayTests(AioHTTPTestCase):
             self.assertGreater(spec["seed"], 0)
             self.assertEqual((await (await self.client.post(url, json=raw, headers=headers)).json())["prompt_id"], key)
             payload = magi2.render_payload(spec)
+            self.assertTrue(payload["text_encoder"].is_file())
             self.assertEqual(payload["first_frame"], self.inputs / "start.png")
 
     async def test_h3_endpoint_auth_idempotency_after_deletion_and_commit_rollback(self):

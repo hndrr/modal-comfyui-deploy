@@ -12,7 +12,7 @@ CHECKPOINTS = {
 }
 ROOT = "magi2-482b"
 WAN_VAE = "vae/wan2.2_vae.safetensors"
-ENCODER = "qwen3.5_27b_w4a8_int.safetensors"
+ENCODER = "text_encoders/qwen3.5_27b_w4a8_int.safetensors"
 AUDIO_VAE = "magi2_audio_vae.safetensors"
 
 
@@ -23,7 +23,7 @@ def releases(checkpoint):
     return (
         (repo, revision, [(name, f"{ROOT}/{checkpoint}/{name}") for name in files]),
         ("Alissonerdx/MAGI-2-ComfyUI", "fe39e0a6d0e597fe7bbad452e1021af36359c092",
-         [(name, f"{ROOT}/{name}") for name in (ENCODER, AUDIO_VAE)]),
+         [(Path(ENCODER).name, ENCODER), (AUDIO_VAE, f"{ROOT}/{AUDIO_VAE}")]),
         ("Qwen/Qwen3.5-27B", "81a287ca484a5e71148f5beb7f367bb5286d70f9",
          [(name, f"{ROOT}/qwen35-meta/{name}") for name in ("tokenizer.json", "config.json")]),
         ("sand-ai/MAGI-2-TurboVAED", "e71461270f40d2d3f0105961213ba959e06d668b",
@@ -80,12 +80,13 @@ def verify_request_files(spec, models_root, input_root):
 
 
 def render_payload(spec):
-    root = Path(MOUNTS["models"]) / ROOT
+    models = Path(MOUNTS["models"])
+    root = models / ROOT
     inputs = Path(MOUNTS["input"])
     ckpt = root / spec["checkpoint"]
     payload = {
-        "checkpoint": ckpt, "text_encoder": root / ENCODER, "tokenizer": root / "qwen35-meta/tokenizer.json",
-        "video_vae": Path(MOUNTS["models"]) / WAN_VAE, "turbo_vae": root / "turbo-vaed/model.safetensors",
+        "checkpoint": ckpt, "text_encoder": models / ENCODER, "tokenizer": root / "qwen35-meta/tokenizer.json",
+        "video_vae": models / WAN_VAE, "turbo_vae": root / "turbo-vaed/model.safetensors",
         "audio_vae": root / AUDIO_VAE, "audio_latent_stats": ckpt / "audio_latent_stats.safetensors",
         "shift": 7, "audio_shift": 3, "spark": "on", "ram_budget": "48gb",
         **{k: spec[k] for k in ("prompt", "resolution", "aspect_ratio", "fps", "seconds", "steps", "sampler", "seed")},
