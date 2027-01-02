@@ -1561,6 +1561,8 @@ class TelaGatewayTests(AioHTTPTestCase):
         exif = Image.Exif()
         exif[274] = 6
         photo.save(self.inputs / "rotated.jpg", exif=exif)
+        photo.save(self.inputs / "phone.jpg", "MPO", save_all=True, exif=exif,
+                   append_images=[Image.new("L", (128, 96), 255)])
         Image.new("L", (3024, 4032)).save(self.inputs / "portrait.jpg")
 
         async def submit(key, refs, **extra):
@@ -1571,7 +1573,12 @@ class TelaGatewayTests(AioHTTPTestCase):
         # The grid alone fills the cap, so even the mandatory prefix does not fit.
         Image.new("L", (4096, 4096)).save(self.inputs / "full.jpg")
         self.assertEqual((await submit("full", ["full.jpg"])).status, 409)
-        for second in ("portrait.jpg", "rotated.jpg"):
+        Image.new("RGB", (32, 32)).save(self.inputs / "motion.webp", save_all=True,
+                                       append_images=[Image.new("RGB", (32, 32), "white")])
+        response = await submit("motion", ["motion.webp"])
+        self.assertEqual(response.status, 409)
+        self.assertIn("静止画", (await response.json())["error"])
+        for second in ("portrait.jpg", "rotated.jpg", "phone.jpg"):
             response = await submit("photos", ["photo.jpg", second])
             self.assertEqual(response.status, 409)
             reason = (await response.json())["error"]
@@ -1594,6 +1601,7 @@ class TelaGatewayTests(AioHTTPTestCase):
 
         self.assertEqual((await submit("limit", ["c.png", "d.png"])).status, 200)  # 16,384
         self.assertEqual((await submit("one", ["photo.jpg"])).status, 200)
+        self.assertEqual((await submit("mpo", ["phone.jpg"])).status, 200)
         # The unresized grid would exceed the cap. Tela scales it to 16,215.
         Image.new("L", (7800, 6400)).save(self.inputs / "large.jpg")
         self.assertEqual((await submit("scaled", ["large.jpg"])).status, 200)

@@ -44,7 +44,8 @@ def _image_size(root, name, label):
     path = require_existing_file(root, name, label)
     try:
         with Image.open(path, formats=["JPEG", "PNG", "WEBP", "BMP"]) as image:
-            if getattr(image, "is_animated", False):
+            # Pillow counts auxiliary JPEG images as frames. Tela reads only the primary image.
+            if image.format != "MPO" and getattr(image, "is_animated", False):
                 raise ValueError(f"{label} {name} には静止画を指定してください。")
             image.load()
             return image.size
