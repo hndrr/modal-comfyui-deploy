@@ -338,7 +338,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             ("speech", dict(synth, text="㍿" * 84), "1000"),
             ("speech", dict(synth, text="Ǖ\u0323" * 250), "1000"),
             ("speech", dict(synth, text=("あ" * 29 + "。") * 100, duration=60, device="CPU"), "1000"),
-            ("speech", {"text": "はい", "duration": 1}, "voice_ref"),
+            ("speech", dict(synth, voice_ref=""), "voice_ref"),
+            ("voice_conversion", {"filename": "source.wav"}, "voice_ref"),
             ("speech", dict(synth, voice_ref="../ref.wav"), "voice_ref"),
             ("voice_conversion", dict(convert, device="CPU"), "Choose"),
             ("voice_conversion", {"voice_ref": "ref.wav"}, "filename"),
@@ -361,9 +362,11 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         cpu = SimpleNamespace(spawn=remote_mock(SimpleNamespace(object_id="fc-asr")))
         self.control.voice_cpu_worker = cpu
         for route, body in [("speech", synth), ("voice_conversion", convert), ("transcription", {"filename": "source.wav"}),
-                            ("speech", dict(synth, device="CPU"))]:
+                            ("speech", dict(synth, device="CPU")),
+                            ("speech", {"text": "はい", "duration": 1, "device": "CPU"})]:
             path = "/_remote_mcp/" + route
-            headers = {**common, "Idempotency-Key": "remote-mcp:" + route + body.get("device", "")}
+            suffix = "-auto" if route == "speech" and "voice_ref" not in body else ""
+            headers = {**common, "Idempotency-Key": "remote-mcp:" + route + body.get("device", "") + suffix}
             self.assertEqual((await self.client.post(path, json=body)).status, 403)
             r = await self.client.post(path, json=body, headers=headers)
             self.assertEqual(r.status, 200, await r.text())

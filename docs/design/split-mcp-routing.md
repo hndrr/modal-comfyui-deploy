@@ -137,6 +137,8 @@ sequenceDiagram
 | MCP内の画像ビューア | HTMLはWorker、画像は `get_image` → 配信用CPU → output Volume。取得済みデータを表示し、認証付き閲覧リンクも返す | 起動しない |
 | MCP内の音声プレイヤー | HTMLはWorker、音声部分は `read_audio_part` → 配信用CPU → output Volume | 起動しない |
 | ブラウザで出力を再生・保存 | 通常のAccessブラウザログイン → Worker → 配信用CPU → output Volume | 配信対応形式の元の出力ファイルなら起動しない。GLB・SVGなどは従来のComfyUI経路 |
+| Studio の読み上げ対応状況（`GET /studio/api/v1/voice-capabilities`） | 認証済みリクエスト → Worker が応答 | 起動しない |
+| `synthesize_speech` または `POST /studio/api/v1/jobs/speech` | Worker → ComfyUI CPU で受付 → 指定した CPU または GPU で合成。参照 WAV は任意 | 起動する。CPU で参照 WAV を省略したときは話者ファイルを作成しない |
 | Studio の保存済み入力素材（`GET /studio/api/v1/sources`） | ブラウザ認証（所有者のみ） → Worker → 配信用CPU → input Volume 直下 | `SPLIT_MEDIA_ORIGIN` 設定時は起動しない |
 | ComfyUI 画面の入力画像・一時画像・`preview` / `channel` 指定の画像変換 | ブラウザ認証 → Worker → 通常のComfyUI API | 起動する |
 

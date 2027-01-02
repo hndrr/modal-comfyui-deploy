@@ -385,9 +385,9 @@ export async function remoteMcp(request:Request,send:Send, browserOrigin:string,
     annotations:voiceAnnotations,inputSchema:{request_id:voiceRequest.request_id,filename:relative}
   },a=>call("transcribe_speech",a,browserOrigin));
   server.registerTool("synthesize_speech",{
-    description:`Synthesize Japanese text with Irodori-TTS v5 Small MF. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply an uploaded 0.5-60 second PCM WAV in voice_ref and target duration in seconds. Long GPU requests may be split at sentence boundaries. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
+    description:`Synthesize Japanese text with Irodori-TTS v5 Small MF. ${speechTextLimit} Select CPU to reuse a stored speaker while the reference WAV is available, or L4 (default) or L40S. Supply target duration in seconds. Omit voice_ref for an automatic voice, or provide an uploaded 0.5-60 second PCM WAV to match a speaker. Long GPU requests may be split at sentence boundaries. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.`,
     annotations:voiceAnnotations,
-    inputSchema:{...voiceRequest,device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
+    inputSchema:{...voiceRequest,voice_ref:relative.optional(),device:z.enum(["CPU","L4","L40S"]).optional(),text:z.string().min(1),duration:z.number().min(0.5).max(60)}
   },a=>call("synthesize_speech",a,browserOrigin));
   server.registerTool("convert_voice",{
     description:"Convert source speech (filename) to the voice of another upload (voice_ref) with MioCodec v2 on GPU. Both inputs must be 0.5-60 seconds each (PCM WAV, FLAC, MP3, M4A, Ogg or Opus). No transcript required. Use get_job_progress for model and actual duration_seconds and get_audio for the WAV. Reuse request_id on retry.",

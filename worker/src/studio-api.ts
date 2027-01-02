@@ -162,6 +162,8 @@ export async function studioApi(request:Request, send:Send, mediaSend:Send | und
   const lookup = (prompt_id:string,index:number) => run("list_outputs",{prompt_id,offset:index,limit:1});
   try {
     if (parts.join("/") === "prompt/enhance" && method === "POST") return await enhance(request, enhancer);
+    if (parts.join("/") === "voice-capabilities" && method === "GET")
+      return json({speech_without_reference:true});
     if (parts[0] === "library" || parts[0] === "projects") {
       const [resource,id,index]=parts;
       if(id!==undefined&&!UUID.test(id))return json({error:"Invalid ID"},400);
