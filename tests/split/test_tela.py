@@ -869,9 +869,11 @@ class TelaServerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(srv.process)
 
                 # Early crash surfaces exit code + log tail.
-                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", "import sys; print('boom'); sys.exit(3)"]):
-                    with self.assertRaisesRegex(RuntimeError, "code 3.*boom"):
+                script = "import sys; print('token=' + 'dummy' * 250); print('boom'); sys.exit(3)"
+                with patch.object(tela, "build_serve_command", return_value=[sys.executable, "-c", script]):
+                    with self.assertRaisesRegex(RuntimeError, r"code 3:[\s\S]*boom") as failure:
                         await srv.ensure_ready({"mode": "image"}, "rev-1", startup_timeout=10.0)
+                    self.assertNotIn("dummy", str(failure.exception))
             finally:
                 await srv.stop()
 
@@ -902,9 +904,27 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(api.close)
         return tela.TelaServer(port=api.port), requests, content
 
+    def test_error_preserves_model_diagnostics_but_hides_credential_values(self):
+        for message in (
+            "tela: magi2 prompt: vision token expansion exceeds 16384 token limit",
+            "tela: invalid token count at position 5",
+            "tela: missing key in model state dict",
+            "tela: attention key dimension does not match",
+        ):
+            self.assertEqual(tela._truncate_error(message), message)
+        for line in (
+            "Bearer dummy", "Authorization: Basic dummy", "HF_TOKEN: dummy", "token=dummy",
+            'config: {"api_key_comfy_org": "dummy"}', "{'access_token': 'dummy'}",
+            "tela --token dummy", "tela --api-key=dummy", "key=dummy", "API key dummy", "ACCESS_TOKEN dummy",
+            "https://example.test/input?sig=dummy", "https://user:dummy@example.test/",
+            "download failed for hf_dummy_value", "password=" + "dummy" * 300,
+        ):
+            with self.subTest(line=line[:30]):
+                self.assertEqual(tela._truncate_error(line + "\nmodel failed"), "[REDACTED]\nmodel failed")
+
     async def test_cli_failure_keeps_final_cause_without_private_log_lines(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        cause = "tela: magi2: references exceed limits"
+        cause = "tela: magi2 prompt: vision token expansion exceeds 16384 token limit"
         script = (f"print('progress\\n' * 900); print('Authorization: hidden'); "
                   f"print('input: /home/test/input'); print('{cause}'); exit(1)")
         with self.assertRaises(RuntimeError) as failure:
@@ -915,6 +935,11 @@ class TelaWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("input: [REDACTED]", saved)
         self.assertNotIn("hidden", saved)
         self.assertNotIn("/home/test", saved)
+
+        # The CLI byte window starts inside a single credential, with no following line.
+        with self.assertRaises(RuntimeError) as failure:
+            await tela._render_cli([sys.executable, "-c", "print('token=' + 'dummy' * 1200); exit(1)"], {}, root / "clip.mp4")
+        self.assertNotIn("dummy", tela._truncate_error(str(failure.exception)))
 
     @patch.object(tela, "TELA_VERSION", (0, 6, 4))
     async def test_magi2_cli_publishes_video_without_starting_h3(self):
